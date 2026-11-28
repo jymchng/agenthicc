@@ -24,10 +24,12 @@ from agenthicc.tui.workspace.agents_hub.model import (
 if TYPE_CHECKING:
     from agenthicc.agents.definitions import AgentSpec
     from agenthicc.agents.registry import AgentsRegistry
+    from agenthicc.sessions import SavedSessionDeletion
 
 __all__ = [
     "INTERACTIVE_SOURCE",
     "HubSources",
+    "delete_saved_session",
     "library_entries",
     "load_interactive",
     "load_library",
@@ -41,6 +43,20 @@ SCHEDULED_LIMIT = 5
 
 def _none_saved() -> list[SavedSession]:
     return []
+
+
+def _no_saved_delete(session_id: str) -> SavedSessionDeletion:
+    """The default for a hub with no saved-session store: deleting is not offered."""
+    from agenthicc.sessions import SavedSessionError
+
+    raise SavedSessionError("this hub has no saved-session store to delete from")
+
+
+def delete_saved_session(session_id: str) -> SavedSessionDeletion:
+    """Permanently delete one saved foreground session from the user's real stores."""
+    from agenthicc.tui.runtime.session_log import delete_session
+
+    return delete_session(session_id)
 
 
 def _none_library() -> list[LibraryEntry]:
@@ -60,6 +76,7 @@ class HubSources:
     """The blocking loaders for saved sessions, definitions and schedules."""
 
     saved: Callable[[], list[SavedSession]] = field(default=_none_saved)
+    delete_saved: Callable[[str], SavedSessionDeletion] = field(default=_no_saved_delete)
     library: Callable[[], list[LibraryEntry]] = field(default=_none_library)
     scheduled: Callable[[], list[ScheduledEntry]] = field(default=_none_scheduled)
     interactive: Callable[[], list[BackgroundSession]] = field(default=_none_interactive)
@@ -73,6 +90,7 @@ class HubSources:
 
         return cls(
             saved=load_saved_sessions,
+            delete_saved=delete_saved_session,
             library=library,
             scheduled=load_scheduled,
             interactive=load_interactive,

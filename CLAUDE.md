@@ -6,6 +6,13 @@ in [README.md](README.md); the prioritized improvement backlog is
 should work here (subagents, scope of authority, reporting) is in
 [AGENTS.md](AGENTS.md).
 
+> **Delivery rule for every agent and every change.** Work on your own git
+> branch in your own git worktree, never in the shared checkout. Finish by
+> opening a pull request to `main` with `gh`, watch its CI until the
+> **Required checks** job is green, and stop there. **Never merge** a pull
+> request unless the user explicitly tells you to. The steps are in
+> [Delivery workflow](#delivery-workflow-branch-worktree-pull-request).
+
 ## Project model
 
 agenthicc is a Python 3.11+ agent runtime built around lauren-ai. The current
@@ -105,15 +112,79 @@ the three supported Python versions.
 gate, including resumed execution from a pre-stack checkpoint.
 
 `.github/workflows/ci.yml` runs every gate and ends in one aggregate
-**Required checks** job, the single status to wait on before merging. CI runs
-on pull requests to `main`/`dev` and on pushes to those two branches only, not
-on feature-branch pushes, so the local hooks are your gate on a feature branch.
+**Required checks** job, the single status to watch and to see green before
+anyone merges. CI runs on pull requests to `main`/`dev` and on pushes to those
+two branches only, not on feature-branch pushes, so the local hooks gate your
+commits and pushes, and the pull request's CI is the check you watch (see
+[Delivery workflow](#delivery-workflow-branch-worktree-pull-request)).
 The owner has decided `main` stays unprotected (PRD-250 WS-1.3 was dropped): CI
-plus the local hooks are the gates, so do not run
+plus the local hooks are the gates. GitHub will therefore not stop a merge, so
+the no-merge rule below is enforced by you, and you must not run
 `scripts/apply_branch_protection.sh` or change repository settings unless
 asked. The release workflow re-runs that CI for the tagged commit. Quality baselines (the type-safety baseline, the
 coverage floor, the gate definitions) are owned in `.github/CODEOWNERS`, and
 the type ratchet fails when a pull request raises a baseline value.
+
+## Delivery workflow: branch, worktree, pull request
+
+Every agent that changes this repository (code, tests, docs or PRDs) follows
+this workflow. The checkouts are shared, and a half-finished edit in one tree
+fails every other agent's tests, type checks and push hooks, so no one works in
+the primary checkout.
+
+1. **Branch and worktree first.** Never edit, commit or switch branches in the
+   primary checkout or in another agent's worktree. Create your own branch off
+   current `origin/main` in its own worktree, named for the work with a
+   conventional prefix (`feat/`, `fix/`, `docs/`, `refactor/`, `test/`):
+
+   ```bash
+   git fetch origin
+   git worktree add ../agenthicc-wt/<topic> -b <type>/<topic> origin/main
+   cd ../agenthicc-wt/<topic>
+   ```
+
+   The worktree has its own virtualenv; sync it as described under
+   [Useful commands](#useful-commands) before running a gate.
+2. **Verify where you work.** Run the gate for each surface you changed (see
+   [Surfaces and gates](#surfaces-and-gates)) and commit explicit paths.
+3. **Push the feature branch to the remote, then open a pull request.** Pushing
+   is a must, not an option: unpushed commits live only in one worktree and are
+   lost when it is removed, and CI cannot run on them. Push right after your
+   first commit and again after every fix, and never end a task with commits
+   that are not on `origin`. The push hook takes about ten minutes, so run the
+   push in the background. Then open the PR against `main`:
+
+   ```bash
+   git push -u origin <type>/<topic>
+   gh pr create --base main --title "<conventional subject>" --body-file <file>
+   ```
+
+   The body says what changed and why, which gates you ran with their results,
+   and what you did not run. Never push to `main`, never force-push, and never
+   push to a branch you did not create.
+4. **Watch CI to the end.** Follow it with `gh pr checks <number> --watch`; the
+   aggregate **Required checks** job is the verdict, and the coverage job alone
+   takes about twenty minutes. When a job fails, read it with
+   `gh run view <run-id> --log-failed`, fix on the same branch, push, and watch
+   again. A timing-sensitive failure that passes in isolation may be re-run
+   with `gh run rerun <run-id> --failed`; say that you did. A pull request is
+   not ready while a required job is failing or pending, or when its result
+   belongs to an older commit than the branch head.
+5. **Never merge.** Do not run `gh pr merge` (that includes `--auto` and
+   `--admin`), do not merge through the web UI or the API, and do not push to
+   `main`. Merge only when the user, in the current conversation, tells you to
+   merge that pull request; use a merge commit (`gh pr merge <number> --merge`).
+   Approval of the plan or the code is not an instruction to merge.
+6. **Report and stop.** Give the pull request URL, the result of each CI job,
+   and what remains unverified, and confirm with `git status -sb` that your
+   branch is level with `origin`. Leave the branch and worktree in place until
+   the pull request is merged or closed; remove them with `git worktree remove`
+   afterwards.
+
+Subagents each get their own worktree off your branch (see "Changing
+subagents"); only you push and open the pull request. Read-only work (answering
+questions, investigating, reviewing) needs no branch. Only an explicit
+instruction from the user to merge overrides step 5.
 
 ## Commits, hooks and pushing
 
@@ -125,8 +196,9 @@ the type ratchet fails when a pull request raises a baseline value.
 - Leave the working tree alone while a push runs. The hooks stash unstaged
   files and restore them afterwards; an edit during the run fails it with
   "files were modified by this hook". Move unfinished files that would fail
-  mypy or the tests out of the tree first, or push from a clean checkout or
-  linked worktree (`tests/conftest.py` strips `GIT_DIR`, `GIT_INDEX_FILE` and
+  mypy or the tests out of the tree first, or push from a clean linked
+  worktree, which the delivery workflow already gives you
+  (`tests/conftest.py` strips `GIT_DIR`, `GIT_INDEX_FILE` and
   related variables so a hook-driven push cannot point git tests at the real
   repository). If `git status` ever says "must be run in a work tree", run
   `git config --local core.bare false` and look for a stray test
@@ -143,9 +215,11 @@ the type ratchet fails when a pull request raises a baseline value.
   environment of the commit command; do not edit git config.
 - Commit in the repository's conventional style (`feat(scope): …`, with `!`
   for a breaking change): one commit per completed PRD, or per coherent slice.
-  Pull requests are merged with merge commits.
-- Do not push, open a pull request or change GitHub settings unless the task
-  asks for it.
+  Pull requests are merged with merge commits, and only when the user says to
+  merge.
+- Push only your own feature branch, as the delivery workflow describes. Do not
+  change GitHub settings, branch protection included, unless the task asks for
+  it.
 
 ## Surfaces and gates
 

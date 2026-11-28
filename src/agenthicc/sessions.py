@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
+from dataclasses import dataclass
 from typing import cast
 from pathlib import Path
 
@@ -17,6 +19,38 @@ _SESSION_INDEX = Path(".agenthicc/sessions.json")
 # the same sessions that the current runtime registers.
 _CANONICAL_SESSIONS_DIR = Path.home() / ".agenthicc" / "sessions"
 _CANONICAL_SESSION_INDEX = _CANONICAL_SESSIONS_DIR / "index.json"
+
+
+#: What a saved session's id may look like when it is turned into a path.  The
+#: app issues UUIDs (hyphenated or bare hex); the bound is deliberately wider
+#: than that but has no separator, no whitespace and no leading dot, so a
+#: hand-edited index record can never point a deletion outside the session roots.
+SAVED_SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+class SavedSessionError(RuntimeError):
+    """A saved session could not be deleted, and nothing was removed."""
+
+
+class SavedSessionBusyError(SavedSessionError):
+    """The saved session is open, so deleting it would pull it from under its owner."""
+
+
+@dataclass(frozen=True, slots=True)
+class SavedSessionDeletion:
+    """The outcome of deleting one saved session.
+
+    ``leftovers`` names what could not be removed *after* the session left the
+    index, so the user's list is already correct and only disk space remains.
+    """
+
+    session_id: str
+    leftovers: tuple[str, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        """Whether every file belonging to the session is gone."""
+        return not self.leftovers
 
 
 def _load_session_index() -> dict[str, JsonObject]:
@@ -97,6 +131,29 @@ def _touch_session(session_id: str) -> None:
     if session_id in index:
         index[session_id]["last_used"] = time.time()
         _save_session_index(index)
+
+
+def _remove_legacy_session(session_id: str) -> tuple[str, ...]:
+    """Forget *session_id* in the project-local index and delete its legacy log.
+
+    Returns what could not be removed.  The log path is rebuilt from the id, never
+    read from the index record, so a tampered ``log_path`` cannot redirect the
+    deletion.  The caller has already validated the id.
+    """
+
+    leftovers: list[str] = []
+    try:
+        index = _load_session_index()
+        if index.pop(session_id, None) is not None:
+            _save_session_index(index)
+    except OSError:
+        leftovers.append(str(_SESSION_INDEX))
+    log = _SESSIONS_DIR / f"{session_id}.jsonl"
+    try:
+        log.unlink(missing_ok=True)
+    except OSError:
+        leftovers.append(str(log))
+    return tuple(leftovers)
 
 
 def _find_latest_session_for_cwd() -> str | None:

@@ -4,19 +4,29 @@ This is the operational companion to [CLAUDE.md](CLAUDE.md). Follow the
 repository's current source tree, not historical PRD examples. The repository
 improvement backlog is [`PRD-138`](prds/prd-138-repository-improvement-roadmap.md).
 
+> **Delivery rule for every agent and every change.** Work on your own git
+> branch in your own git worktree, never in the shared checkout. Push the
+> feature branch to the remote (a must), open a pull request to `main` with
+> `gh`, watch its CI until **Required checks** is green, and stop there.
+> **Never merge** unless the user explicitly tells you to. See
+> [Delivering a change](#delivering-a-change).
+
 ## Before changing code
 
-1. Read the relevant current module and its tests.
-2. Check `git status --short`; preserve unrelated user changes.
-3. Search for all consumers with `rg` before renaming or deleting a symbol.
-4. Confirm whether a similarly named type belongs to the kernel or reactive TUI
+1. Create your own branch and worktree off `origin/main` (see
+   [Delivering a change](#delivering-a-change)); never work in the primary
+   checkout. Read-only tasks skip this.
+2. Read the relevant current module and its tests.
+3. Check `git status --short`; preserve unrelated user changes.
+4. Search for all consumers with `rg` before renaming or deleting a symbol.
+5. Confirm whether a similarly named type belongs to the kernel or reactive TUI
    state model.
-5. Keep new behaviour inside the existing ownership boundary in `CLAUDE.md`.
-6. Study before you implement: read every file in the call chain, from the
+6. Keep new behaviour inside the existing ownership boundary in `CLAUDE.md`.
+7. Study before you implement: read every file in the call chain, from the
    failing site back to the entry point, and the contract between the
    components involved. Do not fix from an error message and the crashing line
    alone.
-7. Stage explicit paths only. Never sweep in, revert or reformat changes you
+8. Stage explicit paths only. Never sweep in, revert or reformat changes you
    did not make.
 
 ## Working rules for agents
@@ -34,10 +44,12 @@ improvement backlog is [`PRD-138`](prds/prd-138-repository-improvement-roadmap.m
   `grep -rn "<OldSymbol>" src/ tests/ docs/` before closing the task.
 - **No `Any` in new files.** Every parameter and return value has a concrete
   type; use `object` only as a last resort.
-- **One commit per completed PRD** on the current branch. Push, open pull
-  requests or change GitHub settings only when the task asks for it; never use
-  `--no-verify`; never apply branch protection (the owner decided `main` stays
-  unprotected; CI plus the local hooks are the gates).
+- **One commit per completed PRD** on your own feature branch. Push that
+  branch to the remote and open a pull request to `main`; watch CI; never merge
+  unless the user explicitly says to. Change GitHub settings only when the task
+  asks for it; never use `--no-verify`; never apply branch protection (the
+  owner decided `main` stays unprotected; CI plus the local hooks are the
+  gates, so GitHub will not stop a merge and you must not make one).
 - **Report faithfully.** Show failures with their output, say what you did not
   run, and claim "green" only for a run that started after your last edit.
   Delegated work is judged by what the runtime observed, not by what a worker
@@ -136,9 +148,10 @@ pymdown-extensions, twine) is part of `dev`. List the real sessions with
 | `clean` | Remove build, test, and coverage artifacts |
 
 `.github/workflows/ci.yml` runs all of these gates and ends in the aggregate
-**Required checks** job, the single status to wait on before merging. CI runs on
-pull requests to `main`/`dev` and on pushes to those branches only, so on a
-feature branch the local hooks are your gate. `main` is intentionally not
+**Required checks** job, the single status to watch and to see green before
+anyone merges. CI runs on pull requests to `main`/`dev` and on pushes to those
+branches only, so the local hooks gate your commits and pushes and the pull
+request's CI is the check you watch. `main` is intentionally not
 branch-protected: do not run `scripts/apply_branch_protection.sh` or change
 repository settings unless asked. The release workflow re-runs the CI for the
 tagged commit before building.
@@ -211,6 +224,34 @@ Three details matter here:
 5. Add tests for success, denial, malformed input, timeout, and side-effect
    duplication on retry.
 
+### Delivering a change
+
+The full rationale is in `CLAUDE.md`, "Delivery workflow: branch, worktree,
+pull request". The steps:
+
+1. Branch and worktree: `git fetch origin`, then
+   `git worktree add ../agenthicc-wt/<topic> -b <type>/<topic> origin/main`
+   (`feat/`, `fix/`, `docs/`, `refactor/` or `test/` prefix), and work there.
+   Never edit, commit or switch branches in the primary checkout or in another
+   agent's worktree.
+2. Run the gate for each surface you changed and commit explicit paths.
+3. Push the feature branch to the remote, which is mandatory:
+   `git push -u origin <type>/<topic>`, after your first commit and after every
+   fix. Never end a task with commits that are not on `origin`. Then open the
+   PR: `gh pr create --base main --title "<subject>" --body-file <file>`, with
+   what changed, the gates you ran and what you did not run. Never push to
+   `main`, never force-push, never push a branch you did not create.
+4. Watch CI: `gh pr checks <number> --watch` until **Required checks** is
+   green for the branch head. On a failure, read `gh run view <run-id>
+   --log-failed`, fix on the same branch, push and watch again. Re-run only a
+   timing flake that passes in isolation (`gh run rerun <run-id> --failed`),
+   and say so.
+5. Do not merge: no `gh pr merge` (`--auto` and `--admin` included), no web or
+   API merge, no push to `main`. Merge only when the user, in the current
+   conversation, tells you to merge that pull request, with a merge commit.
+6. Report the PR URL, each CI job's result and what is unverified, confirm
+   `git status -sb` shows the branch level with `origin`, and stop.
+
 ### Committing and pushing
 
 1. Read `git status --short` first; stage explicit paths; keep other people's
@@ -221,8 +262,9 @@ Three details matter here:
    and do not touch the tree until it exits.
 3. If git has no identity, set the four `GIT_AUTHOR_*`/`GIT_COMMITTER_*`
    environment variables for the command; do not edit git config.
-4. Use conventional commit subjects (`feat(scope): …`, `!` for breaking) and
-   merge pull requests with merge commits.
+4. Use conventional commit subjects (`feat(scope): …`, `!` for breaking).
+   Pull requests are merged with merge commits, by the user or on the user's
+   explicit say-so.
 
 ### Changing subagent behaviour
 
