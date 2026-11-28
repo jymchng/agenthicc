@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, cast
 
 if TYPE_CHECKING:
+    from agenthicc.sessions import SavedSessionDeletion
     from agenthicc.tui.conversation_store import AppState
 
 from agenthicc.tui.conversation_store import ConversationEvent
@@ -252,6 +253,107 @@ def touch_session(session_id: str) -> None:
             index[session_id]["last_active"] = time.time()
 
     _mutate_index(_touch)
+
+
+#: The owner lease's own files; they stay until the lease is released.
+_LEASE_FILES = frozenset({".owner", ".owner.lock"})
+
+
+def _remove_path(path: Path, leftovers: list[str]) -> None:
+    """Delete one file, link or tree; record *path* when it cannot be removed."""
+    import shutil
+
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+    except OSError:
+        leftovers.append(str(path))
+
+
+def delete_session(session_id: str, *, service_root: Path | None = None) -> SavedSessionDeletion:
+    """Permanently delete one saved foreground session.
+
+    A session is its row in the user-wide index and in the project-local legacy
+    index, its kernel log ``<id>.jsonl``, its directory ``<id>/`` (transcript,
+    journal, cassette, workflow checkpoints) and its session-service log.
+
+    Raises :class:`SavedSessionBusyError` while another owner holds the session
+    (this process included, so the session open in the running TUI is safe) and
+    :class:`SavedSessionError` when the id is unusable or the index cannot be
+    updated; in both cases nothing was removed.
+
+    The order is the safe one for a partial failure.  The owner lease is taken
+    first so no process can open the session meanwhile; the user-wide index
+    entry goes before any file, so a failure leaves unlisted leftovers and never
+    a listed session with no data; the lease is released before the directory is
+    removed because releasing takes a lock that would otherwise recreate it.
+    Every path is built from the validated id, never from an index record.
+    """
+    from agenthicc.runners.process_lease import InterProcessLockError
+    from agenthicc.runners.session_lease import (
+        SessionAlreadyActiveError,
+        SessionLeaseError,
+        SessionOwnerStore,
+    )
+    from agenthicc.session_service.store import SessionEventStore
+    from agenthicc.sessions import (
+        SAVED_SESSION_ID_PATTERN,
+        SavedSessionBusyError,
+        SavedSessionDeletion,
+        SavedSessionError,
+        _remove_legacy_session,
+    )
+
+    if SAVED_SESSION_ID_PATTERN.fullmatch(session_id) is None:
+        raise SavedSessionError(f"{session_id[:40]!r} is not a valid session id")
+    owners = SessionOwnerStore(_SESSIONS_DIR)
+    inspection = owners.inspect(session_id)
+    if inspection.state in ("active", "unknown"):
+        owner = inspection.owner
+        if inspection.state == "unknown" or owner is None:
+            raise SavedSessionBusyError("its owner record cannot be verified")
+        if owner.pid == os.getpid():
+            raise SavedSessionBusyError("it is the session open in this terminal")
+        raise SavedSessionBusyError(f"it is open in another terminal (pid {owner.pid})")
+    try:
+        lease = owners.acquire(session_id, entrypoint="agents")
+    except SessionAlreadyActiveError as exc:
+        raise SavedSessionBusyError("it was just opened in another terminal") from exc
+    except SessionLeaseError as exc:
+        raise SavedSessionError(f"cannot lock the session: {exc}") from exc
+
+    def _forget(index: dict[str, dict[str, object]]) -> None:
+        index.pop(session_id, None)
+
+    leftovers: list[str] = []
+    session_dir = _SESSIONS_DIR / session_id
+    service_dir = service_root or Path.home() / ".agenthicc" / "session-service"
+    try:
+        try:
+            _mutate_index(_forget)
+        except (OSError, InterProcessLockError) as exc:
+            raise SavedSessionError(f"cannot update the session index: {exc}") from exc
+        leftovers.extend(_remove_legacy_session(session_id))
+        _remove_path(_SESSIONS_DIR / f"{session_id}.jsonl", leftovers)
+        if not session_dir.is_symlink() and session_dir.is_dir():
+            try:
+                children = list(session_dir.iterdir())
+            except OSError:
+                children = []
+                leftovers.append(str(session_dir))
+            for child in children:
+                if child.name not in _LEASE_FILES:
+                    _remove_path(child, leftovers)
+        try:
+            SessionEventStore(service_dir).delete(session_id)
+        except OSError:
+            leftovers.append(str(service_dir / f"{session_id}.jsonl"))
+    finally:
+        lease.release()
+    _remove_path(session_dir, leftovers)
+    return SavedSessionDeletion(session_id, tuple(leftovers))
 
 
 def find_latest_session_for_cwd(cwd: str | None = None) -> str | None:

@@ -854,6 +854,18 @@ AGENTS_LIST_ACTIONS: tuple[Action, ...] = (
     ),
     _action(
         "agents.list",
+        "delete_saved",
+        ("ctrl+x",),
+        "delete",
+        "Permanently delete the saved session, after asking",
+        priority=5,
+        when=_flag("saved"),
+        # A saved row lives on History and a definition on Library, so these never
+        # coincide; the key map can only prove that from the flags (library_delete).
+        unless=_flag("editable_definition"),
+    ),
+    _action(
+        "agents.list",
         "library_default",
         ("*",),
         "set default",

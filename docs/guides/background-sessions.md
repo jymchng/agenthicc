@@ -636,7 +636,7 @@ footer shows only the keys valid for the selected agent and `?` lists them all.
 | `A` | Archive (every marked agent, if any are marked) | Finished |
 | `p`, `e`, `l`, `P` | Pin, rename, labels, queue priority | |
 | `v` / `m` | Mark for stop, archive or delete | |
-| `Ctrl+X` | Delete to recoverable trash (every marked agent, if any are marked) | |
+| `Ctrl+X` | Delete to recoverable trash (every marked agent, if any are marked); on a saved session, delete it permanently after asking | |
 | `x` | Expire the request (Needs you); worktree environment actions (detail of a worker) | |
 | `/`, `s`, `g` | Search, sort, group | |
 | `Tab`/`Shift+Tab`, `1`–`4` | Switch tab | |
@@ -744,6 +744,30 @@ resurrect it. Deleted agents leave the hub; `agenthicc agents restore
 SESSION_ID` brings one back. Deletion runs off the event loop, so the hub stays
 responsive; a repeated `Ctrl+X` is ignored while an operation runs, and
 failures stay visible with durable retry metadata.
+
+### Deleting a saved session
+
+The History tab also lists saved sessions, the conversations you ran in a
+terminal (the old `agenthicc sessions list`). They are not background agents,
+so `Ctrl+X` treats them differently, because there is no trash to bring one
+back from:
+
+- It asks first: `Permanently delete <name>? Cannot be undone.` with
+  `Delete` and `Cancel`. `Esc`, `n` or `Cancel` leaves the session alone.
+- It deletes one session, the selected row. Marks apply to agents only, and
+  marked agents are not touched when a saved row is selected.
+- It refuses a session that is open: the one in this terminal, or one another
+  terminal holds. The notice says which; close it there first. A session whose
+  owner has died is deleted normally.
+- It removes the session's entry in the user-wide and the project-local session
+  index, its event log, its directory (transcript, journal, cassette, workflow
+  checkpoints) and its session-service log. The list entry goes first, so a
+  failure part-way leaves unlisted files on disk, never a listed session with
+  no data; the notice then names how many files remain.
+
+Deletion runs off the event loop like the agent delete. Nothing in this path
+reads a file location from the index, so an edited index cannot point it at
+another file.
 
 ## Messages from other sessions
 
@@ -1098,7 +1122,7 @@ Its subcommands are `list`, `status`, `cancel`, `resume`, `retry`, `priority`,
 | An agent is stuck and no prompt is visible | It is parked on a typed approval/question | Open the hub's Needs you tab (`/inbox`, `agenthicc agents --tab needs-you`) or run `agenthicc agents inbox list`; answer by exact item ID/version |
 | An agent needs an answer, not an approval | It is waiting on an input request | Press `i` on it in the hub, or `agenthicc agents inbox answer`; `agents input` answers a legacy request |
 | A cancelled agent cannot be found | Cancelled work may have moved to the trash | `agenthicc agents list --trash` lists recoverable agents; `agents restore` brings one back |
-| The History tab is cluttered with old entries | They have not been archived or purged | `A` (or `agents archive SESSION_ID`) archives one; `agents purge` removes expired trash deliberately |
+| The History tab is cluttered with old entries | They have not been archived or purged | `A` (or `agents archive SESSION_ID`) archives one; `agents purge` removes expired trash deliberately. A saved session has no archive: `Ctrl+X` on its row deletes it permanently, after asking |
 | `agenthicc jobs` is not a command | It moved under `agenthicc agents` (AGX-05) | Use `agenthicc agents <subcommand>`; `agenthicc agents` alone opens the hub |
 | Enter in the hub says `Unable to open foreground session … HostedStartupError` | The session runtime did not start, answer, or stay alive while it built the session | The message names which; run `agenthicc attach SESSION_ID` again. A busy machine and a very large session slow the build but no longer fail it while the runtime reports `starting` |
 | `background terminals are unavailable in this execution context` from `run_bash` in a hosted session | The controller's turns ran outside the session's context and saw no terminal manager (fixed) | Update; a hosted session's turns, detach and background control now run in the session's context, so `background=true`, `wait_terminal` and Ctrl+B work as in a terminal-owned session |

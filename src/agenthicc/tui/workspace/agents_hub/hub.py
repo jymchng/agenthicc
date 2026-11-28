@@ -49,6 +49,7 @@ from agenthicc.background.model import ACTIVE_STATUSES, BackgroundSession, Sessi
 from agenthicc.background.settings import AgentsHubSettings
 from agenthicc.background.store import BackgroundStore
 from agenthicc.background.supervisor import BackgroundSupervisor
+from agenthicc.sessions import SavedSessionDeletion, SavedSessionError
 from agenthicc.tui.cbreak_reader import Key, MouseEvent, key_name
 from agenthicc.tui.keymap import Dispatcher, Hint, Keymap
 from agenthicc.tui.theme import glyphs, palette, style
@@ -137,6 +138,9 @@ _RETRYABLE = frozenset({SessionStatus.FAILED})
 CHANGES_INTERVAL_S = 5.0
 #: A second click on the same row within this long opens it.
 _DOUBLE_CLICK_S = 0.4
+#: Characters of a saved session's name in the delete confirmation, which shares
+#: one line with its options and hint.
+_SAVED_NAME_CHARS = 20
 #: Lines of the status notice and the loading line; a longer one ends in ``… N more lines``.
 _NOTICE_LINES = 3
 _TABS = tuple(Tab)
@@ -207,6 +211,7 @@ class _Choice:
         "library_scope",
         "library_save",
         "library_delete",
+        "saved_delete",
     ]
     label: str
     options: tuple[str, ...]
@@ -1626,6 +1631,8 @@ class AgentsHub:
                     if first.truncated:
                         summary += " · output truncated"
                 self._notice = f"{label.title()} completed{summary}"[:240]
+                if label == "delete" and isinstance(result, ManagerOperationResult):
+                    self._notice = result.message[:240]
                 if label == "attach":
                     self._attach_result = HubResult("attach", target_id)
                 elif label == "dispatch" and isinstance(result, ManagerOperationResult):
@@ -2175,6 +2182,7 @@ class AgentsHub:
             "agents.priority": self._act_priority,
             "agents.mark": self._act_mark,
             "agents.delete": self._act_delete,
+            "agents.delete_saved": self._act_delete_saved,
             "agents.expire": self._act_expire,
             "agents.expand": functools.partial(self._act_tree, False),
             "agents.collapse": functools.partial(self._act_tree, True),
@@ -3226,6 +3234,48 @@ class AgentsHub:
             self._deletion_error = ""
             self._start_delete(ids)
 
+    def _act_delete_saved(self) -> None:
+        """Ask before deleting the selected saved session: it is not recoverable."""
+        row = self.selected_row()
+        record = row.saved if row is not None else None
+        if record is None:
+            return
+        # One line holds the label, both options and the hint, so the name is short.
+        name = record.title or record.session_id[:12]
+        if len(name) > _SAVED_NAME_CHARS:
+            name = name[: _SAVED_NAME_CHARS - 1] + "…"
+        self._choice = _Choice(
+            "saved_delete",
+            f"Permanently delete {name}? Cannot be undone.",
+            ("Delete", "Cancel"),
+            target=record.session_id,
+        )
+        self._mark_dirty("saved_delete_confirm")
+
+    async def _delete_saved(self, session_id: str) -> ManagerOperationResult:
+        """Delete one saved session off the event loop and report what happened."""
+        operation_id = uuid.uuid4().hex
+        record = next((item for item in self._saved if item.session_id == session_id), None)
+        name = (record.title if record is not None else "") or session_id[:12]
+        try:
+            outcome = await self._service.run_blocking(self._sources.delete_saved, session_id)
+        except SavedSessionError as exc:
+            return ManagerOperationResult(
+                operation_id, session_id, "failed", False, "refused", f"{name}: {exc}"
+            )
+        if not isinstance(outcome, SavedSessionDeletion):
+            raise TypeError("the saved-session deleter returned an unexpected result")
+        self._saved = [item for item in self._saved if item.session_id != session_id]
+        self._saved_loaded = False
+        self._rebuild_rows()
+        message = f"Deleted saved session {name}."
+        if outcome.leftovers:
+            message = (
+                f"Deleted saved session {name}, but {len(outcome.leftovers)} file(s) "
+                f"remain on disk, for example {outcome.leftovers[0]}"
+            )
+        return ManagerOperationResult(operation_id, session_id, "completed", True, "", message)
+
     def _act_expire(self) -> None:
         row = self.selected_row()
         item = row.item if row is not None else None
@@ -3557,6 +3607,10 @@ class AgentsHub:
         elif choice.kind == "library_delete":
             if choice.index == 0:
                 self._delete_library_path(choice.target)
+        elif choice.kind == "saved_delete" and choice.index == 0:
+            self._start_operation(
+                choice.target, "delete", functools.partial(self._delete_saved, choice.target)
+            )
         return None
 
     # ── dispatch (AGX-05 §5.3) ───────────────────────────────────────────────

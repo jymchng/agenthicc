@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — deleting saved sessions in the agents hub
+
+- **`Ctrl+X` on a saved session in the History tab deletes it.** The saved sessions the hub
+  lists (the old `sessions list`) had no delete at all; only background agents did. It asks
+  `Permanently delete <name>? Cannot be undone.` first, because there is no trash for a
+  foreground session. It removes the session's entry in both session indexes, its event log,
+  its directory and its session-service log, and refuses a session that is open in this
+  terminal or another one. The index entry goes first, so a failure part-way leaves unlisted
+  files and never a listed session with no data. Ctrl+X on an agent is unchanged: recoverable
+  trash, no confirmation.
+
 ### Fixed — agents hub attach and `/bg`
 
 - **Switching agents no longer cancels the work of the session you leave.** Enter on a

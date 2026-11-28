@@ -43,6 +43,7 @@ CONDITION_PHRASES: Mapping[str, str] = {
     "agent": "on an agent",
     "session": "on a session",
     "inbox": "on an inbox request",
+    "saved": "on a saved session",
     "pinned": "on a pinned agent",
     "collapsed": "on a collapsed group",
     "expanded": "on an expanded group",
