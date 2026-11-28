@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — `/model` completes the models an endpoint serves (PRD-266)
+
+- **Type `/model ` and the composer completes the model ids your endpoint serves.** For a
+  profile (or the active provider with a `base_url`), the models come from
+  `GET {base_url}/models`, fetched lazily and in the background with that profile's own
+  credential, cached for the session and for 24 hours in `~/.agenthicc/model_catalog.json`.
+  `Tab` places `/model PROFILE model-id` in the composer and switches nothing. When an
+  endpoint cannot be listed you get one note per profile and the built-in list, never a dialog.
+- **`/model MODEL-ID`, `/model refresh [profile|all]` and `/model cache`.** A bare model id
+  switches to the one profile serving it, or asks which when several do. `refresh` fetches the
+  lists again; `cache` reports their age and size. `refresh`, `cache` and `all` are never model ids.
+- **Fixed: `/model PROFILE model-id` ignored the model.** A model typed after a profile name was
+  dropped and the profile's own model ran. It now runs the model you named on that profile's
+  endpoint and key. The picker's own rows are unchanged.
+- **Fixed: a picker did not refresh when its data arrived late.** It re-asked its trigger only
+  when the typed text changed, so rows that came from a background fetch stayed hidden until
+  the next key. It now re-asks when the fetch ends and keeps the highlighted row.
+
 ### Added — deleting saved sessions in the agents hub
 
 - **`Ctrl+X` on a saved session in the History tab deletes it.** The saved sessions the hub

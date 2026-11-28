@@ -575,15 +575,27 @@ class UnifiedInputSession:
         if picker is not None and self._overlay is not None and self._overlay.widget is picker:
             self._overlay.hide()
 
-    def _sync_picker(self) -> None:
-        """Re-derive the picker from the buffer; close it when its trigger is gone."""
+    def refresh_picker(self) -> None:
+        """Re-query the open picker for data that arrived after it opened (PRD-266).
+
+        A background fetch (the models an endpoint serves) calls this when it ends, so
+        the rows appear without a keystroke. It does nothing when no picker is open.
+        """
+        self._sync_picker(requery=True)
+
+    def _sync_picker(self, *, requery: bool = False) -> None:
+        """Re-derive the picker from the buffer; close it when its trigger is gone.
+
+        With *requery* the trigger is asked again even though the typed text is the
+        same, for data that arrived after the picker opened.
+        """
         picker = self._picker
         if picker is None:
             return
         if self._overlay is None or self._overlay.widget is not picker:
             self._picker = None  # another overlay replaced it
             return
-        if picker.refresh():
+        if picker.requery() if requery else picker.refresh():
             self._overlay.request_redraw()
         else:
             self._close_picker()

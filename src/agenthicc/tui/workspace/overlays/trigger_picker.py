@@ -127,6 +127,31 @@ class TriggerPickerOverlay(Overlay):
             )
         return True
 
+    def requery(self) -> bool:
+        """Ask the trigger for the same fragment's matches again; ``False`` when it is gone.
+
+        :meth:`refresh` asks again only when the typed text changed. Data that arrives
+        later (the models an endpoint serves, PRD-266) changes the matches with the text
+        unchanged, so this asks regardless, and keeps the operator on the row they were
+        on when it is still listed.
+        """
+        if not self.refresh():
+            return False
+        fragment = self._fragment or ""
+        matches = self._handler.get_matches(fragment, self._ctx)
+        if matches == self._matches:
+            return True
+        held = self._matches[self._selected].value if self._matches else None
+        self._matches = matches
+        self._selected = next((i for i, item in enumerate(matches) if item.value == held), 0)
+        self._scroll = 0
+        self._picker.set_rows(
+            rows_from_matches(matches),
+            query=self._char + fragment if self._char == "/" else fragment,
+        )
+        self._picker.selected = self._selected
+        return True
+
     # ── keys ──────────────────────────────────────────────────────────────────
 
     def choose(self, key: Key, ch: str) -> PickerOutcome | None:

@@ -2254,6 +2254,24 @@ TUX-05 (pickers and the palette):
   `tui.workspace.notices`); during a turn the change waits for the turn to end.
   `TUISession.save_model(choice)` writes `[execution] profile`, `provider` and
   `model` with `tui.preferences.save_config_value(table, key, value)`.
+- **`/model` completion (PRD-266).** `runners.model_catalog` discovers the model ids an
+  endpoint serves: `fetch_models` makes one bounded `GET {base_url}/models` through
+  `agenthicc_http_client` (no destination policy; the `base_url` is operator configuration;
+  redirects are not followed) and raises `ModelCatalogError` carrying a `FailureClass`,
+  never a body, URL or header. `ModelCatalogCache` keeps a session-memory entry and a
+  24-hour disk entry (`model_catalog.json` beside the user configuration: profile, provider,
+  host, ids, timestamp). `ModelCatalog` is the session service: `completions(prefix)` reads
+  caches only and starts one background fetch per cold endpoint; a failure is noted once per
+  profile per session and not retried by typing; `refresh(endpoint)` forces one request.
+  `SessionContext.model_catalog` builds it on first use. `Command.completions_with_context`
+  takes `(prefix, CompletionContext)`; the session's `SlashCommandTrigger` supplies the
+  context (`completion_context=`), because a built-in `Command` is shared by every session
+  and a bound factory would leak. `TriggerPickerOverlay.requery()` and
+  `UnifiedInputSession.refresh_picker()` re-ask the trigger for the same fragment when a
+  fetch ends. `model_switch.resolve_scope(cfg, token)` returns `(provider, profile)` and is
+  how `/model` tells a provider or profile from a bare model id; `execution_for` now runs a
+  profile choice's explicit model (a model other than the profile's own, see
+  `profile_catalogue_model`) on that profile's endpoint.
   `CommandContext.switch_model` and `save_model` carry both to the commands, and
   `CommandDispatcher.dispatch` now passes the whole context to a handler.
 

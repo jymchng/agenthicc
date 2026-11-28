@@ -155,7 +155,7 @@ The canonical registry is `BUILTIN_COMMANDS`
 | `/history` | `[repair]` | — | `src/agenthicc/commands/builtins.py:1478` |
 | `/init` | `[write] [--force]` | — | `src/agenthicc/commands/builtins.py:1486` |
 | `/mcp` | `[status\|reload\|connect NAME\|disconnect NAME\|refresh NAME\|doctor [NAME]]` | — | `src/agenthicc/commands/builtins.py:1493` |
-| `/model` | `[provider] [model]` | `/models` | `src/agenthicc/commands/builtins.py:1502` |
+| `/model` | `[provider] [model] \| <model-id> \| refresh [profile\|all] \| cache` | `/models` | `src/agenthicc/commands/builtins.py:1502` |
 | `/skills` | `[reload]` | — | `src/agenthicc/commands/builtins.py:1516` |
 | `/status` | — | — | `src/agenthicc/commands/builtins.py:1524` |
 | `/startup` | — | — | `src/agenthicc/commands/builtins.py:1530` |

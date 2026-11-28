@@ -6,7 +6,7 @@ No logic lives here.  ``TUISession`` reads from this context;
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import InitVar, dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from agenthicc.runners.run_coordinator import ResumePlan
     from agenthicc.runners.reload import ReloadService
     from agenthicc.runners.authored import AuthoredPublisher
+    from agenthicc.runners.model_catalog import ModelCatalog
     from agenthicc.runners.workflow_stack import WorkflowStack
     from agenthicc.runners.tui_session import WorkflowStackBridge
     from asyncio import Task
@@ -169,6 +170,12 @@ class SessionContext:
     # resources retain their existing ownership boundaries.
     startup: "StartupCoordinator | None" = None
 
+    # ── model discovery for /model completion (PRD-266) ─────────────────────
+    #: Set by the TUI session once it owns background tasks and an input session:
+    #: where a model-list fetch runs, and what refreshes the open picker when one ends.
+    model_catalog_schedule: "Callable[[Coroutine[object, object, None]], object] | None" = None
+    model_catalog_updated: "Callable[[], None] | None" = None
+
     def __post_init__(
         self,
         skills: dict[str, SkillDef],
@@ -243,6 +250,25 @@ class SessionContext:
             self.session_id,
             project_root=self._workspace_root,
         )
+
+    @cached_property
+    def model_catalog(self) -> ModelCatalog:
+        """The model catalog, built the first time ``/model`` completion or a subcommand asks.
+
+        Building it here and not in the context builder keeps the module (and the HTTP
+        client behind it) out of the first prompt; a session that never completes a model
+        never imports it. A degradation note is a transient notice, never a dialog.
+        """
+        from agenthicc.runners.model_catalog import ModelCatalog
+
+        conversation = self.app_state.conversation
+        catalog = ModelCatalog(self.cfg)
+        catalog.bind(
+            notify=lambda text: conversation.notify_transient(text, 6.0),
+            schedule=self.model_catalog_schedule,
+            on_updated=self.model_catalog_updated,
+        )
+        return catalog
 
     @cached_property
     def capability_catalog(self) -> CapabilityCatalog:

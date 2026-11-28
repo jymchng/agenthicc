@@ -1625,9 +1625,23 @@ async def _build_session_context_impl(
     # TUX-05: one per-project usage record ranks both pickers and the palette.
     command_usage = CommandUsage(Path.cwd())
     trigger_registry.register(AtMentionTrigger(agents=agents_registry.subagents))
+    from agenthicc.commands.command import CompletionContext
+
+    # PRD-266: what a completer that needs the session may read. The trigger exists
+    # before the context does, so it reaches the context through this reference, and
+    # the model catalog is built by the context the first time one is asked for.
+    session_ref: list[SessionContext] = []
+
+    def _completion_context() -> CompletionContext:
+        return CompletionContext(config=cfg, model_catalog=lambda: session_ref[0].model_catalog)
+
     trigger_registry.register(
         SlashCommandTrigger(
-            cmd_registry, workflow_registry, usage=command_usage, keymap=app_state.keymap
+            cmd_registry,
+            workflow_registry,
+            usage=command_usage,
+            keymap=app_state.keymap,
+            completion_context=_completion_context,
         )
     )
     trigger_registry.register(SkillTrigger(cmd_registry, usage=command_usage))
@@ -1669,7 +1683,7 @@ async def _build_session_context_impl(
                 )
     startup.finish("selected_restore")
 
-    return SessionContext(
+    session_context = SessionContext(
         processor=processor,
         app_state=app_state,
         session_log=session_log,
@@ -1715,6 +1729,8 @@ async def _build_session_context_impl(
         owner_lease=owner_lease,
         startup=startup,
     )
+    session_ref.append(session_context)
+    return session_context
 
 
 @dataclass(frozen=True)
@@ -2083,6 +2099,10 @@ class TUISession:
         self._suspended_workflow_handles: dict[str, WorkflowRunHandle] = {}
         # Commands that run in the background (for example /compact).
         self._tasks = SupervisedTasks("tui session")
+        # PRD-266: a model-list fetch runs as one of this session's supervised tasks
+        # (closed with it), and the open picker is re-queried when one finishes.
+        ctx.model_catalog_schedule = lambda coro: self._tasks.start(coro, name="model-catalog")
+        ctx.model_catalog_updated = lambda: self._input_session.refresh_picker()
         self._subagent_notices: JournalNoticeSource | None = None
         self._phase_subagents: PhaseSubagentHost | None = None
         self._subagent_reconciler: asyncio.Task[None] | None = None
@@ -4694,6 +4714,8 @@ class TUISession:
             transient_notify=ctx.app_state.conversation.notify,
             open_transcript=self.open_transcript,
             toggle_fullscreen=self.toggle_fullscreen,
+            # A callable, so the catalog is built only if this command asks for it.
+            model_catalog=lambda: ctx.model_catalog,
         )
         handled = bool(self._cmd_dispatcher.dispatch(text, context))
         self._refresh_suggestion()  # /init write may have created AGENTS.md

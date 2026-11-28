@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
+import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,6 +24,8 @@ from agenthicc.runners.model_switch import (
     execution_for,
     model_choice,
     model_choices,
+    profile_catalogue_model,
+    resolve_scope,
     short_model,
 )
 from agenthicc.tui.input.command_usage import CommandUsage
@@ -145,6 +150,105 @@ def test_an_unresolvable_profile_is_a_value_error(monkeypatch: pytest.MonkeyPatc
     )
     with pytest.raises(ValueError):
         execution_for(cfg, model_choice(cfg, "openai", "gpt-work", profile="work"))
+
+
+# ── PRD-266: a model named after a profile runs on that profile ───────────────
+
+
+def _profile_cfg() -> AgenthiccConfig:
+    cfg = _cfg()
+    cfg.providers["work"] = ProviderProfile(
+        name="work",
+        provider="openai",
+        model="gpt-work",
+        base_url="https://work.example/v1",
+        api_key_env="WORK_KEY",
+    )
+    cfg.providers["bare"] = ProviderProfile(
+        name="bare", provider="ollama", base_url="http://localhost:11434/v1"
+    )
+    return cfg
+
+
+def test_prd266_profile_choice_with_another_model_runs_that_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agenthicc.config import build_llm_config
+
+    monkeypatch.setenv("WORK_KEY", "sk-work")
+    cfg = _profile_cfg()
+    execution = execution_for(cfg, model_choice(cfg, "openai", "gpt-other", profile="work"))
+    assert (execution.profile, execution.provider) == ("work", "openai")
+    assert execution.effective_model() == "gpt-other"
+    resolved = execution._resolved_profile
+    assert resolved is not None and resolved.model == "gpt-other"
+    assert resolved.base_url == execution.base_url == "https://work.example/v1"
+    # What the runtime builds its client from.
+    llm = build_llm_config(execution, conversation_id="c")
+    assert (llm.model, llm.base_url) == ("gpt-other", "https://work.example/v1")
+    # The session's own settings are not edited in place.
+    assert (cfg.execution.provider, cfg.execution.profile) == ("anthropic", "")
+    assert cfg.providers["work"].model == "gpt-work"
+
+
+def test_prd266_profile_choice_with_its_own_model_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORK_KEY", "sk-work")
+    cfg = _profile_cfg()
+    execution = execution_for(cfg, model_choice(cfg, "openai", "gpt-work", profile="work"))
+    assert execution.effective_model() == "gpt-work"
+    assert execution._resolved_profile is not None
+    assert execution._resolved_profile.model == "gpt-work"
+
+
+def test_prd266_every_picker_row_switches_exactly_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows the picker has always offered carry the profile's own model: no override."""
+    monkeypatch.setenv("WORK_KEY", "sk-work")
+    cfg = _profile_cfg()
+    rows = [choice for choice in model_choices(cfg, os.environ) if choice.profile]
+    assert {row.profile for row in rows} == {"work", "bare"}
+    for row in rows:
+        expected = copy.copy(cfg)
+        expected.execution = replace(cfg.execution, profile=row.profile, _resolved_profile=None)
+        expected.resolve_provider_profile()
+        assert execution_for(cfg, row) == expected.execution
+        assert profile_catalogue_model(cfg, row.profile) == row.model
+
+
+def test_prd266_resolve_scope_puts_the_provider_and_profile_namespace_first() -> None:
+    cfg = _profile_cfg()
+    assert resolve_scope(cfg, "openai") == ("openai", "")
+    assert resolve_scope(cfg, "OpenAI") == ("openai", "")
+    assert resolve_scope(cfg, "work") == ("openai", "work")
+    assert resolve_scope(cfg, "WORK") == ("openai", "work")
+    assert resolve_scope(cfg, "gpt-work") is None  # a model id is only ever the absence of both
+    cfg.providers["ollama"] = ProviderProfile(name="ollama", provider="ollama")
+    assert resolve_scope(cfg, "ollama") == ("ollama", "")  # a provider name wins over a profile
+
+
+async def test_prd266_static_catalogue_unchanged_when_discovery_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from agenthicc.runners.model_catalog import ModelCatalog, ModelCatalogCache, ModelCatalogError
+    from tests.unit.test_model_catalog import Wire
+
+    monkeypatch.setenv("WORK_KEY", "sk-work")
+    cfg = _profile_cfg()
+    before = model_choices(cfg, os.environ)
+    wire = Wire(lambda request: httpx.Response(503))
+    catalog = ModelCatalog(
+        cfg, cache=ModelCatalogCache(tmp_path / "models.json"), client_factory=wire.factory
+    )
+    with pytest.raises(ModelCatalogError):
+        await catalog.ensure("work")
+    assert len(wire.requests) == 1
+    assert model_choices(cfg, os.environ) == before  # nothing here ever consults discovery
+    assert not any("gpt-other" in choice.model for choice in before)
 
 
 def test_short_model_drops_the_provider_prefix() -> None:

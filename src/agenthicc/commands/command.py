@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from agenthicc.schedules.manager import ScheduleManager
     from agenthicc.tui.workspace.notice import Severity
     from agenthicc.memory.tool_history import ToolHistoryRecoveryState
+    from agenthicc.runners.model_catalog import ModelCatalog
     from agenthicc.runners.model_switch import ModelChoice
     from agenthicc.tui.conversation_store import AppState
 
@@ -47,6 +48,8 @@ __all__ = [
     "UsageSnapshot",
     "MenuFactory",
     "CompletionsFactory",
+    "CompletionContext",
+    "ContextCompletionsFactory",
 ]
 
 
@@ -171,6 +174,9 @@ class CommandContext:
     open_transcript: Callable[[Literal["history", "logs", "rewind"]], None] | None = None
     #: Switches the fullscreen layout for the session; returns whether it is now on (TUX-09).
     toggle_fullscreen: Callable[[], bool] | None = None
+    #: The session's model catalog, built the first time it is asked for so that a
+    #: session that never uses ``/model`` completion never imports it (PRD-266); TUI only.
+    model_catalog: "Callable[[], ModelCatalog] | None" = None
 
     #: Shows a transient status-line notice (TUX-08); TUI only.
     transient_notify: "Callable[[Severity, str], object] | None" = None
@@ -209,6 +215,27 @@ MenuFactory = Callable[[CommandContext], "Overlay"]
 CompletionsFactory = Callable[[str], list[str]]
 
 
+@dataclass(frozen=True)
+class CompletionContext:
+    """Live session state an argument completer may read (PRD-266).
+
+    A :data:`CompletionsFactory` sees only the typed prefix. A completer that
+    needs the session (``/model`` completes against the configured profiles and
+    the endpoints they name) is a :data:`ContextCompletionsFactory`, and the
+    session's trigger supplies this context. It is passed in rather than kept in
+    a module global, because a built-in :class:`Command` is shared by every
+    session in the process.
+    """
+
+    config: "AgenthiccConfig"
+    #: The session's model catalog, built on first use; ``None`` outside a TUI session.
+    model_catalog: "Callable[[], ModelCatalog] | None" = None
+
+
+# A context-aware completions factory takes the args fragment and the session's context.
+ContextCompletionsFactory = Callable[[str, CompletionContext], list[str]]
+
+
 @dataclass
 class Command:
     """Complete specification for a command or explicit skill trigger."""
@@ -229,6 +256,10 @@ class Command:
 
     # PRD-45: optional sub-command completions factory
     completions_factory: CompletionsFactory | None = None
+
+    # PRD-266: sub-command completions that need the session (config, model catalog).
+    # Set instead of ``completions_factory``, never beside it.
+    completions_with_context: ContextCompletionsFactory | None = None
 
     # Busy-run policy.  Queue is intentionally the safe default for built-in
     # additions and all user/project command plugins.

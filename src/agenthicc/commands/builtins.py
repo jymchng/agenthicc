@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
-from .command import BusyPolicy, Command, CommandContext, CommandHandler, UsageSnapshot
+from .command import (
+    BusyPolicy,
+    Command,
+    CommandContext,
+    CommandHandler,
+    CompletionContext,
+    UsageSnapshot,
+)
 from .registry import UnifiedCommandRegistry
 
 if TYPE_CHECKING:
@@ -838,10 +846,240 @@ def _model_rows(choices: "list[ModelChoice]") -> "list[PickerRow[ModelChoice]]":
     return rows
 
 
-def _cmd_model(ctx: CommandContext) -> bool:
-    """``/model`` opens the picker; ``/model PROVIDER [MODEL] [--save]`` switches (TUX-05)."""
+#: First words of ``/model`` that are never a model id (PRD-266 §6.6).
+_MODEL_SUBCOMMANDS = ("refresh", "cache")
+
+
+def _model_busy_policy(args: str) -> BusyPolicy:
+    """Listing the models or the cache is a read; switching queues behind a turn."""
+    words = args.split()
+    if not words or words[0].lower() in _MODEL_SUBCOMMANDS:
+        return BusyPolicy.IMMEDIATE_READ_ONLY
+    return BusyPolicy.QUEUE
+
+
+def _model_completions(prefix: str, context: CompletionContext) -> list[str]:
+    """``/model`` argument completions: providers and profiles, then a scope's model ids.
+
+    The scope names, ``refresh`` and ``cache`` are always offered. Once the first word
+    is a provider or profile whose endpoint serves a model list, ``SCOPE MODEL`` rows
+    follow, so accepting one leaves a complete command in the composer.
+    """
     from agenthicc.config import SUPPORTED_PROVIDERS
-    from agenthicc.runners.model_switch import model_choice, model_choices
+
+    words = prefix.split()
+    first = words[0].casefold() if words else ""
+    config = context.config
+    if first == "refresh":
+        targets = ["all", *sorted(config.providers)]
+        if not config.execution.profile and config.execution.base_url:
+            targets.append(config.execution.provider)
+        fragment = words[1].casefold() if len(words) > 1 else ""
+        rows = [f"refresh {name}" for name in targets if name.casefold().startswith(fragment)]
+        return [*(["refresh"] if len(words) == 1 else []), *rows]
+    subcommands = (
+        [name for name in _MODEL_SUBCOMMANDS if name.startswith(first)] if len(words) <= 1 else []
+    )
+    if context.model_catalog is not None:
+        return [*subcommands, *context.model_catalog().completions(prefix)]
+    scopes = [*SUPPORTED_PROVIDERS, *sorted(config.providers)]
+    named = [name for name in scopes if name.casefold().startswith(first)]
+    return [*subcommands, *(named if len(words) <= 1 else [])]
+
+
+def _unknown_scope(ctx: CommandContext, token: str) -> None:
+    from agenthicc.config import SUPPORTED_PROVIDERS
+
+    choices_text = ", ".join([*SUPPORTED_PROVIDERS, *sorted(ctx.config.providers)])
+    ctx.notify(
+        "error",
+        f"Unknown provider or profile {token!r}.",
+        body=f"Choose one of: {choices_text}.",
+    )
+
+
+def _switch_to(ctx: CommandContext, choice: ModelChoice, save: bool) -> None:
+    """Switch to *choice* from the next turn, saving it as the default when asked."""
+    if not choice.available:
+        ctx.notify("warning", f"{choice.missing_env} is not set; set it to use {choice.label}.")
+        return
+    if ctx.switch_model is None:
+        ctx.notify(
+            "error",
+            "/model needs the interactive TUI.",
+            body="Set [execution] provider and model in the configuration instead.",
+        )
+        return
+    message = ctx.switch_model(choice)
+    if save and ctx.save_model is not None:
+        message = f"{message}. {ctx.save_model(choice)}"
+    ctx.notify("success", message)
+
+
+def _ambiguous_rows(choices: list[ModelChoice], hosts: list[str]) -> list[PickerRow[ModelChoice]]:
+    """Rows for a model id served by several endpoints: each names its profile and host."""
+    from agenthicc.tui.theme import glyphs
+    from agenthicc.tui.workspace.picker import PickerRow
+
+    g = glyphs()
+    rows: list[PickerRow[ModelChoice]] = []
+    for choice, host in zip(choices, hosts, strict=True):
+        state = g.ok if choice.available else f"{g.fail} set {choice.missing_env}"
+        rows.append(
+            PickerRow(
+                value=choice,
+                label=choice.profile or choice.provider,
+                detail=f" {g.sep} ".join(part for part in (host, state) if part),
+                group=choice.model,
+                disabled="" if choice.available else f"{g.fail} set {choice.missing_env}",
+            )
+        )
+    return rows
+
+
+def _model_by_id(ctx: CommandContext, parts: list[str], save: bool) -> bool:
+    """``/model MODEL-ID``: the one endpoint that serves it, a pick between several, or an error.
+
+    Reached only when the first word is neither a provider nor a profile (§6.4), and only
+    for a single word; anything else is the unknown-provider error it has always been.
+    """
+    token = parts[0]
+    catalog_of, start = ctx.model_catalog, ctx.start_task
+    if len(parts) > 1 or catalog_of is None or start is None:
+        _unknown_scope(ctx, token)
+        return True
+    catalog = catalog_of()
+    endpoints = catalog.endpoints()
+    if not endpoints:
+        _unknown_scope(ctx, token)
+        return True
+    ctx.notify("info", f"Looking up {token} on {len(endpoints)} endpoint(s)")
+
+    async def run() -> None:
+        from agenthicc.runners.model_catalog import EXECUTION_KEY
+        from agenthicc.runners.model_switch import model_choice
+
+        serving = await catalog.resolve_serving(token)
+        if not serving:
+            _unknown_scope(ctx, token)
+            return
+        choices = [
+            model_choice(ctx.config, ctx.config.execution.provider, token)
+            if name == EXECUTION_KEY
+            else model_choice(ctx.config, ctx.config.providers[name].provider, token, profile=name)
+            for name in serving
+        ]
+        if len(choices) == 1:
+            _switch_to(ctx, choices[0], save)
+            return
+        hosts = [catalog.host(name) for name in serving]
+        if ctx.set_pending_menu is None or ctx.switch_model is None:
+            for choice, host in zip(choices, hosts, strict=True):
+                ctx.console.print(f"{choice.profile or choice.provider}  {host}", markup=False)
+            return
+        from agenthicc.tui.workspace.overlays.choice_picker import ChoicePickerOverlay
+
+        saver = ctx.save_model
+        overlay: ChoicePickerOverlay[ModelChoice] = ChoicePickerOverlay(
+            f"Model {token}",
+            _ambiguous_rows(choices, hosts),
+            subtitle=f"served by {len(choices)} endpoints; nothing changes until you choose one",
+            choose=ctx.switch_model,
+            close=ctx.close_overlay if ctx.close_overlay is not None else (lambda: None),
+            keep_open=True,
+            extra_keys={"s": ("save as default", saver)} if saver is not None else None,
+        )
+        ctx.set_pending_menu(overlay)
+
+    start(run())
+    return True
+
+
+def _model_subcommand(ctx: CommandContext, name: str, rest: list[str]) -> bool:
+    """``/model cache`` reports the cached lists; ``/model refresh [profile|all]`` refetches."""
+    catalog_of, start = ctx.model_catalog, ctx.start_task
+    if catalog_of is None or start is None:
+        ctx.notify("error", f"/model {name} needs the interactive TUI.")
+        return True
+    catalog = catalog_of()
+    if name == "cache":
+        ctx.notify(
+            "info",
+            "Model lists cached for completion",
+            body="\n".join(
+                [
+                    *catalog.report(),
+                    "",
+                    "A list is reused for 24 hours; /model refresh [profile|all] fetches it again.",
+                ]
+            ),
+        )
+        return True
+    from agenthicc.runners.model_catalog import EXECUTION_KEY, execution_scope, scope_endpoint
+
+    target = rest[0] if rest else ""
+    if target.lower() == "all":
+        endpoints = catalog.endpoints()
+    elif target:
+        found = scope_endpoint(ctx.config, target)
+        if found is None:
+            ctx.notify(
+                "error",
+                f"No model endpoint named {target!r}.",
+                body="Name a profile with a base_url, the active provider, or all.",
+            )
+            return True
+        endpoints = [found]
+    else:
+        active = ctx.config.execution.profile or (
+            EXECUTION_KEY if execution_scope(ctx.config) is not None else ""
+        )
+        endpoints = [active] if active else []
+    if not endpoints:
+        ctx.notify(
+            "warning",
+            "No model endpoint to refresh.",
+            body="Add a [providers.NAME] profile with a base_url, or set [execution] base_url.",
+        )
+        return True
+    ctx.notify("info", f"Refreshing {len(endpoints)} endpoint(s)")
+
+    async def run() -> None:
+        from agenthicc.runners.model_catalog import ModelCatalogError
+
+        results = await asyncio.gather(
+            *(catalog.refresh(endpoint) for endpoint in endpoints), return_exceptions=True
+        )
+        lines: list[str] = []
+        failed = False
+        for endpoint, result in zip(endpoints, results, strict=True):
+            label = catalog.label(endpoint)
+            if isinstance(result, ModelCatalogError):
+                failed = True
+                catalog.mark_noted(endpoint)
+                lines.append(f"{label}: {result.text}")
+            elif isinstance(result, BaseException):
+                failed = True
+                lines.append(f"{label}: could not be refreshed")
+            else:
+                lines.append(f"{label}: {len(result)} models")
+        ctx.notify(
+            "warning" if failed else "success",
+            "Model lists refreshed" if not failed else "Some model lists could not be refreshed",
+            body="\n".join(lines),
+        )
+
+    start(run())
+    return True
+
+
+def _cmd_model(ctx: CommandContext) -> bool:
+    """``/model`` opens the picker; ``/model PROVIDER|PROFILE [MODEL] [--save]`` switches (TUX-05).
+
+    ``/model MODEL-ID`` switches to the one endpoint serving it, ``/model refresh
+    [profile|all]`` fetches the lists again and ``/model cache`` reports them (PRD-266).
+    """
+    from agenthicc.runners.model_switch import model_choice, model_choices, resolve_scope
 
     parts = ctx.args.split()
     save = "--save" in parts
@@ -874,39 +1112,19 @@ def _cmd_model(ctx: CommandContext) -> bool:
         ctx.set_pending_menu(overlay)
         return True
 
-    provider = parts[0].lower()
-    profile = ""
-    if provider not in SUPPORTED_PROVIDERS:
-        if provider in ctx.config.providers:
-            profile, provider = provider, ctx.config.providers[provider].provider
-        else:
-            choices_text = ", ".join([*SUPPORTED_PROVIDERS, *sorted(ctx.config.providers)])
-            ctx.notify(
-                "error",
-                f"Unknown provider or profile {parts[0]!r}.",
-                body=f"Choose one of: {choices_text}.",
-            )
-            return True
-    choice = model_choice(
-        ctx.config,
-        provider,
-        "" if profile else (parts[1] if len(parts) > 1 else ""),
-        profile=profile,
-    )
-    if not choice.available:
-        ctx.notify("warning", f"{choice.missing_env} is not set; set it to use {choice.label}.")
-        return True
-    if ctx.switch_model is None:
-        ctx.notify(
-            "error",
-            "/model needs the interactive TUI.",
-            body="Set [execution] provider and model in the configuration instead.",
-        )
-        return True
-    message = ctx.switch_model(choice)
-    if save and ctx.save_model is not None:
-        message = f"{message}. {ctx.save_model(choice)}"
-    ctx.notify("success", message)
+    if parts[0].lower() in _MODEL_SUBCOMMANDS:
+        return _model_subcommand(ctx, parts[0].lower(), parts[1:])
+    # The provider/profile namespace first; a model id only in its absence (§6.4).
+    scope = resolve_scope(ctx.config, parts[0])
+    if scope is None:
+        return _model_by_id(ctx, parts, save)
+    provider, profile = scope
+    # A model typed after a profile runs on that profile's endpoint (PRD-266); with
+    # none typed, the profile's own model, so the choice names what will run.
+    requested = parts[1] if len(parts) > 1 else ""
+    if profile and not requested:
+        requested = ctx.config.providers[profile].model
+    _switch_to(ctx, model_choice(ctx.config, provider, requested, profile=profile), save)
     return True
 
 
@@ -1957,11 +2175,15 @@ BUILTIN_COMMANDS: list[Command] = [
         name="/model",
         group="Configuration",
         aliases=("/models",),
-        description="Choose the provider and model; applies from the next turn",
-        argument_hint="[provider] [model]",
+        description=(
+            "Choose the provider and model (Tab completes a profile's models); "
+            "applies from the next turn"
+        ),
+        argument_hint="[provider] [model] | <model-id> | refresh [profile|all] | cache",
         busy_policy=BusyPolicy.IMMEDIATE_READ_ONLY,
-        busy_policy_resolver=_read_only_without_args,
+        busy_policy_resolver=_model_busy_policy,
         handler=_cmd_model,
+        completions_with_context=_model_completions,
     ),
     Command(
         name="/skills",
