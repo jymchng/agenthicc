@@ -883,6 +883,7 @@ async def test_background_cli_manager_attach_and_handler_errors(
         flags=CLIFlags(dangerously_skip_permissions=True),
         set_overrides=("execution.model=test",),
         set_secret_overrides=("execution.api_key=TEST_KEY",),
+        effort="high",
     )
     await background._open_hub(ctx)
     assert attached == [
@@ -896,6 +897,7 @@ async def test_background_cli_manager_attach_and_handler_errors(
             "config_path": str(tmp_path / "agenthicc.toml"),
             "config": None,
             "mode_name": None,
+            "effort": "high",
         }
     ]
     assert handoffs == ["attach-edge"]
@@ -1188,6 +1190,63 @@ def test_detach_after_continue_preserves_owner_and_selected_configuration(
     assert request["resume_existing_only"] is True
     assert owner.released
     assert input_session._exit_requested is True
+
+
+def test_prd267_a_background_handoff_carries_the_flag_but_not_a_session_effort(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """``--effort`` outlives the handoff; a value ``/effort`` set in this session does not."""
+    from rich.console import Console
+
+    from agenthicc.background.integration import _handoff
+    from agenthicc.background.settings import BackgroundSettings
+    from agenthicc.effort import EffortState
+    from agenthicc.runners.session_lease import SessionOpenCoordinator
+
+    store_root = tmp_path / "background"
+    store = BackgroundStore(store_root)
+    stale = _record(tmp_path, "effort-handoff").evolve(
+        status=SessionStatus.RUNNING,
+        attempt=2,
+        worker_pid=2_147_483_647,
+        lease_token="killed-worker-token",
+    )
+    store.create(stale)
+    monkeypatch.setattr(
+        "agenthicc.background.integration.load_background_settings",
+        lambda **_kwargs: BackgroundSettings(store_path=str(store_root)),
+    )
+    monkeypatch.setattr(
+        "agenthicc.background.supervisor.subprocess.Popen",
+        lambda *_args, **_kwargs: SimpleNamespace(pid=987_654_323),
+    )
+    owner = SessionOpenCoordinator(tmp_path / "session-owners").acquire_new(stale.session_id)
+    event = SimpleNamespace(kind="user_message", payload={"text": "carry on"})
+    mode = SimpleNamespace(name="Yolo", default_workflow="goal_flow")
+    ctx = session_context(
+        initial_workflow=mode.default_workflow,
+        session_id=stale.session_id,
+        cfg=SimpleNamespace(background=None, execution=SimpleNamespace(profile="")),
+        effort=EffortState(flag="high", session="low", config="medium"),
+        owner_lease=owner,
+        app_state=SimpleNamespace(
+            conversation=SimpleNamespace(
+                turns=lambda: [SimpleNamespace(events=[event])],
+                notify_transient=lambda _text: None,
+            ),
+            active_mode=lambda: mode,
+            cli_flags=SimpleNamespace(dangerously_skip_permissions=False),
+        ),
+        console=Console(record=True),
+    )
+
+    assert _handoff(_tui_session(_ctx=ctx, _input_session=SimpleNamespace(), _agent_task=None))
+
+    request = json.loads(
+        (store_root / "requests" / f"{stale.session_id}.json").read_text(encoding="utf-8")
+    )
+    assert request["effort"] == "high"  # the flag, not the session's "low"
 
 
 def test_detach_reclaims_released_foreground_lease_for_proven_dead_worker(

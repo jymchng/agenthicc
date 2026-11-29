@@ -152,6 +152,7 @@ class GoalRunService:
         dangerously_skip_permissions: bool = False,
         mode_name: str | None = None,
         priority: str = "normal",
+        effort: str = "",
     ) -> GoalRun:
         run = self.create(
             goal,
@@ -172,6 +173,7 @@ class GoalRunService:
                     set_overrides=set_overrides,
                     set_secret_overrides=set_secret_overrides,
                     dangerously_skip_permissions=dangerously_skip_permissions,
+                    effort=effort,
                 ),
                 run_id=run.run_id,
                 role="main",

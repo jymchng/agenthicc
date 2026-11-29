@@ -532,7 +532,7 @@ The routing precedence is:
 | Setting | Precedence (highest first) | Default / special case |
 |---|---|---|
 | Model | Enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
-| Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved |
+| Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
 | Context | Type `context:` → `subagents.default_context` → legacy default | Defaults to 8,000 tokens; the selected model's window clamps larger budgets |
 
 `[memory.context_windows]` supplies model-specific windows and a fallback for

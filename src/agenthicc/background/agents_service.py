@@ -240,6 +240,7 @@ class AgentsService:
         set_overrides: tuple[str, ...] = (),
         set_secret_overrides: tuple[str, ...] = (),
         dangerously_skip_permissions: bool = False,
+        effort: str = "",
     ) -> ManagerOperationResult:
         """Start a background agent, as ``agenthicc run --background`` does."""
         return await self._invoke(
@@ -255,6 +256,7 @@ class AgentsService:
                 set_overrides=set_overrides,
                 set_secret_overrides=set_secret_overrides,
                 dangerously_skip_permissions=dangerously_skip_permissions,
+                effort=effort,
             ),
         )
 

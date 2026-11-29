@@ -156,6 +156,8 @@ class BackgroundRequest:
     idempotency_key: str = ""
     owner_id: str = ""
     requested_profile_name: str = ""
+    #: ``--effort`` in its stored form, applied to the worker's top-level turns (PRD-267).
+    effort: str = ""
 
     @classmethod
     def from_mapping(cls, value: object) -> "BackgroundRequest":
@@ -231,6 +233,9 @@ class BackgroundRequest:
                 if isinstance(value.get("requested_profile_name", ""), str)
                 else ""
             ),
+            effort=(
+                value.get("effort", "")[:80] if isinstance(value.get("effort", ""), str) else ""
+            ),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -255,6 +260,7 @@ class BackgroundRequest:
             "idempotency_key": self.idempotency_key,
             "owner_id": self.owner_id,
             "requested_profile_name": self.requested_profile_name,
+            "effort": self.effort,
         }
 
 
@@ -497,6 +503,7 @@ class BackgroundSupervisor:
             set_overrides=request.set_overrides,
             set_secret_overrides=request.set_secret_overrides,
             dangerously_skip_permissions=request.dangerously_skip_permissions,
+            effort=request.effort,
         )
         self._write_launch(session_id, launch)
         return launch
@@ -952,6 +959,7 @@ class BackgroundSupervisor:
                 config_path=launch.config_path,
                 set_overrides=launch.set_overrides,
                 dangerously_skip_permissions=launch.dangerously_skip_permissions,
+                effort=launch.effort,
                 set_secret_overrides=launch.set_secret_overrides,
                 wall_timeout_s=self.wall_timeout_s,
                 max_activity_bytes=self.max_activity_bytes,
@@ -1377,6 +1385,7 @@ class BackgroundSupervisor:
             config_path=launch.config_path,
             set_overrides=launch.set_overrides,
             dangerously_skip_permissions=launch.dangerously_skip_permissions,
+            effort=launch.effort,
             set_secret_overrides=launch.set_secret_overrides,
             run_id=run_id or existing.run_id,
             wall_timeout_s=self.wall_timeout_s,

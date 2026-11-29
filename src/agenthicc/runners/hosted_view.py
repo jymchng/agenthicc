@@ -688,6 +688,8 @@ class HostedView(io.TextIOBase):
                 set_overrides=tuple(ctx.cfg_overrides),
                 set_secret_overrides=tuple(ctx.cfg_secret_overrides),
                 dangerously_skip_permissions=flags.dangerously_skip_permissions,
+                # Only the process's ``--effort`` travels, as with ``/background`` (PRD-267 §6.6).
+                effort=ctx.effort.flag,
             )
             request_id = uuid.uuid4().hex
             committed: BackgroundSession | None

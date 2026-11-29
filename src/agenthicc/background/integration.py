@@ -193,7 +193,9 @@ def _handoff(session: TUISession) -> bool:
             owner_lease,
         )
         from agenthicc.background.model import LaunchSpec
+        from agenthicc.effort import EffortState
 
+        effort_state = vars(ctx).get("effort")
         flags = vars(ctx.app_state).get("cli_flags")
         launch = LaunchSpec(
             config_path=config_path,
@@ -204,6 +206,9 @@ def _handoff(session: TUISession) -> bool:
                 if flags is not None
                 else False
             ),
+            # Only the process's ``--effort`` travels with a handoff, never the
+            # value ``/effort`` set in this session (PRD-267 §6.6).
+            effort=effort_state.flag if isinstance(effort_state, EffortState) else "",
         )
         prepared = True
         try:

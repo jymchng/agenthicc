@@ -199,6 +199,7 @@ async def _open_hub(
             set_secret_overrides=tuple(ctx.set_secret_overrides),
             dangerously_skip_permissions=ctx.flags.dangerously_skip_permissions,
             mode_name=ctx.mode_name,
+            effort=ctx.effort or "",
         ),
         ui=ui if isinstance(ui, UISettings) else None,
     )
@@ -308,6 +309,7 @@ async def attach_background_session(
             cwd=foreground.cwd,
             config=ctx.config,
             mode_name=ctx.mode_name,
+            effort=ctx.effort,
         )
     except Exception as exc:  # noqa: BLE001
         # An exception with no text (a bare TimeoutError) used to print as "TimeoutError: ".
@@ -608,6 +610,7 @@ def _launch_from_flags(ctx: CLIContext) -> "LaunchSpec":
         set_overrides=tuple(ctx.set_overrides),
         set_secret_overrides=tuple(ctx.set_secret_overrides),
         dangerously_skip_permissions=ctx.flags.dangerously_skip_permissions,
+        effort=ctx.effort or "",
     )
 
 
@@ -618,6 +621,7 @@ def _explicit_launch(ctx: CLIContext) -> "LaunchSpec | None":
         or bool(ctx.set_overrides)
         or bool(ctx.set_secret_overrides)
         or ctx.flags.dangerously_skip_permissions
+        or ctx.effort is not None
     )
     return _launch_from_flags(ctx) if given else None
 

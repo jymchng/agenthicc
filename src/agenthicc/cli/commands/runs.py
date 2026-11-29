@@ -148,6 +148,7 @@ async def _attach_goal_run(ctx: CLIContext, run_id: str, *, json_output: bool = 
             cwd=foreground.cwd,
             config=ctx.config,
             mode_name=ctx.mode_name,
+            effort=ctx.effort,
         )
     except (KeyError, RuntimeError, ValueError) as exc:
         print(f"Unable to attach goal run {run_id}: {exc}")

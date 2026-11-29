@@ -59,6 +59,7 @@ async def open_saved_session(ctx: CLIContext, session_id: str) -> None:
             cli_secret_overrides=list(ctx.set_secret_overrides),
             cwd=cwd,
             config=ctx.config,
+            effort=ctx.effort,
         )
     except SessionAlreadyActiveError as exc:
         print(format_session_conflict(exc), file=sys.stderr)

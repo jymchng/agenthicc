@@ -1961,12 +1961,7 @@ class AgentTurnRunner:
                 conversation_journal=subagent_journal,
                 registry=definition_registry,
                 retry_config=_subagent_retry,
-                provider_options={
-                    "temperature": _ec.temperature,
-                    "top_p": _ec.top_p,
-                    "max_completion_tokens": _ec.max_completion_tokens,
-                    "request_options": _ec.request_options,
-                },
+                provider_options=_ec.subagent_provider_options(),
                 approval_svc=ctx.approval_svc,
                 workspace_access=ctx.workspace_access,
                 provider=_provider,
@@ -2535,7 +2530,7 @@ class AgentTurnRunner:
             session_id=ctx.conversation_id,
             run_id=self._intent_id,
             max_completion_tokens=execution.max_completion_tokens,
-            request_options=execution.request_options,
+            request_options=execution.turn_request_options(),
             emit_result=False,
         )
         if outcome.applied:
@@ -3128,7 +3123,9 @@ class AgentTurnRunner:
                 "temperature": _ec.temperature,
                 "top_p": _ec.top_p,
                 "max_completion_tokens": _ec.max_completion_tokens,
-                "request_options": _ec.request_options,
+                # The configured options plus the session's reasoning effort
+                # (PRD-267): one provider key, and only when an effort is set.
+                "request_options": _ec.turn_request_options(),
                 "transport_max_retries": _ec.transport_max_retries,
                 "transport_retry_base_delay_s": _ec.transport_retry_base_delay_s,
                 "transport_retry_max_total_s": _ec.transport_retry_max_total_s,

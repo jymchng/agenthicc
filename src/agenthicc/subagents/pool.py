@@ -734,24 +734,6 @@ def _worker_effort(
     return value.strip().casefold() if isinstance(value, str) else ""
 
 
-def _request_options_with_effort(request_options: object | None, effort: str) -> object:
-    """Add one effort option while retaining every inherited provider option."""
-    from agenthicc.config import RequestOptionSettings
-    from lauren_ai._transport import RequestOptions
-
-    if isinstance(request_options, RequestOptionSettings):
-        provider = dict(request_options.provider)
-        provider["reasoning_effort"] = effort
-        return replace(request_options, provider=provider).resolve()
-    if isinstance(request_options, RequestOptions):
-        provider = dict(request_options.provider or {})
-        provider["reasoning_effort"] = effort
-        return replace(request_options, provider=provider)
-    if request_options is None:
-        return RequestOptions(provider={"reasoning_effort": effort})
-    return request_options
-
-
 def _request_options_without_effort(request_options: object | None) -> object | None:
     """Remove only the provider effort option for the one-shot default fallback."""
     from agenthicc.config import RequestOptionSettings
@@ -2407,7 +2389,9 @@ class SubagentWorker:
         inherited_request_options = self._provider_options.get("request_options")
         request_options = inherited_request_options
         if self._has_effort_override and self._effective_effort:
-            request_options = _request_options_with_effort(
+            from agenthicc.config import request_options_with_effort
+
+            request_options = request_options_with_effort(
                 inherited_request_options,
                 self._effective_effort,
             )

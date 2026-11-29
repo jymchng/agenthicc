@@ -91,6 +91,7 @@ if TYPE_CHECKING:
         ExecutionSettings,
         PlaywrightSettings,
     )
+    from agenthicc.effort import EffortState
     from agenthicc.memory.tool_history import ToolHistoryRecoveryState
     from agenthicc.memory.vector import SemanticIndex
     from agenthicc.plugins.discovery import PluginToolSet
@@ -859,6 +860,22 @@ def _apply_startup_theme(console: Console, cfg: AgenthiccConfig) -> None:
         console.print(f"[{theme.palette.warning}]! {escape(notice)}[/]")
 
 
+def _session_effort(cfg: AgenthiccConfig, flag: str | None) -> EffortState:
+    """A new session's effort inputs: the process's ``--effort`` and the loaded config's.
+
+    The CLI validates ``--effort`` when it parses; a value that reaches here
+    from a recorded background launch is validated again, so a damaged record
+    fails with one bounded line instead of reaching a request.
+    """
+    from agenthicc.effort import EffortError, EffortState, parse_effort
+
+    try:
+        stored = parse_effort(flag) if flag else ""
+    except EffortError as exc:
+        raise ValueError(f"--effort: {exc}") from exc
+    return EffortState(flag=stored, config=cfg.execution.effort)
+
+
 async def _build_session_context(
     resume_id: str | None,
     cli_overrides: list[str] | None,
@@ -870,6 +887,7 @@ async def _build_session_context(
     mode_name: str | None = None,
     workflow_name: str | None = None,
     agent_name: str | None = None,
+    effort: str | None = None,
     owner_lease: SessionOwnerLease | None = None,
     config: AgenthiccConfig | None = None,
 ) -> SessionContext:
@@ -915,6 +933,7 @@ async def _build_session_context(
             mode_name=mode_name,
             workflow_name=workflow_name,
             agent_name=agent_name,
+            effort=effort,
             owner_lease=owner_lease,
             startup=startup,
             config=config,
@@ -960,6 +979,7 @@ async def _build_session_context_impl(
     mode_name: str | None = None,
     workflow_name: str | None = None,
     agent_name: str | None = None,
+    effort: str | None = None,
     owner_lease: SessionOwnerLease,
     startup: StartupCoordinator | None = None,
     config: AgenthiccConfig | None = None,
@@ -1003,6 +1023,12 @@ async def _build_session_context_impl(
         cli_secret_overrides=cli_secret_overrides or [],
         config_path=config_path,
     )
+    # PRD-267: ``--effort`` > ``/effort`` > ``[execution] effort``.  The session
+    # owns a copy of the configuration carrying the effective effort, so every
+    # consumer of ``cfg.execution`` agrees and a snapshot shared with a later
+    # session (an agents-hub hand-over) never inherits this session's value.
+    effort_state = _session_effort(cfg, effort)
+    cfg = replace(cfg, execution=replace(cfg.execution, effort=effort_state.resolution().value))
     startup.finish("configuration")
 
     # PRD-150: every client observes the same session projection.  The TUI
@@ -1720,6 +1746,7 @@ async def _build_session_context_impl(
         browser_tools=cast("Iterable[ToolLike]", browser_tools),
         background_enabled=background_enabled,
         background_store_root=background_root,
+        effort=effort_state,
         cfg_overrides=tuple(cli_overrides or ()),
         cfg_secret_overrides=tuple(cli_secret_overrides or ()),
         initial_workflow=initial_workflow,
@@ -4329,6 +4356,17 @@ class TUISession:
             return f"Could not save the model: {exc}"
         return f"Saved {choice.profile or choice.label} as the default in {path}"
 
+    def set_effort(self, value: str) -> None:
+        """Use *value* (already validated) as this session's effort from the next turn.
+
+        ``--effort`` still wins while it is set: the value is recorded, and the
+        effective effort the turns read from ``cfg.execution`` is re-resolved.
+        ``/effort`` is queued while a turn runs, so this only runs between turns.
+        """
+        ctx = self._ctx
+        ctx.effort.session = value
+        ctx.cfg.execution = replace(ctx.cfg.execution, effort=ctx.effort.resolution().value)
+
     def _apply_pending_model(self) -> None:
         """A model chosen during the turn applies once the turn has ended."""
         choice = self._pending_model
@@ -4710,6 +4748,8 @@ class TUISession:
             open_agent_picker=self.open_agent_picker,
             switch_model=self.switch_model,
             save_model=self.save_model,
+            effort=ctx.effort,
+            set_effort=self.set_effort,
             app_state=ctx.app_state,
             transient_notify=ctx.app_state.conversation.notify,
             open_transcript=self.open_transcript,
@@ -5554,7 +5594,7 @@ class TUISession:
             session_id=ctx.session_id,
             run_id=f"compaction:{ctx.session_id}:{uuid.uuid4().hex[:12]}",
             max_completion_tokens=ctx.cfg.execution.max_completion_tokens,
-            request_options=ctx.cfg.execution.request_options,
+            request_options=ctx.cfg.execution.turn_request_options(),
         )
 
     def _record_command_use(self, text: str) -> None:
@@ -7412,6 +7452,7 @@ async def _run_tui_session(
     owner_lease: SessionOwnerLease | None = None,
     config: AgenthiccConfig | None = None,
     continue_session: bool = False,
+    effort: str | None = None,
 ) -> None:
     """Run the reactive TUI, optionally from a resumed session's project.
 
@@ -7439,6 +7480,8 @@ async def _run_tui_session(
             mode_name=mode_name if first else None,
             workflow_name=workflow_name if first else None,
             agent_name=agent_name if first else None,
+            # ``--effort`` lasts for the process, so every session it hands over to has it.
+            effort=effort,
             owner_lease=owner_lease if first else None,
             continue_session=continue_session and first,
             # A new project directory has its own project configuration.
@@ -7472,6 +7515,7 @@ async def _run_tui_session(
                 overrides=tuple(cli_overrides or ()),
                 secret_overrides=tuple(cli_secret_overrides or ()),
                 config=config,
+                effort=effort or "",
             )
             switch = None
             if (
@@ -7535,6 +7579,7 @@ async def _agents_hub_after_background(
     overrides: tuple[str, ...],
     secret_overrides: tuple[str, ...],
     config: AgenthiccConfig | None,
+    effort: str = "",
 ) -> HubResult | None:
     """After ``/background``: the agents hub with the new background agent selected."""
     from rich.console import Console
@@ -7566,6 +7611,7 @@ async def _agents_hub_after_background(
             config_path=config_path,
             set_overrides=overrides,
             set_secret_overrides=secret_overrides,
+            effort=effort,
         ),
         ui=config.ui if config is not None else None,
     )
@@ -7586,6 +7632,7 @@ async def _run_tui_session_in(
     owner_lease: SessionOwnerLease | None,
     config: AgenthiccConfig | None,
     continue_session: bool = False,
+    effort: str | None = None,
 ) -> SessionSwitch | None:
     """Run one session, in *cwd* when given; return where to go next."""
     from agenthicc.background.settings import background_enabled, load_background_settings
@@ -7643,6 +7690,7 @@ async def _run_tui_session_in(
                             mode_name=mode_name,
                             workflow_name=workflow_name,
                             agent_name=agent_name,
+                            effort=effort,
                         )
                     )
                 except LocalControllerUnavailable as exc:
@@ -7661,6 +7709,7 @@ async def _run_tui_session_in(
             mode_name=mode_name,
             workflow_name=workflow_name,
             agent_name=agent_name,
+            effort=effort,
             owner_lease=owner_lease,
             config=config,
         )
@@ -7682,6 +7731,7 @@ async def _run_tui_session_impl(
     owner_lease: SessionOwnerLease | None = None,
     config: AgenthiccConfig | None = None,
     hosted_view: HostedView | None = None,
+    effort: str | None = None,
 ) -> SessionSwitch | None:
     """Reactive TUI session — single entry point, no legacy branches.
 
@@ -7703,6 +7753,7 @@ async def _run_tui_session_impl(
             mode_name=mode_name,
             workflow_name=workflow_name,
             agent_name=agent_name,
+            effort=effort,
             owner_lease=owner_lease,
             config=config,
         )
@@ -7951,6 +8002,7 @@ def _run_tui(ctx: CLIContext) -> None:
                 mode_name=ctx.mode_name,
                 workflow_name=ctx.workflow_name,
                 agent_name=ctx.agent_name,
+                effort=ctx.effort,
                 owner_lease=owner_lease,
                 config=ctx.config,
                 continue_session=hosted_continue,

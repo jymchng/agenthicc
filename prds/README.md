@@ -125,6 +125,7 @@ against the current source before implementing them.
 - [PRD-261 — Bounded Repair and Provider-Turn Budgets for `make_agenthicc_tool`](prd-261-make-agenthicc-tool-bounded-repair-budget.md)
 - [PRD-262 — Author `create_workflow` Packages at Their Canonical Project Path](prd-262-create-workflow-canonical-package-authoring.md)
 - [PRD-263 — Patch-Oriented Repair and Lifetime-Correct Smoke Imports for `create_workflow`](prd-263-create-workflow-patch-repair-and-smoke-import-lifetime.md)
+- [PRD-267 — An `--effort` Flag, an `/effort` Command, and an Ordered Effort Ladder (implemented)](prd-267-effort-cli-flag-and-slash-command.md)
 
 ### AGX series — Agents experience (in progress)
 

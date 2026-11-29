@@ -779,6 +779,31 @@ class RequestOptionSettings:
         }
 
 
+def request_options_with_effort(request_options: object | None, effort: str) -> object:
+    """Add one ``reasoning_effort`` provider option, retaining every inherited option.
+
+    The single transformation behind both a subagent's effort and a top-level
+    turn's (PRD-267): *effort* is the string that goes on the wire, so a
+    ``custom:<string>`` value must already be reduced by
+    :func:`agenthicc.effort.provider_effort`.
+    """
+    from dataclasses import replace
+
+    from lauren_ai._transport import RequestOptions
+
+    if isinstance(request_options, RequestOptionSettings):
+        provider = dict(request_options.provider)
+        provider["reasoning_effort"] = effort
+        return replace(request_options, provider=provider).resolve()
+    if isinstance(request_options, RequestOptions):
+        provider = dict(request_options.provider or {})
+        provider["reasoning_effort"] = effort
+        return replace(request_options, provider=provider)
+    if request_options is None:
+        return RequestOptions(provider={"reasoning_effort": effort})
+    return request_options
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderProfile:
     """Named connection profile for a native or OpenAI-compatible endpoint."""
@@ -1124,6 +1149,14 @@ class ExecutionSettings:
     # an unsupported model) receive this separate bounded recovery budget
     # before the workflow owner checkpoints the same run and phase (PRD-198).
     irrecoverable_error_max_retries: int = 5
+    # Appended after the original fields to preserve positional construction
+    # compatibility.  Top-level reasoning effort (PRD-267): a ladder value or
+    # ``custom:<string>``; empty sends no ``reasoning_effort``.  It never applies
+    # to subagents, which resolve their own (``[subagents] default_effort``).
+    # The configuration loads the ``[execution] effort`` value here; a running
+    # session replaces it with the effective one (``--effort`` > ``/effort`` >
+    # configuration), so every consumer of ``cfg.execution`` sees the same value.
+    effort: str = ""
 
     def __post_init__(self) -> None:
         value = self.irrecoverable_error_max_retries
@@ -1137,6 +1170,43 @@ class ExecutionSettings:
                 "execution.irrecoverable_error_max_retries must be an integer "
                 f"between 0 and {MAX_IRRECOVERABLE_ERROR_RETRIES}"
             )
+        if self.effort:
+            # Imported only for a configured value, so a configuration without
+            # one never loads the module (the CLI module budgets are zero-tolerance).
+            from agenthicc.effort import EffortError, parse_effort
+
+            try:
+                self.effort = parse_effort(self.effort.strip())
+            except EffortError as exc:
+                raise ValueError(f"execution.effort: {exc}") from exc
+
+    def turn_request_options(self) -> object | None:
+        """The request options a top-level turn (or its compaction) sends.
+
+        Exactly the configured options when no effort is set; with one, those
+        options plus a single ``reasoning_effort`` provider key.  Subagents read
+        ``request_options`` directly and never see this value.
+        """
+        if not self.effort:
+            return self.request_options
+        from agenthicc.effort import provider_effort
+
+        return request_options_with_effort(self.request_options, provider_effort(self.effort))
+
+    def subagent_provider_options(self) -> dict[str, object]:
+        """The sampling and request options a subagent pool inherits.
+
+        Deliberately built from ``request_options``, not :meth:`turn_request_options`:
+        the session's effort never becomes a subagent's fallback (PRD-267 D-4); a
+        worker with no effort of its own inherits only what the provider options
+        already carried.
+        """
+        return {
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "max_completion_tokens": self.max_completion_tokens,
+            "request_options": self.request_options,
+        }
 
     def effective_model(self) -> str:
         return self.model or PROVIDER_DEFAULT_MODELS.get(self.provider, self.model)
@@ -1273,10 +1343,14 @@ class SubagentSettings:
         object.__setattr__(self, "default_effort", effort)
         if model and not _SUBAGENT_MODEL.fullmatch(model):
             raise ValueError("subagents.default_model must be a model or profile identifier")
-        if effort and effort not in _SUBAGENT_EFFORTS:
-            raise ValueError(
-                "subagents.default_effort must be one of " + ", ".join(_SUBAGENT_EFFORTS)
-            )
+        if effort:
+            # Imported only for a configured value: a configuration that sets no
+            # effort never loads the module, which keeps the zero-tolerance CLI
+            # module budgets (cli.help, cli.agents_json) where they are.
+            from agenthicc.effort import LADDER
+
+            if effort not in LADDER:
+                raise ValueError("subagents.default_effort must be one of " + ", ".join(LADDER))
         if self.default_context is not None and (
             isinstance(self.default_context, bool)
             or not isinstance(self.default_context, int)
@@ -1378,7 +1452,6 @@ class SubagentSettings:
         return max_tasks, max_concurrent, task_source, concurrent_source
 
 
-_SUBAGENT_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _SUBAGENT_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
 
 
@@ -2612,6 +2685,7 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
             5,
             path="execution.irrecoverable_error_max_retries",
         ),
+        effort=_as_str(ex.get("effort"), ""),
         profile=_as_str(ex.get("profile"), ""),
         provider=_as_str(ex.get("provider"), "anthropic"),
         model=_as_str(ex.get("model"), ""),

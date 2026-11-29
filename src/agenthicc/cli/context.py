@@ -43,6 +43,10 @@ class CLIContext:
     mode_name: str | None = None
     #: The primary agent to start with (``--agent``, AGX-09).
     agent_name: str | None = None
+    #: ``--effort``: the reasoning effort for this process's top-level turns, in its
+    #: stored form (a ladder value or ``custom:<string>``), validated when parsed.
+    #: A per-process default that is never written to the configuration (PRD-267).
+    effort: str | None = None
     goal: str | None = None
     goal_priority: str = "normal"
     detach: bool = False

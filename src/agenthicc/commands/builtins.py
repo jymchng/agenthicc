@@ -17,6 +17,7 @@ from .command import (
 from .registry import UnifiedCommandRegistry
 
 if TYPE_CHECKING:
+    from agenthicc.effort import EffortState
     from agenthicc.runners.model_switch import ModelChoice
     from agenthicc.skills.loader import SkillDef
     from agenthicc.runners.reload import ReloadReport, ReloadSurface
@@ -779,6 +780,15 @@ def _workflows_busy_policy(args: str) -> BusyPolicy:
 
 def _reload_action_matches(prefix: str) -> list[str]:
     return ["reload"] if "reload".startswith(prefix.casefold()) else []
+
+
+def _effort_matches(prefix: str) -> list[str]:
+    """``/effort`` completions in ladder order, then ``custom`` and ``save`` (PRD-267)."""
+    from agenthicc.effort import LADDER
+
+    return [
+        word for word in (*LADDER, "custom", "save") if word.startswith(prefix.strip().casefold())
+    ]
 
 
 def _workflow_action_matches(prefix: str) -> list[str]:
@@ -1857,6 +1867,105 @@ def _cmd_mode(ctx: CommandContext) -> bool:
     return True
 
 
+_EFFORT_SOURCES = {"--effort": "--effort", "session": "session", "config": "config"}
+
+
+def _effort_label(value: str, source: str) -> str:
+    """``high (from --effort)``, or that nothing is set."""
+    if not value:
+        return "not set (the provider's own default applies)"
+    return f"{value} (from {_EFFORT_SOURCES[source]})"
+
+
+def _report_effort(ctx: CommandContext, state: EffortState) -> bool:
+    """``/effort``: the active value, where it came from, and the ladder with it marked."""
+    from agenthicc.effort import LADDER
+
+    resolved = state.resolution()
+    ctx.console.print(
+        f"Reasoning effort: {_effort_label(resolved.value, resolved.source)}", markup=False
+    )
+    if resolved.overridden:
+        ctx.console.print(
+            f"  --effort wins over the session value {resolved.overridden} until restart",
+            markup=False,
+        )
+    for level in LADDER:
+        mark = "*" if level == resolved.value else " "
+        ctx.console.print(f"{mark} {level}", markup=False)
+    if resolved.value and resolved.value not in LADDER:
+        ctx.console.print(f"* {resolved.value}", markup=False)
+    ctx.console.print(
+        "/effort LEVEL sets it from the next turn; /effort custom STRING sends STRING as "
+        "written; /effort save keeps the current value in the configuration.",
+        markup=False,
+    )
+    return True
+
+
+def _save_effort(ctx: CommandContext, state: EffortState) -> bool:
+    """``/effort save`` and ``/effort --save``: write ``[execution] effort`` and say so."""
+    from agenthicc.tui.preferences import save_config_value
+
+    resolved = state.resolution()
+    if not resolved.value:
+        ctx.notify("warning", "No effort is set, so there is nothing to save.")
+        return True
+    try:
+        path = save_config_value("execution", "effort", resolved.value)
+    except (OSError, ValueError) as exc:
+        ctx.notify("error", f"Could not save the effort: {exc}")
+        return True
+    state.config = resolved.value
+    ctx.notify(
+        "success",
+        f"Saved effort {resolved.value} (from {_EFFORT_SOURCES[resolved.source]}) "
+        f"as [execution] effort in {path}",
+    )
+    return True
+
+
+def _cmd_effort(ctx: CommandContext) -> bool:
+    """``/effort`` reports, ``/effort VALUE`` changes the session, ``/effort save`` persists.
+
+    Only ``save`` writes a file (PRD-267). ``--effort`` outranks the session value, so a
+    change made while the flag is set is recorded and the command says the flag still wins.
+    """
+    from agenthicc.effort import EffortError, EffortState, parse_effort
+
+    state = ctx.effort or EffortState(config=ctx.config.execution.effort)
+    args = (ctx.args or "").strip()
+    if not args:
+        return _report_effort(ctx, state)
+    if args.casefold() in {"save", "--save"}:
+        return _save_effort(ctx, state)
+    if ctx.set_effort is None:
+        ctx.notify(
+            "error",
+            "/effort needs the interactive TUI to change the effort.",
+            body="Set [execution] effort in the configuration, or pass --effort.",
+        )
+        return True
+    try:
+        value = parse_effort(args)
+    except EffortError as exc:
+        ctx.notify("error", str(exc))
+        return True
+    ctx.set_effort(value)
+    resolved = state.resolution()
+    if resolved.source == "--effort" and resolved.value != value:
+        ctx.notify(
+            "warning",
+            f"Effort {value} is recorded for this session, but --effort {resolved.value} "
+            "wins until restart.",
+        )
+        return True
+    ctx.notify(
+        "success", f"Effort {_effort_label(resolved.value, resolved.source)} from the next turn"
+    )
+    return True
+
+
 # ── PRD-45: skill handler factory ─────────────────────────────────────────────
 
 
@@ -2184,6 +2293,18 @@ BUILTIN_COMMANDS: list[Command] = [
         busy_policy_resolver=_model_busy_policy,
         handler=_cmd_model,
         completions_with_context=_model_completions,
+    ),
+    Command(
+        name="/effort",
+        group="Configuration",
+        description=(
+            "Show or set the reasoning effort for this session; save keeps it in the configuration"
+        ),
+        argument_hint="[LEVEL | custom STRING | save]",
+        busy_policy=BusyPolicy.IMMEDIATE_READ_ONLY,
+        busy_policy_resolver=_read_only_without_args,
+        completions_factory=_effort_matches,
+        handler=_cmd_effort,
     ),
     Command(
         name="/skills",

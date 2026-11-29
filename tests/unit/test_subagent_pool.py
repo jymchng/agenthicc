@@ -1170,6 +1170,7 @@ class TestSpawnSubagentsTool:
         )
         enabled_schema = enabled.__lauren_ai_tool__.parameters["input_schema"]
         assert "model" in enabled_schema["properties"]
+        # PRD-267 FR-1: the ladder appends ``max`` to the six existing values.
         assert enabled_schema["properties"]["effort"]["enum"] == [
             "none",
             "minimal",
@@ -1177,6 +1178,7 @@ class TestSpawnSubagentsTool:
             "medium",
             "high",
             "xhigh",
+            "max",
         ]
 
     async def test_per_call_model_override_is_rejected_by_default(self) -> None:

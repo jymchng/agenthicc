@@ -72,6 +72,8 @@ class WorkerRequest:
     mode_name: str | None = None
     resume_existing_only: bool = False
     dispatch_token: str = ""
+    #: ``--effort`` in its stored form; empty when the launch had none (PRD-267).
+    effort: str = ""
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, object]) -> "WorkerRequest":
@@ -112,6 +114,7 @@ class WorkerRequest:
         if raw_mode_name is not None and not isinstance(raw_mode_name, str):
             raise ValueError("background request mode_name must be a string or null")
         raw_dispatch_token = value.get("dispatch_token", "")
+        raw_effort = value.get("effort", "")
         return cls(
             session_id=session_id,
             workflow_name=str(value.get("workflow_name", "")),
@@ -129,6 +132,7 @@ class WorkerRequest:
             mode_name=raw_mode_name[:128] if isinstance(raw_mode_name, str) else None,
             resume_existing_only=value.get("resume_existing_only") is True,
             dispatch_token=raw_dispatch_token[:128] if isinstance(raw_dispatch_token, str) else "",
+            effort=raw_effort[:80] if isinstance(raw_effort, str) else "",
         )
 
 
@@ -1381,6 +1385,7 @@ def _dispatch_background_command(
         mode_manager=session.mode_manager,
         terminal_manager=session.terminal_manager,
         set_pending_skill=skill_bodies.append,
+        effort=session.effort,
     )
     try:
         handled = CommandDispatcher(registry).dispatch(normalized, context)
@@ -1810,7 +1815,7 @@ async def _compact_background_session(session: SessionContext) -> CompactionOutc
         session_id=session.session_id,
         run_id=f"compaction:{session.session_id}:{uuid.uuid4().hex[:12]}",
         max_completion_tokens=execution.max_completion_tokens,
-        request_options=execution.request_options,
+        request_options=execution.turn_request_options(),
     )
     if outcome.status == "blocked_durability_error":
         raise CompactionRecoveryRequired(outcome)
@@ -1914,6 +1919,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             set_overrides=request.set_overrides,
             set_secret_overrides=request.set_secret_overrides,
             flags=CLIFlags(dangerously_skip_permissions=request.dangerously_skip_permissions),
+            effort=request.effort or None,
         )
         # Claim the durable session before creating metadata or opening any
         # journal.  The background registry lease and the session owner lease
@@ -1940,6 +1946,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             cli_secret_overrides=list(request.set_secret_overrides),
             headless=True,
             mode_name=request.mode_name,
+            effort=request.effort or None,
             owner_lease=owner_lease,
         )
         unbind_report = report.bind(session)
