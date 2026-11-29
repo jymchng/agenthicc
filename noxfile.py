@@ -72,12 +72,14 @@ def tests_e2e(session: nox.Session) -> None:
 
 @nox.session(python=PRIMARY_PYTHON)
 def workflow_recovery(session: nox.Session) -> None:
-    """Verify saved checkpoint compatibility and guarded workflow resume."""
+    """Verify saved checkpoint compatibility, guarded resume, and every built-in's resume."""
     _install_dev(session)
     session.run(
         "pytest",
         "tests/unit/test_workflow_recovery_chain.py",
         "tests/unit/test_workflow_recovery.py",
+        "tests/unit/test_checkpoint_write_failure_prd279.py",
+        "tests/integration/test_builtin_workflow_resume_prd279.py",
         "tests/integration/test_workflow_resume_selection_prd213.py",
         "tests/e2e/test_workflow_resume_latest_prd188_e2e.py",
         "tests/e2e/test_workflow_resume_recovery_e2e.py::test_process_restart_resume_calls_typed_runner_resume_once",

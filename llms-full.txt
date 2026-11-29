@@ -95,7 +95,12 @@ Completed, cancelled, and crash-interrupted results are delivered once as a
 synthetic user message at a later logical-turn boundary. Session shutdown
 cancels active pools; crash recovery marks unfinished workers `interrupted` and
 never automatically reruns them. A new parent logical turn may start a new
-pool, but partial workers are not automatically resumed.
+pool, but partial workers are not automatically resumed. An interrupted
+background or phase-owned pool is announced as one notice for the pool
+(`interrupted_pool_notice`, message ID `subagent-pool-interrupted:<pool id>`)
+naming the workers that finished and those that did not; a phase that owned it
+has its transition tools refused with `subagents_pending` and
+`interrupted_pools` until it collects the pool (PRD-279).
 
 ### DEFAULT_SUBAGENT_TIMEOUT_S
 
@@ -3431,8 +3436,9 @@ sole executable source of truth.
 
 `checkpoint_context_to_payload(context)` and
 `checkpoint_context_from_payload(payload, memory=None)` are required hooks for
-plugin-owned custom runner contexts. Built-in contexts are encoded by the
-framework. `create_workflow` deterministically rejects a generated custom
+plugin-owned custom runner contexts. The three framework context types are
+encoded by the framework; a subclass of one is the plugin's to encode.
+`create_workflow` deterministically rejects a generated custom
 runner that omits either hook. It writes a package directory with `runner.py`
 as the entry point and permits workflow-specific tools/helpers in sibling
 modules; legacy single-file plugins remain supported. Legacy/manual plugins
@@ -3465,7 +3471,12 @@ is a read-only property over `session_conversation.memory`.
 checkpoint identity without duplicating provider messages.
 Its `resumable` property reports the durable capability required for exact
 resume (typed context plus an available checkpoint store); it deliberately does
-not inspect the exception category.
+not inspect the exception category. `phase_counter(name)` and
+`set_phase_counter(name, value)` keep a counter of the current phase across a
+resume (PRD-279): the counters are saved in every checkpoint as
+`phase_progress`, restored when the run is rehydrated, and cleared when the run
+enters a different phase. A resumed phase otherwise starts from its beginning,
+so a counter in a runner's local variable starts again.
 
 `WorkflowRecoveryCoordinator` and `WorkflowRecoveryRecord` provide the
 session-owned, fail-closed recovery boundary for `/workflow resume`. They scan
@@ -3489,8 +3500,16 @@ Every ordinary provider, tool, phase, timeout, cancellation, validation, or
 unknown workflow exception with a valid typed context becomes a structured
 `paused` checkpoint with a diagnostic failure kind and monotonic error revision;
 the exception category never disables resume. Failures before typed context
-initialization, or checkpoint serialization/storage failures, write a bounded
-diagnostic-only `recovery-error.json` fallback when possible. The legacy
+initialization write a bounded diagnostic-only `recovery-error.json` fallback
+when possible. A checkpoint write that fails while the run pauses is retried
+once; if it fails again and an earlier checkpoint of the run is on disk, the
+handle goes back to that checkpoint, the run stays `paused`,
+`checkpoint_diagnostic` says which phase and time a resume continues from, and
+`recovery-error.json` records it with `resume_checkpoint_revision` and
+`resumable: true`, so `WorkflowRecoveryRecord` stays recoverable and exposes the
+sentence as `checkpoint_diagnostic`. Only a run with no earlier checkpoint
+becomes `failed` (PRD-279). `checkpoint_supported` is no longer cleared by a
+failed write. The legacy
 `recoverable` finalizer hint remains source-compatible but cannot downgrade a
 valid typed checkpoint. `WorkflowPlugin.create_initial_context()` is an
 optional hook for custom plugins that can construct typed state before runner
@@ -3903,6 +3922,9 @@ and `origin`, plus workflow context, topology, lifecycle, and journal cursor.
 Schema version 2 requires the stack fields. `from_dict` verifies a flat
 schema-1 checkpoint's checksum before deriving a base frame from its run ID.
 The next checkpoint save at a higher revision writes schema 2.
+`phase_progress` holds the current phase's saved counters (at most 32
+non-negative integers, names up to 64 characters). It is written only when a
+counter was recorded, so a checkpoint without one keeps its bytes and hash.
 
 Versioned workflow metadata pointing into session history.
 
@@ -4027,7 +4049,11 @@ Restore one built-in workflow context and attach shared memory.
 def context_to_payload(context: object, *, workflow: type[object] | None = None) -> dict[str, object]
 ```
 
-Encode one supported workflow context without serializing memory.
+Encode one supported workflow context without serializing memory. The
+framework encodes exactly `WorkflowContext`, `CodePlanContext` and
+`CreateWorkflowContext`. Any other type, a subclass of one of them included, is
+offered to the workflow's `checkpoint_context_to_payload` first, so a subclass
+is not saved as its base and restored without its own fields (PRD-279).
 
 ### resolve_workflow_checkpoint_topology
 
@@ -4052,6 +4078,20 @@ def workflow_fingerprint(plugin: type[object]) -> str
 ```
 
 Return a stable fingerprint for the declared workflow topology.
+
+### MAX_PHASE_COUNTERS
+
+`32`: how many counters a checkpoint's `phase_progress` may hold.
+
+### validate_phase_counter
+
+```python
+def validate_phase_counter(name: object, value: object) -> None
+```
+
+Raise `CheckpointValidationError` unless *name* is a string of 1 to 64
+characters and *value* a non-negative integer. Used when a counter is set on a
+`WorkflowRunHandle` and when a checkpoint is read.
 
 ### Payload readers — `agenthicc.workflows.payload`
 
@@ -5529,6 +5569,15 @@ unspawnable start excluded); `observe(terminal_id)` marks one as read, as
 `wait_terminal`, `inspect_terminal` and `stop_terminal` do. The session's notice
 source announces each one once (`terminal_notice`, COMM-02).
 
+A record left active by an earlier process of the session is `orphaned`. Its
+process is never reattached and nothing is signalled at resume.
+`orphan_liveness(record)` reports `alive` (a process with the recorded pid and
+the start identity recorded at launch, `TerminalRecord.process_start_token`),
+`gone`, or `unverified` (the pid is in use but cannot be proven to be that
+process). `stop_orphan(terminal_id, force=False)` signals the process group only
+when it is `alive`, and returns `stopped`, `gone`, `unverified`,
+`still_running` or `not_orphaned` (PRD-279).
+
 ### TerminalRecord
 
 ```python
@@ -5537,7 +5586,7 @@ class TerminalRecord
 ```
 
 Fields: `terminal_id`, `session_id`, `project_root`, `cwd`, `kind`,
-`command`, `label`, `state`, `created_at`, `tool_call_id`, … (35 fields
+`command`, `label`, `state`, `created_at`, `tool_call_id`, … (36 fields
 total).
 
 ### TerminalState
@@ -5573,6 +5622,18 @@ result is needed. `TerminalManager.start(..., notified=...)` and
 beside `completion_notice`. The exec tools pass
 `turn_announces_terminals(manager)` from `runners.agent_turn_context`, which is
 true only when the calling turn's notice source reads that manager.
+
+### orphan_liveness
+
+```python
+def orphan_liveness(record: TerminalRecord) -> Literal["gone", "alive", "unverified"]
+```
+
+Whether the process an orphaned terminal started still runs (PRD-279). `alive`
+needs a process with the recorded pid whose start identity equals
+`TerminalRecord.process_start_token`; a pid in use without that proof is
+`unverified`. The return type is `OrphanLiveness`; `OrphanStop` is the result
+type of `TerminalManager.stop_orphan`.
 
 ### bind_foreground_offer
 
@@ -6109,6 +6170,17 @@ deliver them through `deliver_session_background_notices(session)`.
 
 The notice for one worker's durable result record; never reads its `text` or
 `error`.
+
+### interrupted_pool_notice
+
+```python
+def interrupted_pool_notice(pool_id: str, finished: tuple[str, ...], unfinished: tuple[str, ...]) -> str
+```
+
+The one notice for a subagent pool that a restart interrupted (PRD-279). It
+names the workers that finished and those that did not (at most 24 of each),
+says that nothing was run again, and points to `collect_subagent_results`. The
+labels are the pool's, never worker text.
 
 ### SubagentEvent
 
@@ -7184,7 +7256,10 @@ Wait for an owned service readiness probe without stopping it.
 def stop_terminal(terminal_id: str, force: bool = False) -> dict[str, object]
 ```
 
-Stop one exact owned terminal, escalating only when needed.
+Stop one exact owned terminal, escalating only when needed. For an orphaned
+terminal the result carries `orphan` (`stopped`, `gone`, `unverified` or
+`still_running`) and a `message`; its process is signalled only while it is
+provably the one the terminal started.
 
 ### calendar_events
 
