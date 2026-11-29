@@ -29,7 +29,7 @@ The canonical registry is `BUILTIN_COMMANDS` in
 | `/fullscreen` | — | Switch between the inline layout and the fullscreen layout (scrolling transcript pane over a docked composer) |
 | `/init` | `[write] [--force]` | Create the AGENTS.md / config scaffold |
 | `/mcp` | `[status\|reload\|connect NAME\|disconnect NAME\|refresh NAME\|doctor [NAME]]` | MCP status and control |
-| `/model` | `[provider] [model] [--save]` | Open the model picker, or switch to a provider and model at once; applies from the next turn, no restart (alias `/models`) |
+| `/model` | `[provider] [model] [--save] \| <model-id> \| refresh [profile\|all] \| cache` | Open the model picker, or switch to a provider (or saved profile) and model at once. `Tab` completes the model ids a profile's endpoint serves; `<model-id>` alone switches to the one endpoint serving it; `refresh` and `cache` fetch and report those lists. Applies from the next turn, no restart (alias `/models`) |
 | `/skills` | `[reload]` | Inspect and reload skills |
 | `/status` | — | Show the session, model, usage, the terminal (its size, `TERM`, tmux or screen, and a `$COLUMNS` that disagrees with it) and the pre-flight check's findings (credentials, model, workspace, tools) |
 | `/startup` | — | Print startup milestones (process start → first frame → agent runtime ready, modules at first frame) and the bounded phase report |

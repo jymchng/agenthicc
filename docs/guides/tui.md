@@ -836,6 +836,38 @@ meaning.
   as the default (`[execution] provider` and `model`, or `profile`). `/model
   openai gpt-4o [--save]` applies directly. No credential value appears in the
   notice or in any event.
+- **Models an endpoint serves (PRD-266).** Typing `/model ` completes the providers and
+  saved profiles, then `refresh` and `cache`. Once the first word is a profile (or the
+  active provider, when `[execution] base_url` is set), the composer completes the model
+  ids that endpoint lists with `GET {base_url}/models`. The list is fetched the first time
+  it is needed, in the background and with that profile's own credential and `base_url`:
+  never at start-up, and never while a key is pressed. Rows appear when the fetch ends.
+  `Tab`, or `Enter` on a highlighted row, places `/model PROFILE model-id` in the composer
+  and changes nothing; the model changes when you submit it, from the next turn.
+  `/model PROFILE other-model` runs `other-model` on that profile's endpoint and key
+  (before PRD-266 the model after a profile name was ignored).
+- **Lists are cached.** A list is kept for the session and for 24 hours in
+  `~/.agenthicc/model_catalog.json` (next to your configuration, never in the project): the
+  profile name, provider, endpoint host, the ids and a timestamp, and nothing else.
+  `/model cache` shows each list's age and size. `/model refresh [profile|all]` fetches
+  the named profile, every profile, or the active one again; a failed refresh keeps the last
+  good list. `refresh`, `cache` and `all` are never model ids.
+- **`/model MODEL-ID`.** A single word that is neither a provider nor a profile is looked up
+  across your profiles. If one serves it, the session switches to that profile and model; if
+  several do, a picker lists them with their endpoint hosts and nothing changes until you
+  choose; if none does, you get the same `Unknown provider or profile` error as before. A
+  provider or profile name always wins over a model id.
+- **When an endpoint cannot be listed**, `/model` shows its built-in list and one line per
+  profile per session, such as `Models for work: the endpoint refused the request (401);
+  using the built-in list.` The causes are a profile with no `base_url`, an unset
+  credential (the line names the variable, never its value), a connection, TLS or timeout
+  failure, an HTTP error or redirect, an answer that is not JSON or has no model list, no
+  usable ids, more than 300 ids, or an answer over 1 MB. A failed list is not retried while
+  you type; `/model refresh` retries it. The request goes to the `base_url` you configured,
+  with the destination policy for model-chosen URLs not applied (it would refuse local
+  Ollama and internal gateways), and a redirect is not followed, so the key never reaches
+  another host. Not every provider answers `GET {base_url}/models`; one that does not
+  simply lands on its built-in list.
 - `/mode` lists Safe, Plan, Yolo and plugin modes with a one-line summary.
 - `/agent` lists the primary agents (AGX-09); `/theme` is described under
   [Themes and glyphs](#themes-and-glyphs).

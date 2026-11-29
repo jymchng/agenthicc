@@ -25,7 +25,15 @@ from agenthicc.runners.preflight import credential_variable
 if TYPE_CHECKING:
     from agenthicc.config import AgenthiccConfig, ExecutionSettings
 
-__all__ = ["ModelChoice", "execution_for", "model_choice", "model_choices", "short_model"]
+__all__ = [
+    "ModelChoice",
+    "execution_for",
+    "model_choice",
+    "model_choices",
+    "profile_catalogue_model",
+    "resolve_scope",
+    "short_model",
+]
 
 
 @dataclass(frozen=True)
@@ -118,21 +126,76 @@ def model_choices(
     return choices
 
 
+def resolve_scope(cfg: AgenthiccConfig, token: str) -> tuple[str, str] | None:
+    """``(provider, profile)`` for a provider or saved profile typed after ``/model``.
+
+    A supported provider name wins, then a profile of exactly that name, then a
+    profile whose name differs only in case. ``None`` means the token names neither,
+    which is when ``/model TOKEN`` may be a bare model id (PRD-266 §6.4): the
+    provider/profile namespace first, a model id only in its absence.
+    """
+    from agenthicc.config import SUPPORTED_PROVIDERS
+
+    lowered = token.lower()
+    if lowered in SUPPORTED_PROVIDERS:
+        return lowered, ""
+    if token in cfg.providers:
+        return cfg.providers[token].provider, token
+    for name, profile in cfg.providers.items():
+        if name.lower() == lowered:
+            return profile.provider, name
+    return None
+
+
+def profile_catalogue_model(cfg: AgenthiccConfig, profile_name: str) -> str:
+    """The model a saved profile's own row offers: its ``model``, else its provider's default."""
+    from agenthicc.config import PROVIDER_DEFAULT_MODELS
+
+    profile = cfg.providers.get(profile_name)
+    if profile is None:
+        return ""
+    return profile.model or PROVIDER_DEFAULT_MODELS.get(profile.provider, "")
+
+
+def _with_chosen_model(
+    cfg: AgenthiccConfig, choice: ModelChoice, execution: ExecutionSettings
+) -> ExecutionSettings:
+    """Run a profile on the model the operator named, not only the profile's own.
+
+    Profile resolution lets the profile's ``model`` outrank everything else, so
+    ``/model PROFILE other-model`` (PRD-266) would silently keep the profile's
+    model. A choice whose model is the profile's own catalogue model is left
+    exactly as resolved, so every row the picker has always offered switches as
+    before; only a different, explicitly chosen model replaces it. The model is
+    set where the runtime reads it (``execution.model``) and on the resolved
+    profile snapshot so the two never disagree.
+    """
+    if not choice.model or choice.model == profile_catalogue_model(cfg, choice.profile):
+        return execution
+    resolved = execution._resolved_profile
+    return replace(
+        execution,
+        model=choice.model,
+        _resolved_profile=None if resolved is None else replace(resolved, model=choice.model),
+    )
+
+
 def execution_for(cfg: AgenthiccConfig, choice: ModelChoice) -> ExecutionSettings:
     """The execution settings a session runs *choice* with.
 
     A provider default keeps every non-provider setting (timeouts, retries,
     context windows) and drops the previous provider's endpoint and explicit
     key when the provider changes. A profile is resolved exactly as at
-    start-up (``AgenthiccConfig.resolve_provider_profile``); this raises
-    :class:`ValueError` when it cannot be.
+    start-up (``AgenthiccConfig.resolve_provider_profile``) and then, when the
+    choice names a model other than the profile's own, runs that model; this
+    raises :class:`ValueError` when the profile cannot be resolved.
     """
     current = cfg.execution
     if choice.profile:
         candidate = copy.copy(cfg)
         candidate.execution = replace(current, profile=choice.profile, _resolved_profile=None)
         candidate.resolve_provider_profile()
-        return candidate.execution
+        return _with_chosen_model(cfg, choice, candidate.execution)
     same_provider = current.provider == choice.provider and not current.profile
     return replace(
         current,

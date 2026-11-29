@@ -18,6 +18,7 @@ from agenthicc.commands.registry import UnifiedCommandRegistry
 from agenthicc.tui.trigger import MatchItem, TriggerContext, TriggerHandlerBase, TriggerResult
 
 if TYPE_CHECKING:
+    from agenthicc.commands.command import CompletionContext
     from agenthicc.tui.input.command_usage import CommandUsage
     from agenthicc.tui.keymap import Keymap
     from agenthicc.workflows.registry import WorkflowRegistry
@@ -60,6 +61,7 @@ class SlashCommandTrigger(TriggerHandlerBase):
         *,
         usage: CommandUsage | None = None,
         keymap: Callable[[], Keymap] | None = None,
+        completion_context: Callable[[], CompletionContext] | None = None,
     ) -> None:
         self._registry = registry  # UnifiedCommandRegistry | None
         # Keep the live registry reference rather than taking a snapshot.  The
@@ -68,6 +70,11 @@ class SlashCommandTrigger(TriggerHandlerBase):
         self._workflow_registry = workflow_registry
         self._usage = usage
         self._keymap = keymap
+        # The session's live state for completers that need it (PRD-266). A
+        # callable, so the context is read when a completion is asked for and
+        # never captured: an input session without one simply has no such
+        # completions.
+        self._completion_context = completion_context
 
     def get_matches(self, fragment: str, ctx: TriggerContext) -> list[MatchItem]:
         if self._registry is None:
@@ -159,13 +166,17 @@ class SlashCommandTrigger(TriggerHandlerBase):
 
         prefix = argument_part.strip()
         completions: list[str] = []
-        if command.completions_factory is not None:
-            try:
+        try:
+            if command.completions_with_context is not None:
+                if self._completion_context is None:
+                    return []
+                completions = command.completions_with_context(prefix, self._completion_context())
+            elif command.completions_factory is not None:
                 completions = command.completions_factory(prefix)
-            except Exception:  # noqa: BLE001
-                # A plugin completion provider must never break the input
-                # loop.  It simply contributes no suggestions for this turn.
-                return []
+        except Exception:  # noqa: BLE001
+            # A completion provider must never break the input loop.  It
+            # simply contributes no suggestions for this turn.
+            return []
         if (
             command.name == "/workflow"
             and self._workflow_registry is not None
@@ -215,6 +226,10 @@ class SlashCommandTrigger(TriggerHandlerBase):
         command = self._registry.get(item.value)
         return command is not None and (
             command.completions_factory is not None
+            or (
+                command.completions_with_context is not None
+                and self._completion_context is not None
+            )
             or (command.name == "/workflow" and self._workflow_registry is not None)
         )
 

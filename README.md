@@ -248,7 +248,7 @@ after the command name to browse available argument completions.
 | `/mode [name]` | Choose or change the operating mode (a picker without a name) |
 | `/workflow [stack]`, `/workflow <name>` | Inspect the workflow stack or select a base workflow. `/workflow resume` continues a saved run and `/workflow reset` clears the selection. |
 | `/catalog`, `/reload report` | See the agent's capability catalog or inspect the last reload's diagnostics |
-| `/model [provider] [model]` | Choose the provider and model from a picker (or directly); applies from the next turn, no restart |
+| `/model [provider] [model]` | Choose the provider and model from a picker (or directly); Tab completes the model ids a profile's endpoint serves, `/model MODEL-ID` finds the endpoint serving it, `/model refresh [profile\|all]` and `/model cache` manage those lists; applies from the next turn, no restart |
 | `/config` | Open the configuration overlay |
 | `/init` | Preview or explicitly write managed project `AGENTS.md` guidance |
 | `/compact` | Compact conversation memory |

@@ -301,6 +301,16 @@ TUI commands are a separate registry from CLI subcommands. The built-ins are
 `/skills [reload]`, `/mcp`, `/config`, `/compact`, `/replay`, `/cancel`,
 `/loop`, `/loops`, `/clear`, `/expand`, `/logs`, `/rewind`, and `/fullscreen`.
 
+`/model` completes its argument in the composer: the providers and saved profiles, then
+the model ids a profile's endpoint serves (`GET {base_url}/models`, fetched lazily with
+that profile's own credential and cached for the session and for 24 hours in
+`~/.agenthicc/model_catalog.json`). `Tab` places `/model PROFILE model-id` in the
+composer and switches nothing; the switch happens on submit. `/model MODEL-ID` switches
+to the one profile serving it, or asks which when several do. `/model refresh [profile|all]`
+fetches the list again and `/model cache` reports each list's age and size. When an
+endpoint cannot be listed, `/model` shows its built-in list and one note per profile.
+See [the TUI guide](../guides/tui.md).
+
 `/loop [interval] <prompt-or-registered-command>` schedules a recurring local
 session prompt. `/loop status`, `/loop pause`, `/loop resume`, and `/loop stop`
 control it. The scheduler is available only in the interactive TUI; it does
