@@ -128,9 +128,8 @@ plan, so an author who needs one has to discover and re-implement it.
 
 `validation.py` checks contracts, not shape. The only limits are 1,000,000 bytes
 per file and 4,000,000 per package (`authoring.py`). A 4,180-line `runner.py`
-is 182 KB and passes. Recorded as a fact, not a defect: the owner has decided
-the layout is guided by prompts and not enforced (PRD-271, section 3.4). No
-change proposed.
+is 182 KB and passes. PRD-271 (section 3.4) adds layout checks that always run and
+only warn, by the owner's decision.
 
 ### F9. The user guide documents the procedure being replaced
 
@@ -145,7 +144,7 @@ behaviour, and `docs/guides/custom-workflows-and-config.md` shows a layout of
 | 1 | F1, F3, F4 | Nothing. Small, independent |
 | 2 | F2 | Nothing |
 | 3 | F5 | Nothing; unblocks PRD-263 and PRD-271's repair |
-| 4 | F6, F9 | PRD-271 |
+| 4 | F6, F8, F9 | PRD-271 |
 | 5 | F7 | PRD-272 Part B |
 
 Steps 1 to 3 are worth doing even if PRD-271 and PRD-272 are declined.

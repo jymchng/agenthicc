@@ -1,9 +1,9 @@
 ---
 title: "PRD-271: create_workflow Authors One Module per Phase, Not One Large runner.py"
 status: Proposed
-version: 0.2.0
+version: 0.3.0
 created: 2026-11-29
-scope: "the package layout create_workflow instructs for a generated workflow: where phase prompts, transition tools, gates and phase methods live. A change to prompts and the example only; no validator rule"
+scope: "the package layout create_workflow instructs for a generated workflow: where phase prompts, transition tools, gates and phase methods live. Prompts and the example carry the instruction; the validator checks the layout in one always-on mode and only ever warns"
 related_prds:
   - PRD-262 # Canonical package authoring
   - PRD-263 # Patch-oriented repair (proposed; depends on small files)
@@ -91,8 +91,8 @@ plugin as a temporary package so relative imports work, and
 over all of them joined together. No rule requires a symbol to be in
 `runner.py` except the entry point itself.
 
-So no engine change and no validator change is needed. The change is to the
-instructions and the example the author copies.
+So no engine change is needed. The change is to the instructions, the example
+the author copies, and layout warnings in the validator.
 
 ### 2.4 Why the size matters in practice
 
@@ -110,8 +110,8 @@ instructions and the example the author copies.
 - **Review.** A validation error names a file; in a monolith that locates
   nothing.
 
-These are reasons to ask for the split. They are not reasons to enforce it
-(section 3.4).
+These are reasons to ask for the split and to warn when it is missing. They are
+not reasons to reject a package (section 3.4).
 
 ## 3. Design
 
@@ -161,17 +161,37 @@ are whole modules, not a prefix of one.
 instead of one 627-line file. An author copies what it is shown, so the example
 matters as much as the prose.
 
-### 3.4 No enforcement
+### 3.4 Layout validation: one mode, warnings only
 
-The owner's decision (2026-11-29): the prompts are sufficient.
+The owner's decision (2026-11-29):
 
-- No size limit, no layout rule and no new strict mode in `validation.py`.
-- Generated workflows do not go through CI and are not expected to.
-- `runner.py` must still be present. That is already required by the loader and
-  by the existing validator, and does not change.
+- The layout is **always** checked. There is one mode and it is the default;
+  there is no lenient mode to opt into and no stricter one to opt into.
+- A layout finding is **always a warning, never an error.** It cannot reject a
+  package, block publication or send the author back to regenerate.
+- `runner.py` must still be present. That is the existing entry-point rule and
+  stays an error, as today; it is not a layout finding.
+- Generated workflows do not go through CI and are not expected to. The check
+  runs where validation already runs: inside `create_workflow`.
 
-A package that ignores the layout and puts everything in `runner.py` still
-validates and publishes, as it does today.
+Warnings, reported under their own `layout` category:
+
+| Condition | Warning |
+|---|---|
+| A phase declared in the plugin's `phases` has no module of its own | Names the phase and the file it was expected in |
+| `runner.py` defines phase prompts, transition-tool factories or gates that belong to a phase | Names the definitions to move |
+| A file is large (proposed: `runner.py` over 600 lines, any file over 800) | Names the file and its largest definitions |
+
+The validation report already goes to the validating agent, so a warning is
+advice it can act on in the same run or pass on in the summary. Whether it
+acts is its choice.
+
+**Scope of "one mode".** This PRD applies it to the layout checks it adds. The
+validator has an older switch, `strict_cache_contract`, under which some
+existing contract checks are errors or warnings. Folding that into the single
+mode is a separate change with its own consequences (some findings that reject a
+package today would become warnings), so it is listed under open decisions and
+not assumed.
 
 ### 3.5 Documentation
 
@@ -192,12 +212,16 @@ describe the layout, and the chunked-append paragraph is removed.
    author to put phases, tools or prompts in `runner.py`. They tell it to write
    each phase in its own module that `runner.py` imports.
 2. The generation prompt no longer prescribes chunked appends to `runner.py`.
-3. `show_workflow_template` returns the multi-file package, and that package
-   still passes the existing validation, unchanged.
+3. `show_workflow_template` returns the multi-file package, and it produces no
+   layout warning.
 4. `runner.py` remains the required entry point.
-5. `validation.py` gains no size, layout or strictness rule.
-6. `make_youtube_short` and every built-in workflow load and validate exactly as
-   before.
+5. The layout checks run on every validation, with no flag to turn them on or
+   off.
+6. A package that puts everything in one 4,000-line `runner.py` validates and
+   publishes, with layout warnings in its report.
+7. No layout finding can make a validation result fail. A test asserts that the
+   `layout` category is only ever `pass` or `warning`.
+8. `make_youtube_short` and every built-in workflow load exactly as before.
 
 ## 6. Decisions
 
@@ -205,8 +229,9 @@ Decided by the owner on 2026-11-29:
 
 | Question | Decision |
 |---|---|
-| Enforce the layout in the validator? | No. Prompts only |
-| A strict mode or size budget? | No |
+| Validate the layout? | Yes, always |
+| How many modes? | One. It is the default; nothing to opt into |
+| Can a layout finding fail validation? | No. Warnings only |
 | Do generated workflows run in CI? | No, and they are not expected to |
 | Is `runner.py` still required? | Yes |
 
@@ -214,6 +239,8 @@ Still open:
 
 | Decision | Options | Recommendation |
 |---|---|---|
+| Does "one mode" also replace the existing `strict_cache_contract` switch? | Layout checks only; or the whole validator | Layout only in this PRD. Decide the rest separately, since it would turn some of today's errors into warnings |
+| Size numbers for the warning | 600 and 800 lines; or others | Start there; they only warn |
 | Prompts in the phase module or in `contract.py`? | With the phase; or all together | With the phase: a prompt changes with its tools |
 | Migrate `make_youtube_short`? | Leave; or a follow-up authoring run | Leave. It is the owner's workflow |
 
@@ -221,7 +248,8 @@ Still open:
 
 | Risk | Mitigation |
 |---|---|
-| The model ignores the instruction and still writes one large file | Accepted. The example shows the split layout, which is the strongest signal an author gets; nothing rejects the package |
+| The model ignores the instruction and the warnings | Accepted by design: warnings advise, they do not block. The example shows the split layout |
+| Warnings become noise and hide real errors | A separate `layout` category, listed after errors; one line per finding |
 | More files means more `write_file` calls | Fewer in total than the chunked appends they replace, and each is independent |
 | Circular imports between `runner.py` and phase modules | Phase modules receive the runner as an argument and import `state.py`, never `runner.py`; the example shows it |
 
