@@ -129,6 +129,15 @@ against the current source before implementing them.
 - [PRD-268 — Use a ChatGPT Plan (Including Its Codex Allowance) Through Sign in with ChatGPT (proposed)](prd-268-chatgpt-plan-sign-in-provider.md)
 - [PRD-269 — Run Claude on Anthropic Profile Credentials, and State What a Claude Subscription Can and Cannot Do (proposed)](prd-269-claude-profile-credentials-and-subscription-policy.md)
 - [PRD-270 — A Finished Background Terminal Reaches the Foreground Agent, and the Agent Is Told It Will (implemented)](prd-270-background-terminal-completion-contract.md)
+- [PRD-271 — create_workflow Authors One Module per Phase, Not One Large runner.py (proposed)](prd-271-create-workflow-phase-module-layout.md)
+- [PRD-272 — Editable Phase Plans, at Design Time in create_workflow and at Run Time in Generated Workflows (proposed)](prd-272-editable-phase-plans.md)
+- [PRD-273 — Bring the create_workflow Tool Surface Up to Date (proposed)](prd-273-create-workflow-tool-surface-audit.md)
+- [PRD-274 — Say Why a Workflow Stopped When a Phase Runs Out of Attempts (proposed)](prd-274-visible-workflow-attempt-exhaustion.md)
+- [PRD-275 — What goal_flow Should Do When a Phase Keeps Ending Without Its Transition (proposed)](prd-275-goal-flow-attempt-policy.md)
+- [PRD-276 — create_workflow Validation Has One Mode, and It Advises (proposed)](prd-276-create-workflow-single-mode-advisory-validation.md)
+- [PRD-277 — Fold Provider Retries into One Live, Animated Line (proposed)](prd-277-live-retry-line.md)
+- [PRD-278 — Show the Reasoning Effort in the Status Line When One Is in Force (proposed)](prd-278-effort-indicator.md)
+- [PRD-279 — Close the Gaps in Workflow and Turn Resumability (proposed)](prd-279-resumability-gaps.md)
 
 ### AGX series — Agents experience (in progress)
 
