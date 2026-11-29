@@ -135,6 +135,7 @@ against the current source before implementing them.
 - [PRD-274 — Say Why a Workflow Stopped When a Phase Runs Out of Attempts (proposed)](prd-274-visible-workflow-attempt-exhaustion.md)
 - [PRD-275 — What goal_flow Should Do When a Phase Keeps Ending Without Its Transition (proposed)](prd-275-goal-flow-attempt-policy.md)
 - [PRD-276 — create_workflow Validation Has One Mode, and It Advises (proposed)](prd-276-create-workflow-single-mode-advisory-validation.md)
+- [PRD-277 — Fold Provider Retries into One Live, Animated Line (proposed)](prd-277-live-retry-line.md)
 
 ### AGX series — Agents experience (in progress)
 
