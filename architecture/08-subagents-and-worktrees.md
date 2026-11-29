@@ -1,0 +1,122 @@
+# 08 — Subagents and worktrees
+
+Subagents exist to make work faster by running it in parallel. A subagent
+behaves like the main agent: it gets the parent turn's delegable tools and is
+judged by what the runtime observed it do, not by what it says.
+
+## The pieces
+
+| Module | Role |
+|---|---|
+| `subagents/tool.py` | Builds the session-bound `spawn_subagents` tool |
+| `subagents/pool.py` | `SubagentPool` and `SubagentWorker`: fan-out, fan-in, aggregation |
+| `subagents/types.py` | `SubagentTypeSpec` and the role registry |
+| `subagents/policy.py` | Immutable policy snapshots for delegated execution |
+| `subagents/communication.py` | `AgentMessageBroker` and the parent/worker tools |
+| `subagents/directory.py` | Which workers may message which, across pools |
+| `subagents/delivery.py` | Runtime-authored notices: finished workers, questions, updates, finished terminals |
+| `subagents/phase.py` | Ownership of pools admitted by a workflow phase |
+| `subagents/isolation.py` | One git worktree per file-changing worker |
+| `subagents/spawn_mode.py` | Foreground or background spawn, and the background receipt |
+| `subagents/transcripts.py`, `subagents/events.py` | Per-worker transcripts and the event contract |
+| `subagents/workflow_worker.py` | Running a delegated workflow in a worker's private conversation |
+
+## A pool's life
+
+```mermaid
+sequenceDiagram
+    participant P as Parent turn
+    participant T as spawn_subagents
+    participant PL as SubagentPool
+    participant W as SubagentWorker (xN)
+    participant J as Journal
+    participant N as NoticeSource
+    P->>T: tasks
+    T->>PL: validated tasks + policy snapshot
+    PL->>W: one worker per task (bounded concurrency)
+    Note over W: fresh memory, own turn, own worktree if it changes files
+    alt background
+        T-->>P: receipt: not blocked, you will be resumed
+        W->>J: worker result (durable)
+        J->>N: undelivered result
+        N-->>P: notice at next tool boundary or idle wake
+        P->>T: collect_subagent_results
+    else foreground
+        W-->>PL: results
+        PL-->>P: aggregated result, in input order
+    end
+```
+
+Rules the pool enforces:
+
+- **Roles.** Built-in roles are `explorer`, `planner`, `implementer`,
+  `executor`, `tester`, `reviewer`, `documenter`, `verifier`, `researcher` and
+  `security_reviewer`. A role supplies a prompt, a turn limit, a timeout and a
+  tool allow-list. Registering a role grants nothing: the pool intersects the
+  allow-list with the parent's visible tools and capability policy.
+- **Isolation of memory.** A worker owns a fresh short-term memory. Its provider
+  messages are never appended to the parent's. Its final response is the result
+  boundary.
+- **Evidence.** Success is runtime-observed (`completion_evidence`). A worker
+  that only narrates fails at once with a named reason (`missing_mutation`,
+  `missing_action`). There is no hidden corrective turn.
+- **Policy only narrows.** `subagents/policy.py` snapshots the effective policy
+  at spawn. Mode, phase, skill, type and depth restrictions apply.
+- **Limits.** `SubagentSettings` in `config.py` bounds depth, tasks,
+  concurrency, active pools and workers, and sets `spawn_mode` and `isolation`.
+
+## Communication
+
+One `AgentMessageBroker` belongs to one pool. It is never process-global. A
+worker receives bounded, authenticated envelopes; it does not see the parent's
+transcript and cannot use a message to change its tool policy. Workers can ask
+the parent a question (`answer_subagent` replies) and send updates.
+
+## Notices and the wake
+
+`subagents/delivery.py` is the runtime's channel to a turn. A `NoticeSource`
+yields `PendingNotice`s; `JournalNoticeSource` combines four kinds:
+
+| Kind | Read from | Acknowledged by |
+|---|---|---|
+| `worker` | The journal's undelivered worker results | A journal delivery record |
+| `question` | Live pool brokers | The notice's message id in the journal |
+| `message` | Worker updates in the journal | The broker and the message id |
+| `terminal` | `TerminalManager.unannounced_finished()` | The message id and `TerminalManager.observe` |
+
+A notice has a stable `message_id`, so delivery is idempotent across restarts.
+Worker and process text inside a notice is labelled untrusted.
+
+Delivery happens at a turn's tool boundary ([05](05-agent-turn.md)). When no
+turn is running, `TUISession` schedules a wake turn, unless a wake is paused,
+a resume is pending, the workflow is paused, or recovery records are open.
+
+Inside a workflow phase, `PhaseSubagentHost`
+(`runners/workflow_phase_subagents.py`) binds a phase-scoped source and keeps
+the phase alive until its pools are collected.
+
+## Two worktree systems
+
+They solve different problems and share no code path.
+
+| | `subagents/isolation.py` | `worktrees/` |
+|---|---|---|
+| Unit | One worker of one pool, inside a session | One durable worker session |
+| Lifetime | The pool | Until integrated or cleaned up; survives restarts |
+| Starts from | A snapshot of the parent's current state, uncommitted and untracked files included | A base commit |
+| Applies back | `git apply` into the parent's workspace, atomically, in task order | Integration through the coordinator |
+| Run by | The pool | `worktrees/coordinator.py` over the background supervisor |
+| Used by | `spawn_subagents` | `parallel_code_plan`, scheduled workflows, `agenthicc worktrees` |
+
+`worktrees/` also owns worktree environments (`worktrees/environment.py`):
+trusted, reproducible setup commands and named actions, with a per-repository
+trust record bound to the manifest's digest.
+
+## Links
+
+- `subagents` imports `tools`, `runners`, `result_contracts`, `config`,
+  `worktrees`, `security`, `workflows`, `memory`, `effort` and `skills` at module
+  level.
+- `worktrees` imports `background` and `runners`.
+- Guides: `docs/guides/subagents.md`, `docs/guides/parallel-workers.md`,
+  `docs/guides/worktree-environments.md`.
