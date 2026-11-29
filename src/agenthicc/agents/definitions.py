@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from agenthicc.subagents.types import SubagentPermissionConstraints
 
+from agenthicc.effort import EFFORTS as _EFFORTS
 from agenthicc.result_contracts import JSONMapping, JSONValue, parse_output_schema
 
 __all__ = [
@@ -89,7 +90,6 @@ _KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 _COLOR = re.compile(r"^[a-z_]{1,32}$")
 _TOOL = re.compile(r"^[A-Za-z0-9_.*-]{1,128}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
-_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _MAX_CONTEXT_TOKENS = 10_000_000
 
 Scalar = str | int | bool

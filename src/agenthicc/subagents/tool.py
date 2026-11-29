@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 from agenthicc.config import SubagentSettings
+from agenthicc.effort import EFFORTS as _EFFORTS
 from agenthicc.result_contracts import project_result_value, validate_result_value
 from agenthicc.skills.tools import current_skill_use
 from agenthicc.subagents.communication import (
@@ -86,7 +87,6 @@ _PARALLEL_GUIDANCE = (
 )
 
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
-_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
 
 def _model_allowed(model: str, provider: str, allowed_models: frozenset[str] | None) -> bool:

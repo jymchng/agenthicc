@@ -1273,10 +1273,14 @@ class SubagentSettings:
         object.__setattr__(self, "default_effort", effort)
         if model and not _SUBAGENT_MODEL.fullmatch(model):
             raise ValueError("subagents.default_model must be a model or profile identifier")
-        if effort and effort not in _SUBAGENT_EFFORTS:
-            raise ValueError(
-                "subagents.default_effort must be one of " + ", ".join(_SUBAGENT_EFFORTS)
-            )
+        if effort:
+            # Imported only for a configured value: a configuration that sets no
+            # effort never loads the module, which keeps the zero-tolerance CLI
+            # module budgets (cli.help, cli.agents_json) where they are.
+            from agenthicc.effort import LADDER
+
+            if effort not in LADDER:
+                raise ValueError("subagents.default_effort must be one of " + ", ".join(LADDER))
         if self.default_context is not None and (
             isinstance(self.default_context, bool)
             or not isinstance(self.default_context, int)
@@ -1378,7 +1382,6 @@ class SubagentSettings:
         return max_tasks, max_concurrent, task_source, concurrent_source
 
 
-_SUBAGENT_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _SUBAGENT_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
 
 
