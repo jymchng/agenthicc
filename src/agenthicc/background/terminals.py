@@ -36,6 +36,7 @@ __all__ = [
     "TerminalState",
     "TerminalStore",
     "bind_foreground_offer",
+    "completion_guidance",
     "foreground_commands_offered",
     "get_current_terminal_manager",
     "reset_current_terminal_manager",
@@ -121,6 +122,32 @@ def _redact_output(value: str) -> str:
 
     value = _SECRET_FLAGS.sub(lambda match: f"{match.group(1)}={_REDACTION}", value)
     return _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}={_REDACTION}", value)
+
+
+def completion_guidance(terminal_id: str, *, lifecycle: str, notified: bool) -> str:
+    """Tell the model whether it will hear when *terminal_id* ends (PRD-270).
+
+    ``notified`` is whether the calling turn's notice source announces this
+    terminal.  The wording must stay true for the turn that reads it: a model
+    told to wait, waits, and one promised a notice that never comes stalls.
+    """
+
+    if not notified:
+        return (
+            "No completion notice is delivered in this context. Call "
+            f'wait_terminal(terminal_id="{terminal_id}") when you need the result.'
+        )
+    if lifecycle == "service":
+        return (
+            f"{terminal_id} keeps running as a service. You will be notified automatically "
+            "if it exits. Do not wait for it to finish."
+        )
+    return (
+        "Your turn is not blocked: continue with other work, or end your turn. You will be "
+        f"notified automatically when {terminal_id} finishes, with its outcome and the tail "
+        "of its output. Do not call wait_terminal, sleep or poll to wait for it, and do not "
+        "run the command again."
+    )
 
 
 def _bounded_append(current: str, addition: str, limit: int) -> tuple[str, bool]:
@@ -720,8 +747,13 @@ class TerminalManager:
         tool_call_id: str = "",
         lifecycle: str = "oneshot",
         readiness: Mapping[str, object] | None = None,
+        notified: bool = False,
     ) -> dict[str, object]:
-        """Start an owned process and return a stable handle immediately."""
+        """Start an owned process and return a stable handle immediately.
+
+        ``notified`` is whether the calling turn will be told when the process
+        ends; the receipt states it (see :func:`completion_guidance`).
+        """
 
         try:
             timeout = validate_timeout(timeout)
@@ -865,6 +897,8 @@ class TerminalManager:
             "label": record.label,
             "tool_call_id": tool_call_id,
             "lifecycle": lifecycle,
+            "completion_notice": notified,
+            "message": completion_guidance(terminal_id, lifecycle=lifecycle, notified=notified),
         }
         if readiness is not None:
             result.update(await self.wait_readiness(terminal_id, readiness))
@@ -943,8 +977,12 @@ class TerminalManager:
         stderr: str,
         output_bytes: int,
         truncated: bool,
+        notified: bool = False,
     ) -> dict[str, object]:
         """Take over a process a tool call started, and return its terminal receipt.
+
+        ``notified`` is whether the calling turn will be told when the process
+        ends; the receipt states it (see :func:`completion_guidance`).
 
         The tool call's own readers must be stopped first: the manager reads the
         same pipes.  ``timeout_s`` is what is left of the command's deadline
@@ -991,10 +1029,11 @@ class TerminalManager:
             "elapsed_s": round(record.elapsed_s, 1),
             "stdout_so_far": record.stdout[-_RECEIPT_TAIL_CHARS:],
             "stderr_so_far": record.stderr[-_RECEIPT_TAIL_CHARS:],
+            "completion_notice": notified,
             "message": (
                 "The user moved this command to the background; it is still running as "
-                f"{terminal_id}. Use wait_terminal, inspect_terminal or stop_terminal with "
-                "that terminal_id. Do not run the command again."
+                f"{terminal_id}. "
+                + completion_guidance(terminal_id, lifecycle=record.lifecycle, notified=notified)
             ),
         }
 

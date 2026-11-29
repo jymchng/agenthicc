@@ -85,7 +85,9 @@ running without the turn:
    still running and not to run it again.
 3. The process is never restarted or signalled. It is the same process, now
    owned as a terminal: `/ps` lists it, `/stop <terminal-id>` stops it, and the
-   agent reads it with `inspect_terminal`, `wait_terminal` and `stop_terminal`.
+   agent reads it with `inspect_terminal` and stops it with `stop_terminal`. The
+   receipt tells the agent it will be notified when the command ends, so it
+   does not need to wait for it.
 
 Backgrounding does not buy more time. The command keeps what was left of its
 own `timeout`, so a 2-hour command given `timeout: 600` is still stopped at 600
@@ -125,7 +127,32 @@ labelled untrusted process data; call `inspect_terminal` for all of it.
   announced. A terminal that was still running when the previous process died is
   announced once as `orphaned`, and its process may still be running.
 - At most 8 are announced at one boundary; the rest follow at the next.
-- Only the session's own turns see them, not a workflow phase's pool turns.
+- A workflow phase's turns see them too, at the phase's tool boundaries. A
+  terminal announced to a phase is not announced to the session again.
+
+#### The receipt says whether a notice is coming
+
+The agent does not have to guess. The result of a `background: true` call, and
+the receipt of a command moved with Ctrl+B, carry `completion_notice` and a
+`message`:
+
+| `completion_notice` | The `message` tells the agent |
+|---|---|
+| `true`, one-shot command | Its turn is not blocked, it will be notified automatically when the terminal finishes, and it must not call `wait_terminal`, sleep, poll or run the command again. |
+| `true`, service | The service keeps running and the agent is notified if it exits. |
+| `false` | No completion notice is delivered in this context; call `wait_terminal` when the result is needed. |
+
+`completion_notice` is true only when the turn that made the call is one the
+notice can reach: the session's own turn in the terminal UI, or a workflow
+phase turn there. It is false where no notice can arrive:
+
+- A headless run or a background worker. The run stops its terminals when it
+  ends, so the agent waits with `wait_terminal` when it needs the result.
+- A subagent worker. The worker waits for its own commands.
+- A workflow turn that runs without the phase notice host.
+
+`wait_terminal` remains for the case where the agent cannot continue without
+the result.
 
 ## Workflow phases
 

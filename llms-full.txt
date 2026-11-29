@@ -5557,6 +5557,23 @@ class TerminalStore
 
 Small fsync'd JSONL registry for terminal lifecycle records.
 
+### completion_guidance
+
+```python
+def completion_guidance(terminal_id: 'str', *, lifecycle: 'str', notified: 'bool') -> 'str'
+```
+
+The sentence a background terminal's receipt gives the model about its
+completion (PRD-270). With `notified` true it says the turn is not blocked, a
+notice arrives automatically when the terminal finishes (for a `service`: if it
+exits), and not to call `wait_terminal`, sleep or poll. With `notified` false it
+says no notice is delivered in this context and to call `wait_terminal` when the
+result is needed. `TerminalManager.start(..., notified=...)` and
+`TerminalManager.adopt(..., notified=...)` put it in the receipt's `message`
+beside `completion_notice`. The exec tools pass
+`turn_announces_terminals(manager)` from `runners.agent_turn_context`, which is
+true only when the calling turn's notice source reads that manager.
+
 ### bind_foreground_offer
 
 ```python
@@ -6052,8 +6069,11 @@ A runtime-authored completion or question with a stable `message_id`,
 
 ### NoticeSource
 
-A session-owned protocol with `claim() -> tuple[PendingNotice, ...]` and
-`has_pending() -> bool`. The journal fold supplies the terminal background
+A session-owned protocol with `claim() -> tuple[PendingNotice, ...]`,
+`has_pending() -> bool` and `announces_terminals(manager) -> bool` (whether a
+terminal of that manager is announced through this source; `JournalNoticeSource`
+answers for the manager it was given, in any scope, a workflow phase's
+included). The journal fold supplies the terminal background
 pools, and the continuation registry supplies questions from live workers.
 The TUI delivers notices at a tool boundary, on a regular turn, or in an
 idle wake. Durable message IDs and delivery records prevent duplicate
@@ -7135,7 +7155,9 @@ Run the test suite and return pass/fail counts.
 def wait_terminal(terminal_id: str, timeout: float = 0.0) -> dict[str, object]
 ```
 
-Wait for an owned background terminal handle. `wait_terminal`,
+Block until an owned background terminal finishes. Usually unnecessary: a
+terminal whose receipt has `completion_notice` true is announced automatically
+when it ends. `wait_terminal`,
 `inspect_terminal` and `wait_terminal_ready` carry the `read` capability: they
 observe a terminal the agent started, so Plan and Safe mode allow them without
 approval. `stop_terminal` carries `execute`.

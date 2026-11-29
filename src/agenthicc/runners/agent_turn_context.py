@@ -73,6 +73,16 @@ def current_notice_source() -> NoticeSource | None:
     return _notice_source.get() if guard is None or guard() else None
 
 
+def turn_announces_terminals(manager: TerminalManager) -> bool:
+    """Whether this turn is told when one of *manager*'s terminals ends (PRD-270).
+
+    The delivery guard is not consulted: it defers a notice to a later boundary,
+    it does not cancel one.
+    """
+    source = _notice_source.get()
+    return source is not None and source.announces_terminals(manager)
+
+
 def current_turn_input_subscriber() -> TurnInputSubscriber | None:
     return _turn_input_subscriber.get()
 
@@ -143,6 +153,7 @@ def current_provider_diagnostic_context() -> dict[str, str | int] | None:
 
 
 if TYPE_CHECKING:
+    from agenthicc.background.terminals import TerminalManager
     from agenthicc.subagents.delivery import NoticeSource
     from lauren_ai import IdempotencyLedger
     from lauren_ai._agents._runner import AgentRunnerBase
