@@ -117,7 +117,8 @@ tool subprocesses. A client-side credential failure (a bare `AnthropicError`, or
 carries no HTTP status, so it is neither a transient network error nor a 4xx under
 `_is_irrecoverable_provider_error` (`runners/agent_turn.py:513-527`) and propagates at once.
 Verified by execution: both classifiers return `False` for it, whereas an API 401 or 403
-is `irrecoverable=True` (PRD-198's budget) and a 429 or 503 is `transient=True`.
+is `irrecoverable=True` (PRD-198's budget) and a 429 or 503 is `transient=True`. A missing
+profile raised through lauren-ai's `AnthropicTransport` gives the same `False`/`False`.
 
 ### 2.2 The Anthropic SDK (0.125.0 installed)
 
@@ -132,7 +133,11 @@ is `irrecoverable=True` (PRD-198's budget) and a 429 or 503 is `transient=True`.
 - Errors (verified): `AuthenticationError → APIStatusError → APIError → AnthropicError`, but
   `WorkloadIdentityError → AnthropicError` (not an `APIError`), and a missing or invalid profile
   raises a bare `AnthropicError` **when the client is constructed** ("Config file not found
-  at …"). A client-side problem is therefore `AnthropicError` and not `APIError`.
+  at …"). A client-side problem is therefore `AnthropicError` and not `APIError`. Through
+  lauren-ai's `AnthropicTransport` a missing profile reaches the caller as that same
+  unwrapped `AnthropicError` (cause `FileNotFoundError`), verified. A failure raised later,
+  during a request (a refresh, say), may arrive wrapped in lauren-ai's transport errors; that
+  was not exercised, so the classification inspects the whole `__cause__` chain (§6.5).
 - Profile names are validated against path traversal
   (`anthropic/lib/credentials/_constants.py:135`).
 
@@ -286,8 +291,9 @@ config, the configuration directory, whether the credentials file exists, and
 
 ### 6.5 Failure classification and copy
 
-A new `FailureKind.PROFILE_CREDENTIALS` is raised for an `AnthropicError` that is **not** an
-`APIError` and for `WorkloadIdentityError` (§2.2). Copy: "Anthropic profile `work` cannot
+A new `FailureKind.PROFILE_CREDENTIALS` is chosen when the exception **or any exception in its
+`__cause__` chain** is an `AnthropicError` that is not an `APIError`, or a
+`WorkloadIdentityError` (§2.2). Copy: "Anthropic profile `work` cannot
 sign in: <the SDK's message, bounded to 200 characters>. Run `ant auth login`." Properties:
 
 - Never retried (it carries no HTTP status, so both retry classifiers already skip it; a test
@@ -338,6 +344,21 @@ case ("Unless previously approved"); (2) the approval's scope, flow and any tele
 branding conditions recorded in §17; (3) the terms re-read and quoted with the date.
 Contacting Anthropic's sales team is the route the legal page names. Until then H stays open
 and nothing else changes.
+
+### 6.9 Upstream (lauren-ai): no change required
+
+lauren-ai is changeable (PRD-268 §6.10 adds a transport there), so the question is whether
+Claude needs anything from it. It does not:
+
+- lauren-ai omits `api_key` when it is `None` and passes `client_options` straight into
+  `AsyncAnthropic(**kwargs)` (`lauren_ai/_transport/_anthropic.py:569-580`), so the SDK's own
+  discovery, `profile=` and `credentials=` already work (§2.1, verified on the wire).
+- Typed `LLMConfig.profile` or `credentials` fields would duplicate SDK arguments and move
+  validation out of agenthicc's own `client_options` allow-list (§6.3). Rejected.
+- lauren-ai's `anthropic>=0.35` floor stays: only agenthicc relies on profiles, so the `>=0.98`
+  floor belongs in agenthicc (FR-8), not in a library that does not use them.
+- An optional upstream docs note that a profile works without a key may be offered later; it
+  is not part of this PRD.
 
 ## 7. Functional requirements
 
@@ -407,6 +428,9 @@ and nothing else changes.
 - **D-7 — No `agenthicc` wrapper for `ant auth login`.** Anthropic's CLI is the documented,
   supported tool; shelling out to it would put agenthicc in the middle of a login it does not
   need to touch.
+- **D-8 — No upstream change in lauren-ai.** Everything this PRD needs is already reachable
+  through the SDK arguments lauren-ai passes through (§6.9); changing the library would add a
+  release dependency for no capability.
 
 ## 10. Acceptance criteria
 
@@ -468,7 +492,7 @@ and nothing else changes.
 |---|---|---|---|
 | FR-1 | 1, 2, 3, 6 | `test_prd269_credential_state_table`; `test_prd269_credentials_file_is_never_read` | `tests/unit/test_credential_state.py` |
 | FR-2 | 5 | `test_prd269_profile_client_option_selects_profile_and_is_anthropic_only` | `tests/unit/test_config.py` |
-| FR-3 | 4 | `test_prd269_client_side_credential_errors_are_classified_and_not_retried` | `tests/unit/test_failure_kinds.py` |
+| FR-3 | 4 | `test_prd269_client_side_credential_errors_are_classified_and_not_retried`; `test_prd269_wrapped_credential_errors_are_found_in_the_cause_chain` | `tests/unit/test_failure_kinds.py` |
 | FR-4 | 6 | `test_prd269_provider_status_shows_source_and_no_secret` | `tests/unit/test_provider_status.py` |
 | FR-5 | 8, 9 | `test_prd269_auth_token_notice_conditions`; `test_prd269_no_claude_code_credential_access_in_source` | `tests/unit/test_anthropic_fence.py` |
 | FR-6 | 7 | `test_prd269_detached_launch_refuses_without_any_credential` | `tests/unit/test_launch_spec.py` |
@@ -520,7 +544,9 @@ Names are recommendations; §6 and §7 bind.
 facts in §2.2 by reading the installed 0.125.0 source and by execution (resolution to a
 `CredentialsFile` provider; the captured request headers; the exception hierarchy; the
 pre-flight result); every external fact in §2.3 by fetching Anthropic's pages on 2026-11-29;
-the 0.98.0 introduction from the SDK's published CHANGELOG.
+the 0.98.0 introduction from the SDK's published CHANGELOG; and that a missing profile
+reaches agenthicc from lauren-ai's `AnthropicTransport` as the SDK's own `AnthropicError`,
+which both retry classifiers leave alone.
 
 **Not verified.**
 
@@ -560,6 +586,9 @@ the 0.98.0 introduction from the SDK's published CHANGELOG.
   live page at implementation time.
 - The wording difference between the February 2026 report and the current page is recorded
   rather than reconciled.
+- **Revision 2.** The failure classification now inspects the `__cause__` chain, because
+  lauren-ai wraps SDK errors raised during a request; §6.9 and D-8 record why no lauren-ai
+  change is needed.
 
 ## 17. Implementation record
 

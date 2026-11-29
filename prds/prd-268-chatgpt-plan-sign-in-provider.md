@@ -3,7 +3,7 @@ title: "PRD-268: Use a ChatGPT Plan (Including Its Codex Allowance) Through Sign
 status: Proposed
 version: 0.1.0
 created: 2026-11-29
-scope: "a new `chatgpt` provider: the official Sign in with ChatGPT plan-usage OAuth flow (loopback PKCE, dynamic client registration), a local per-account credential store with serialized refresh, a Responses API transport behind lauren-ai's Transport protocol, plan-usage error handling and UI, and the compliance guards OpenAI's terms impose on background use and remote serving"
+scope: "a new `chatgpt` provider: the official Sign in with ChatGPT plan-usage OAuth flow (loopback PKCE, dynamic client registration), a local per-account credential store with serialized refresh, a Responses API transport built upstream in lauren-ai, plan-usage error handling and UI, and the compliance guards OpenAI's terms impose on background use and remote serving"
 related_prds:
   - PRD-11 # agenthicc.ai OAuth login and ads (a different login; this PRD must not collide with it)
   - PRD-162 # Provider connection profiles and OpenAI-compatible endpoints
@@ -45,7 +45,7 @@ This PRD adds that path as a new provider, `chatgpt`. It does **not** reuse the 
 
 The work is larger than a login command because three things are missing, each verified in
 this tree (§2): lauren-ai has no Responses transport (its OpenAI transport only calls
-`chat.completions`); every credential check in agenthicc assumes an environment variable;
+`chat.completions`), which lauren-ai itself should gain (D-3); every credential check in agenthicc assumes an environment variable;
 and refresh tokens rotate, which agenthicc's many concurrent processes (TUI, detached
 workers, schedules, subagent pools) can corrupt unless refresh is serialized. OpenAI's terms
 also constrain two agenthicc features directly: *background use* needs express consent, and
@@ -55,6 +55,13 @@ Because OpenAI's pages leave the exact tool-declaration shape unspecified and ag
 a tool-calling agent, **a live spike (Phase 0) is a go/no-go gate** for everything that
 follows (§12.2). Nothing in this PRD about tool calls has been run against a real account;
 §15 lists every such claim.
+
+lauren-ai is not a fixed constraint: it is a public MIT repository the maintainers can change.
+The generic mechanics (the Responses transport, a documented per-request credential) are
+therefore specified as an upstream change (§6.10); the OpenAI-specific policy, the OAuth
+flow, the credential store and the compliance guards stay in agenthicc. (An earlier draft of
+this PRD kept the transport in agenthicc and claimed a one-hour token could not be supplied
+per request; both were wrong and are corrected in §2.2 and D-3.)
 
 ## 2. Evidence-backed current state
 
@@ -101,9 +108,10 @@ follows (§12.2). Nothing in this PRD about tool calls has been run against a re
   and `runners/retry.py:152-168` retries transient errors up to `transport_max_retries`
   (default 10). SIWC answers `user_not_eligible` with 403, `unsupported_capability` with 400
   and `invalid_user` with 401, and OpenAI's guidance for each is to stop, not retry. A
-  `usage_limit_exceeded` 429 would meet the transient path. Verified by execution (the
-  classifiers key on the HTTP status; run with Anthropic's SDK error classes): 401 and 403 are
-  `irrecoverable=True`, 429 and 503 are `transient=True`. Without a typed error that both
+  `usage_limit_exceeded` 429 would meet the transient path. Verified by execution, on the
+  exceptions lauren-ai's `OpenAITransport` actually raises for SIWC-shaped error bodies from a
+  mock endpoint: 400, 401 and 403 (`TransportError`, `AuthTransportError`) are
+  `irrecoverable=True`; 429 and 503 (`TransientTransportError`) are `transient=True`. Without a typed error that both
   classifiers recognise, agenthicc would resend refused requests.
 - **A session service can bind a non-loopback address.**
   `session_service/transport.py:16-37` allows it with an `auth_token`; `session serve` is
@@ -118,15 +126,21 @@ follows (§12.2). Nothing in this PRD about tool calls has been run against a re
   in the user's home. In `Yolo` mode, which has "no per-action approval prompt"
   (`docs/usage/05-modes.md`), nobody is asked.
 
-### 2.2 lauren-ai 1.6.2 (installed; `pyproject.toml` allows `>=1.6.1,<2`)
+### 2.2 lauren-ai 1.6.2 (installed; `pyproject.toml` allows `>=1.6.1,<2`; upstream `main` is the same commit as the `v1.6.2` tag, `688aa02`)
 
 - `OpenAITransport` calls only `client.chat.completions.create`
   (`lauren_ai/_transport/_openai.py:738`, `:886`, `:1002`). There is no Responses
   transport. A native `OpenAIResponsesService` exists (`lauren_ai/_providers.py:173`) but it is
   separate from the `Transport` protocol the agent loop uses.
-- Both transports bind the credential when the SDK client is built
-  (`lauren_ai/_transport/_openai.py:436-444`, `lauren_ai/_transport/_anthropic.py:569-580`). A one-hour access token therefore cannot
-  be set once.
+- **A per-request credential already works, unofficially.** `LLMConfig.api_key` is typed
+  `str | None`, but `OpenAITransport` hands whatever it holds to `AsyncOpenAI(api_key=…)`
+  (`lauren_ai/_transport/_openai.py:436-437`), and the installed OpenAI SDK (3.60.0) accepts an
+  *async callable* there and calls it before every request. Verified through lauren-ai's own
+  transport against a mock endpoint: two requests carried `Bearer tok-1` and `Bearer tok-2`
+  and the provider was called twice. (The SDK added a callable `api_key` in openai-python
+  1.106.0, 2025-09-04, per its CHANGELOG, above lauren-ai's declared `openai>=1.35`; the
+  awaitable form was verified only on 3.60.0.) Nothing validates it at runtime, so it works
+  by accident; upstream should make it official (§6.10).
 - `Transport` (`lauren_ai/_transport/__init__.py:750`) is a structural protocol: `complete`,
   `embed`, `count_tokens`. The agent loop and agenthicc use `complete` (streaming and not).
   `Completion`/`CompletionChunk` (`:481`, `:529`) already carry `reasoning_content` and tool
@@ -134,6 +148,28 @@ follows (§12.2). Nothing in this PRD about tool calls has been run against a re
 - agenthicc's `client_options` is a closed allow-list (`config.py:350`:
   `follow_redirects`, `http2`, `verify`, `trust_env`, `max_redirects`, `local_address`), so
   nothing here can be injected from TOML.
+
+- **Errors keep their provider code.** lauren-ai wraps SDK errors (`TransportError`,
+  `AuthTransportError`, `TransientTransportError`) but the SDK error and its JSON body stay in
+  the `__cause__` chain; for 400, 401, 403, 429 and 503 responses with SIWC-shaped bodies the
+  `error.code` was recoverable in every case (verified). agenthicc can map SIWC's codes
+  without an upstream change.
+- **How a provider is added** (lauren-ai `CLAUDE.md`, "Transport layer — adding a new
+  provider"): a new `_transport/_<name>.py`; the provider string in the `LLMConfig.provider`
+  `Literal` (`lauren_ai/_config.py:172`), in `_build_transport` (`lauren_ai/_module.py:103`)
+  and in two `LLMModule` paths (`lauren_ai/_module.py:332`, `:528`); tests under
+  `tests/transports/`.
+  `OpenAITransport` is 1,146 lines; its message and tool conversion (`_message_to_openai`
+  `:170`, `_tool_schema_to_openai` `:298`), stream loop (`:860`) and exception classification
+  (`:468`), all in `lauren_ai/_transport/_openai.py`, are what a Responses transport mirrors.
+- **Governance and process.** `lauren-framework/lauren-ai` is public and MIT, the GitHub account
+  used for this work has admin permission on it, and `v1.6.2` is its latest release. Versions
+  come from git tags (setuptools-scm, `docs/development/versioning.md`) and a release is a tag
+  push; its gates are `nox` sessions with an 80% coverage floor; branches follow `type/…`
+  naming (`CONTRIBUTING.md`). The shared local checkout at
+  `/root/python_projects/lauren-all/lauren-ai` is behind that release and holds uncommitted
+  work in six files (including `_agents/_runner.py`), so upstream changes belong in a separate
+  worktree off upstream `main`.
 
 ### 2.3 External evidence (primary sources, fetched 2026-11-29)
 
@@ -310,30 +346,38 @@ a variable name (shared seam, PRD-269 FR-1; whichever PRD lands first introduces
 signature). For `chatgpt` the state is `signed_out`, `signed_in`, `plan_usage_disabled` or
 `reauthentication_required`, with the fix text for each.
 
-### 6.6 The Responses transport
+### 6.6 The Responses transport (built in lauren-ai)
 
-`ChatGPTResponsesTransport` implements lauren-ai's `Transport` and is installed through
-`_build_transport(config, override=transport)` in `_LazyAgentRunner._create`. It takes the
-token from §6.4 **per request**, never at client construction.
+`OpenAIResponsesTransport` is added to lauren-ai (§6.10) and implements its `Transport`
+protocol for the OpenAI Responses API. agenthicc selects it with
+`LLMConfig(provider="openai_responses", base_url="https://api.openai.com/v1", api_key=<async callable>)`,
+so `_LazyAgentRunner._create` needs no `override`. The callable is `ChatGPTCredentials.access_token`
+(§6.4), so the token is read **per request**, which the OpenAI SDK supports natively (§2.2).
 
-| agenthicc/lauren | Responses request |
-|---|---|
-| `system` | `instructions` (never a system-role item) |
-| user/assistant text | `input` message items |
-| tool schemas | declared in the shape Phase 0 proves (namespaced `tools`, or `additional_tools` input items) |
-| assistant tool calls / tool results | `function_call` / `function_call_output` items, matched by call id |
-| `request_options.provider["reasoning_effort"]` (PRD-267) | `reasoning: {"effort": …}` |
-| `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, stop sequences | **dropped**; a one-time notice says the output cap cannot be set |
-| `stream` false or true | always `stream: true`, `store: false`; a non-streaming call assembles the stream |
-| history | resent in full each turn; no `previous_response_id` |
+| lauren-ai `Transport` input | Responses request | Owner |
+|---|---|---|
+| `system` | `instructions` (never a system-role item) | lauren-ai |
+| user/assistant text | `input` message items | lauren-ai |
+| tool schemas | `tools` entries by default; the shape SIWC accepts (namespaced `tools`, or `additional_tools` input items) is applied by `request_transform` once Phase 0 proves it | lauren-ai default, agenthicc override |
+| assistant tool calls / tool results | `function_call` / `function_call_output` items, matched by call id | lauren-ai |
+| `request_options.provider["reasoning_effort"]` (PRD-267) | `reasoning: {"effort": …}` | lauren-ai |
+| `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, stop sequences | sent when set, **except** fields in the transport's `omit` set; for SIWC they are all omitted and a one-time notice says the output cap cannot be set | mechanism upstream, SIWC's set in agenthicc |
+| `stream` false or true | `stream_only`: always `stream: true`, a non-streaming call assembles the stream; `store`: `False` | mechanism upstream, both set by agenthicc for SIWC |
+| history | resent in full each turn when `store` is false; no `previous_response_id` | lauren-ai |
 
-A final sanitiser removes, and a test asserts the absence of, every field OpenAI lists as
-rejected (§2.3). Stream events map to `CompletionChunk`: text deltas to `delta`, function-call
+The options object is `ResponsesOptions(store: bool | None = None, stream_only: bool = False,
+omit: frozenset[str] = frozenset(), request_transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None)`,
+carried on `LLMConfig`. `request_transform` runs last on the final request arguments; it is
+where agenthicc's SIWC policy (`providers/chatgpt/policy.py`) removes rejected fields and
+reshapes tools.
+
+A test asserts the absence of every field OpenAI lists as rejected (§2.3) in the request
+agenthicc produces. Stream events map to `CompletionChunk`: text deltas to `delta`, function-call
 argument deltas to `ToolCallDelta`, reasoning summaries to `reasoning_content_delta`,
 `response.completed` to usage and stop reason (`tool_use` when function calls are present),
 `response.incomplete` to `max_tokens`, `response.failed` and error events to §6.9. A
 turn counts as successful only after `response.completed`. `embed` raises a clear
-"not supported with ChatGPT plan usage"; `count_tokens` is an estimate.
+"not supported by the Responses transport"; `count_tokens` is an estimate.
 
 Whether reasoning items must be replayed (`include: ["reasoning.encrypted_content"]`), the
 exact event names for function-call arguments, and the accepted tool shape are **not**
@@ -398,6 +442,45 @@ and `_is_transient_network_error` (`runners/agent_turn.py`) check for that type 
 existing bounded backoff and nothing else. In particular a 4xx from this provider never
 consumes PRD-198's irrecoverable budget, and a 429 `usage_limit_exceeded` is never retried.
 
+### 6.10 The upstream change in lauren-ai
+
+Additive: no existing provider changes behaviour.
+
+1. **Credential type.** `LLMConfig.api_key` is widened to
+   `str | Callable[[], Awaitable[str]] | None`, documented as "a provider called before every
+   request", with a transport test that two requests carry two different tokens. Today this
+   works by accident (§2.2). A config's `repr` must never expose a token. For `anthropic` the
+   SDK's own `credentials=` and `profile=` already flow through `client_options`; no change
+   (PRD-269 §6.9).
+2. **The transport.** `src/lauren_ai/_transport/_openai_responses.py` with
+   `OpenAIResponsesTransport`: `complete` (streaming and not), `count_tokens` (estimate),
+   `embed` (a clear unsupported error), exception classification matching
+   `OpenAITransport._classify_exception`, tool-call deltas and `reasoning_content`
+   (PRD-190), built on the OpenAI SDK's `responses` resource. Conversion helpers are shared
+   with `_openai.py` only where behaviour is identical.
+3. **Registration.** `"openai_responses"` in the `LLMConfig.provider` `Literal`
+   (`lauren_ai/_config.py:172`), `LLMConfig.for_openai_responses(...)`, `_build_transport`
+   (`lauren_ai/_module.py:103`), both `LLMModule` paths (`lauren_ai/_module.py:332`, `:528`),
+   public exports.
+4. **Options.** `ResponsesOptions` (§6.6) as a field on `LLMConfig`.
+5. **Tests and docs.** `tests/transports/test_openai_responses.py` using an in-process HTTP
+   transport with recorded SSE fixtures (no network); the 80% coverage floor; `docs/`,
+   `llms-full.txt`, `CHANGELOG.md`; the transport's file added to the strict-typing list in
+   `pyproject.toml`.
+6. **Dependency floors.** The new transport needs the SDK's Responses resource and a callable
+   `api_key`. Its floor comes from a version-matrix run (callable `api_key` first shipped in
+   openai-python 1.106.0; the awaitable form is verified only on 3.60.0), and an older SDK
+   raises the existing "install openai" `AgentConfigError`.
+7. **Process.** Branch `feat/openai-responses-transport` in a worktree off upstream `main`;
+   `uv run nox` (their default PR gate); a pull request to `lauren-framework/lauren-ai`. A
+   **release is a tag push by its maintainers** (`docs/development/release.md`); only then
+   does agenthicc raise its `lauren-ai` floor. agenthicc carries no private copy of the
+   transport in the meantime (replace, don't layer).
+
+What stays in agenthicc: the SIWC policy (`omit` set, tool reshaping, forced `store` and
+`stream_only`), the OAuth and credential code, error mapping into `FailureKind` and the
+retry-classifier typing, the UI and the compliance guards.
+
 ## 7. Functional requirements
 
 - **FR-1 — Phase 0 gate.** Before FR-7 to FR-9 merge, a maintainer with an eligible plan runs
@@ -422,7 +505,9 @@ consumes PRD-198's irrecoverable budget, and a 429 `usage_limit_exceeded` is nev
   (`runners/preflight.py`, `runners/model_switch.py:103`, `runners/model_catalog.py:276-295`,
   `runners/failure_kinds.py:336`,
   `:344`); no provider is keyless unless it says so explicitly.
-- **FR-7 — Transport.** §6.6, behind `Transport`, with the rejected-field sanitiser.
+- **FR-7 — Transport (upstream).** §6.6 and §6.10: `OpenAIResponsesTransport` in lauren-ai,
+  selected by `provider="openai_responses"`; agenthicc supplies `ResponsesOptions` and the
+  SIWC policy and passes the credential as an async callable.
 - **FR-8 — Tools.** Tool declaration and the call/result round trip in the Phase 0 shape,
   including parallel calls and subagent pools.
 - **FR-9 — Reasoning.** `/effort` and `--effort` (PRD-267) map to `reasoning.effort`;
@@ -438,6 +523,9 @@ consumes PRD-198's irrecoverable budget, and a 429 `usage_limit_exceeded` is nev
 - **FR-14 — Documentation.** A guide section, `docs/reference/cli.md`, `llms-full.txt`,
   README, with the terms' obligations stated plainly, the `preview` status of OpenAI's
   feature, and the fact that OpenAI can suspend an integration.
+- **FR-15 — Upstream delivery and floor.** The lauren-ai change merges and is released first
+  (§6.10); agenthicc's `lauren-ai` floor is raised to that release in the same change that
+  registers `chatgpt`; no copy of the transport exists in agenthicc.
 
 ## 8. Non-functional requirements
 
@@ -466,8 +554,15 @@ consumes PRD-198's irrecoverable budget, and a 429 `usage_limit_exceeded` is nev
 - **D-2 — A distinct `chatgpt` provider, not `openai` plus a flag.** The base URL, protocol,
   transport, model list, credential and errors all differ; a flag would spread
   `if plan:` branches through every `openai` path.
-- **D-3 — The transport lives in agenthicc first.** It can be upstreamed to lauren-ai once
-  Phase 0 settles the shape; waiting on another repository would block the spike.
+- **D-3 — The Responses transport is built upstream, in lauren-ai.** (Revised: the first
+  draft kept it in agenthicc because lauren-ai looked fixed.) Message, tool and stream-event
+  conversion, streaming assembly and reasoning are generic mechanics that every lauren-ai user
+  of the Responses API needs; lauren-ai already ships the native service and the SDK supports
+  it; and a copy in agenthicc would leave two diverging OpenAI conversion layers. The SIWC
+  *policy* (rejected fields, tool shape, forced `store` and streaming) is agenthicc's and
+  reaches the transport through `omit`, `stream_only` and `request_transform`. Cost: a
+  cross-repository release before agenthicc can ship the provider. Phase 0 does not wait for
+  it: the probe uses the OpenAI SDK directly.
 - **D-4 — New command group `provider`.** Overloading `login` would break agenthicc.ai users.
 - **D-5 — File storage as OpenAI documents it; no keyring in v1.** The pages specify an
   atomic owner-only file and are silent on keyrings; the existing `TokenStore` swallows
@@ -518,6 +613,9 @@ consumes PRD-198's irrecoverable budget, and a 429 `usage_limit_exceeded` is nev
     modules as before.
 15. Phase 0's results are recorded in §17 and every claim in §15 marked verified or still
     open.
+16. The lauren-ai change is additive: its existing transport, config and agent suites pass
+    unchanged, a config with a `str` `api_key` behaves as before, and a test shows an async
+    callable `api_key` supplying a different token to each of two requests.
 
 ## 11. Test plan
 
@@ -531,9 +629,10 @@ consumes PRD-198's irrecoverable budget, and a 429 `usage_limit_exceeded` is nev
   separate records per client id.
 - Refresh: due/not due, `earliest_refresh_at`, rotation replaces all fields, each documented
   terminal code clears tokens, transient codes do not, a failed persist is surfaced.
-- Request builder golden tests for every row of §6.6, plus a property test that no rejected
-  field survives the sanitiser for arbitrary `request_options`/config input.
-- Stream-event mapping from recorded SSE fixtures: text, tool call, parallel tool calls,
+- (Upstream, lauren-ai) request-builder golden tests for every generic row of §6.6, and the
+  async-callable credential. (agenthicc) a property test that the SIWC policy removes every
+  rejected field for arbitrary `request_options`/config input.
+- (Upstream, lauren-ai) stream-event mapping from recorded SSE fixtures: text, tool call, parallel tool calls,
   reasoning summary, completed, incomplete, failed, mid-stream `response.failed` with each
   `subscription_sharing_*` code.
 - Credential-state function for every provider (including: `ollama` is keyless on purpose;
@@ -569,14 +668,15 @@ Business account. CI cannot do this.
 | FR-4 | 4, 5 | `test_prd268_two_processes_refresh_once`; `test_prd268_failed_persist_after_rotation_is_reported` | `tests/integration/test_chatgpt_refresh.py` |
 | FR-5 | 13 | `test_prd268_logout_revokes_and_keeps_client_id` | `tests/unit/test_chatgpt_oauth.py` |
 | FR-6 | 6, 14 | `test_prd268_chatgpt_is_never_keyless`; `test_prd268_startup_module_count_unchanged` | `tests/unit/test_preflight.py`, `tests/e2e/test_cli_import_budget.py` |
-| FR-7 | 7 | `test_prd268_request_has_no_rejected_fields`; `test_prd268_token_is_read_per_request` | `tests/unit/test_chatgpt_transport.py` |
+| FR-7 | 7 | `test_prd268_policy_removes_every_rejected_field`; `test_prd268_credential_callable_is_the_token_source` | `tests/unit/test_chatgpt_policy.py` |
 | FR-8 | 8 | `test_prd268_parallel_tool_calls_round_trip`; `test_prd268_subagent_pool_uses_account` | `tests/integration/test_chatgpt_tools.py` |
-| FR-9 | 8 | `test_prd268_effort_maps_to_reasoning_effort` | `tests/unit/test_chatgpt_transport.py` |
+| FR-9 | 8 | `test_openai_responses_maps_reasoning_effort` (upstream); `test_prd268_effort_reaches_the_request` | lauren-ai `tests/transports/test_openai_responses.py`; `tests/unit/test_chatgpt_policy.py` |
 | FR-10 | 9 | `test_prd268_error_codes_map_to_failure_kinds`; `test_prd268_plan_errors_are_sent_once_and_never_retried`; `test_prd268_503_rows_back_off_and_keep_credentials` | `tests/unit/test_chatgpt_errors.py`, `tests/integration/test_chatgpt_retry.py` |
 | FR-11 | — | `test_prd268_status_line_and_status_command_show_plan_usage` | `tests/unit/test_status_line.py` |
 | FR-12 | 10, 11, 12 | `test_prd268_background_without_consent_is_refused`; `test_prd268_serve_non_loopback_refused`; `test_prd268_tokens_never_reach_any_artifact` | `tests/integration/test_chatgpt_compliance.py` |
 | FR-13 | — | `test_prd268_models_endpoint_shape_and_account_switch` | `tests/unit/test_model_catalog.py` |
 | FR-14 | — | `test_prd268_docs_mention_terms_and_commands` | `tests/unit/test_docs_references.py` |
+| FR-7, FR-15 | 7, 16 | upstream: `test_openai_responses_conversion`, `…_streaming_events`, `…_tool_calls`, `…_errors`, `test_async_callable_api_key_is_called_per_request`; agenthicc: `test_prd268_floor_matches_the_release_with_the_transport` | lauren-ai `tests/transports/`, `tests/unit/test_config.py`; `tests/unit/test_dependencies.py` |
 
 ## 12. Recommended implementation shape
 
@@ -584,20 +684,30 @@ Names are recommendations; §6 and §7 bind.
 
 ### 12.1 Modules
 
-`src/agenthicc/providers/chatgpt/` with `oauth.py` (login, refresh, revoke),
-`store.py` (records, host id, lock), `transport.py` (the Responses transport),
-`events.py` (SSE to `CompletionChunk`), `errors.py` (the §6.9 mapping), `models.py`
-(model list). `cli/commands/provider.py` holds the commands. Everything is imported lazily.
-`pyproject.toml` gains the `chatgpt` extra.
+**lauren-ai (upstream, §6.10):** `src/lauren_ai/_transport/_openai_responses.py`
+(`OpenAIResponsesTransport`), `ResponsesOptions` in `_config.py`, registration in
+`_module.py`, tests in `tests/transports/`, docs and `llms-full.txt`.
+
+**agenthicc:** `src/agenthicc/providers/chatgpt/` with `oauth.py` (login, refresh, revoke),
+`store.py` (records, host id, lock), `policy.py` (the SIWC `omit` set, tool reshaping and
+forced `store`/`stream_only`, passed as `ResponsesOptions`), `errors.py` (the §6.9 mapping and
+`ChatGPTPlanError`), `models.py` (model list). `cli/commands/provider.py` holds the commands.
+Everything is imported lazily. `pyproject.toml` gains the `chatgpt` extra and, once the
+upstream release exists, the raised `lauren-ai` floor.
 
 ### 12.2 Order of work
 
-0. **Phase 0 (gate):** `scripts/chatgpt_plan_probe.py` and the recorded results. Includes the
+0. **Phase 0 (gate):** `scripts/chatgpt_plan_probe.py`, talking to OpenAI through the `openai`
+   SDK directly so it needs nothing from lauren-ai, and the recorded results. Includes the
    interest-form question for open-source integrations (§15, Q5).
+U. **Upstream (lauren-ai), in parallel with steps 1 and 2:** (U1) widen `LLMConfig.api_key`
+   with its test and docs; (U2) the transport, `ResponsesOptions`, registration, tests and
+   docs, using Phase 0's tool-shape answer for the defaults; (U3) a release by its maintainers.
 1. The credential-state seam and its callers (no new provider yet; zero behaviour change for
    existing providers).
 2. Store, host id, login, logout, refresh, the fake server and their tests. No transport.
-3. The transport for plain text turns, `/model` listing, error mapping.
+3. After the lauren-ai release: raise the floor, register `chatgpt`, plain text turns,
+   `/model` listing, error mapping.
 4. Tools, subagents, reasoning and `/effort`.
 5. UI, consent and serve guards, redaction, docs.
 
@@ -613,6 +723,11 @@ Each step is independently revertable; steps 1 to 2 ship no user-visible provide
    and an unsupported-capability or route error is shown as OpenAI's decision, not a bug.
 5. Because OpenAI can suspend an integration (§7 of the terms), the provider is documented as
    best-effort and the API-key provider remains the supported fallback, chosen by the user.
+6. **Cross-repository order.** The lauren-ai change merges and is released first; agenthicc
+   raises its floor in the change that registers `chatgpt`. The lauren-ai change is additive,
+   so its other users are unaffected.
+7. If the lauren-ai release is delayed, agenthicc ships steps 1 and 2 only (nothing
+   user-visible) and does not carry a private copy of the transport.
 
 ## 14. Security and operational considerations
 
@@ -637,7 +752,11 @@ Each step is independently revertable; steps 1 to 2 ship no user-visible provide
 
 **Verified in this session.** The code citations in §2.1 and §2.2 (read from the tree at
 `8670579` and from lauren-ai 1.6.2); that `LLMConfig` accepts `provider="chatgpt"`; that
-`_build_transport` returns an override unchanged; that no JWT or crypto library is installed;
+`_build_transport` returns an override unchanged; that an async callable `api_key`
+supplies a fresh bearer token to every request, in the OpenAI SDK alone and through
+lauren-ai's `OpenAITransport`; that lauren-ai's wrapped errors keep OpenAI's `error.code` in
+their `__cause__` chain and are classified by agenthicc's retry code as in §2.1 (run against
+a mock endpoint); that no JWT or crypto library is installed;
 OpenAI's endpoints, via the live discovery document; every other external fact in §2.3, by
 fetching OpenAI's pages on 2026-11-29.
 
@@ -666,6 +785,13 @@ fetching OpenAI's pages on 2026-11-29.
 - **Q11 — Keyring.** Not covered by OpenAI's pages; Windows credential-blob size limits may
   matter for three JWTs and were not measured.
 
+- **Q12 — OpenAI SDK floors for the new transport.** A callable `api_key` first shipped in
+  openai-python 1.106.0 (its CHANGELOG); the awaitable form and the Responses resource were
+  verified only on 3.60.0. The upstream floor must come from a version-matrix run, not from
+  this PRD.
+- **Q13 — Upstream release.** A lauren-ai release is a maintainers' tag push; its timing and
+  version number are not decided here, and the ordering in §12.2 depends on it.
+
 **Other limitations.** OpenAI's docs describe a JavaScript SDK; the flow here is implemented
 from the protocol description, so a divergence from the SDK's behaviour is possible. The
 terms and eligibility can change; docs and code should cite the pages and be re-read at each
@@ -680,6 +806,12 @@ release. The installed `openai` and lauren-ai versions were not exercised agains
   Help Center page is newer and was preferred.
 - Secondary sources (news and community write-ups) were read for leads only and are not cited
   as evidence.
+- The lauren-ai facts were checked against the installed 1.6.2, which equals upstream `main`
+  and the `v1.6.2` tag (`gh api`, 2026-11-29); the local checkout was not used because it is
+  behind the release and holds uncommitted work.
+- **Revision 2.** Corrected the statement that a one-hour token cannot be supplied per request
+  (it can, §2.2), moved the transport upstream (D-3, §6.10), and re-ran the retry-classifier
+  demonstration on lauren-ai's wrapped exceptions instead of raw SDK errors.
 
 ## 17. Implementation record
 
