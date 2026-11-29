@@ -152,6 +152,29 @@ must make the extra turn visible in the transcript and count it.
 | E14 | Advisory write scopes per task, so overlapping work is refused at spawn? | DeepSeek `writeScopes` (D6); Codex asks for "a disjoint write set" in prose (CX-spec) |
 | E15 | Wake for headless and background runners? | SUBAGENT-16 deferred it; DeepSeek has it (D2) |
 
+### Issues
+
+Each proposal is a GitHub issue. The owner decides by labelling it
+`should-implement` or `should-NOT-implement`; nothing is built before that.
+
+| Proposal | Issue |
+|---|---|
+| E1 | [#54](https://github.com/jymchng/agenthicc/issues/54) |
+| E2 | [#55](https://github.com/jymchng/agenthicc/issues/55) |
+| E3 | [#56](https://github.com/jymchng/agenthicc/issues/56) |
+| E4 | [#57](https://github.com/jymchng/agenthicc/issues/57) |
+| E5 | [#58](https://github.com/jymchng/agenthicc/issues/58) |
+| E6 | [#59](https://github.com/jymchng/agenthicc/issues/59) |
+| E7 | [#60](https://github.com/jymchng/agenthicc/issues/60) |
+| E8 | [#61](https://github.com/jymchng/agenthicc/issues/61) |
+| E9 | [#62](https://github.com/jymchng/agenthicc/issues/62) |
+| E10 | [#63](https://github.com/jymchng/agenthicc/issues/63) |
+| E11 | [#64](https://github.com/jymchng/agenthicc/issues/64) |
+| E12 | [#65](https://github.com/jymchng/agenthicc/issues/65) |
+| E13 | [#66](https://github.com/jymchng/agenthicc/issues/66) |
+| E14 | [#67](https://github.com/jymchng/agenthicc/issues/67) |
+| E15 | [#68](https://github.com/jymchng/agenthicc/issues/68) |
+
 ## 5. What not to copy
 
 | Mechanism | Why not |
