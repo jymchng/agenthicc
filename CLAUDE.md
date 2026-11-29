@@ -1,7 +1,8 @@
 # CLAUDE.md — Development guide for agenthicc
 
 This file is a concise maintainer guide. The user-facing project description is
-in [README.md](README.md); the prioritized improvement backlog is
+in [README.md](README.md); how the components fit together is in
+[architecture/](architecture/README.md); the prioritized improvement backlog is
 [`PRD-138`](prds/prd-138-repository-improvement-roadmap.md). How an AI agent
 should work here (subagents, scope of authority, reporting) is in
 [AGENTS.md](AGENTS.md).
@@ -225,12 +226,12 @@ instruction from the user to merge overrides step 5.
 
 | Surface | Paths | Gate |
 |---|---|---|
-| Documentation | `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `skills/`, `llms.txt`, `llms-full.txt` | `uv run mkdocs build --strict`; `uv run nox -s llms_check` when public symbols change |
+| Documentation | `docs/`, `architecture/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `skills/`, `llms.txt`, `llms-full.txt` | `uv run mkdocs build --strict`; `uv run nox -s llms_check` when public symbols change |
 | Source | `src/`, `tests/`, `scripts/`, `noxfile.py`, `pyproject.toml`, `.github/`, `mkdocs.yml` | `uv run nox -s lint`, `-s typecheck`, `-s type_audit`, and the unit/integration/E2E sessions |
 
 A documentation-only change needs the documentation gate and nothing else.
-`README.md` is outside `docs/`, so `mkdocs build --strict` never reads it and
-its links must be checked separately. `mkdocs.yml` is site configuration: a nav
+`README.md` and `architecture/` are outside `docs/`, so `mkdocs build --strict`
+never reads them and their links must be checked separately. `mkdocs.yml` is site configuration: a nav
 edit is a source-surface change. `prds/` and `CHANGELOG.md` are historical and
 user-visible records, not current API documentation.
 
