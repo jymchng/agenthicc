@@ -320,10 +320,6 @@ class LogIndex:
         """How many user messages there are up to and including *item*."""
         return bisect.bisect_right(self.turn_items, item, 0, len(self.turn_items))
 
-    def item_at(self, offset: int) -> int:
-        """The item whose line holds the byte at *offset*."""
-        return max(0, bisect.bisect_right(self.starts, offset, 0, self.count) - 1)
-
     # ── search ───────────────────────────────────────────────────────────────
 
     def search(

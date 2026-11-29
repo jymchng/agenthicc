@@ -366,23 +366,6 @@ class JournaledShortTermMemory(ShortTermMemory):
             text=text,
         )
 
-    def finalize_turn_failure(
-        self,
-        turn_id: str,
-        *,
-        last_committed_step: str = "",
-        error_kind: str = "error",
-        retryable: bool = False,
-    ) -> None:
-        """Close a failed turn while retaining its committed projection."""
-        self._journal.turn_failed(
-            turn_id,
-            last_committed_step=last_committed_step,
-            cursor=self._journal.cursor,
-            error_kind=error_kind,
-            retryable=retryable,
-        )
-
     def rollback_to(self, count: int) -> None:
         """Truncate to *count* messages and journal the reset (PRD-129 Phase 3).
 

@@ -180,21 +180,6 @@ class SessionEventStore:
                 self._index_dirty = True
                 log.warning("could not update session metadata index", exc_info=True)
 
-    def remove_session_metadata(self, session_id: str) -> None:
-        """Remove an index record without deleting the authoritative event log."""
-        with self._lock:
-            try:
-                with self._index_guard():
-                    latest = self._load_index()
-                    latest.pop(session_id, None)
-                    self._index = latest
-                    self._write_index(latest)
-                self._index_dirty = False
-            except OSError:
-                self._index.pop(session_id, None)
-                self._index_dirty = True
-                log.warning("could not remove session metadata index", exc_info=True)
-
     def path_for(self, session_id: str) -> Path:
         return self.root / f"{_safe_session_id(session_id)}.jsonl"
 
