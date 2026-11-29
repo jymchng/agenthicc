@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — the reasoning effort beside the model (PRD-278)
+
+- **An effort indicator.** The status line, the welcome banner and the screen-reader status
+  show the session's resolved reasoning effort after the model (`opus-4.8 · high`) when one is
+  in force. It is hidden when the effort is unset or `none`, uses the warning tone for `xhigh`
+  and `max`, and updates as soon as `/effort` changes it.
+
 ### Changed — a backgrounded command tells the agent it will be notified (PRD-270)
 
 - **The receipt states the contract.** The result of a `background: true` call and the receipt of a
