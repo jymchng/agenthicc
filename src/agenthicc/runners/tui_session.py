@@ -5554,7 +5554,7 @@ class TUISession:
             session_id=ctx.session_id,
             run_id=f"compaction:{ctx.session_id}:{uuid.uuid4().hex[:12]}",
             max_completion_tokens=ctx.cfg.execution.max_completion_tokens,
-            request_options=ctx.cfg.execution.request_options,
+            request_options=ctx.cfg.execution.turn_request_options(),
         )
 
     def _record_command_use(self, text: str) -> None:
