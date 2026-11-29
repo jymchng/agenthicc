@@ -899,9 +899,6 @@ class McpSessionManager:
             )
         return "\n\n".join(blocks)
 
-    def redacted_config(self) -> list[dict[str, object]]:
-        return [self._configs[name].redacted() for name in sorted(self._configs)]
-
     async def doctor(self, name: str | None = None) -> list[dict[str, object]]:
         """Validate and optionally live-discover servers without invoking tools."""
         names = [name] if name else sorted(self._configs)

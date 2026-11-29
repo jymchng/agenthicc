@@ -75,7 +75,7 @@ before reducers consume them.
 
 Dynamic access remains limited to genuine provider, plugin, and optional
 platform adapters. The reviewed mypy override list is intentionally narrow:
-Pyodide, S3, MCP, and Outlook adapter modules may be unavailable on a given
+MCP and Outlook adapter modules may be unavailable on a given
 development platform. Their public agenthicc-facing contracts remain typed and
 their runtime behavior is covered by focused tests where the dependency is
 available.

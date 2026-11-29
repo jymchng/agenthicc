@@ -64,13 +64,6 @@ class _VisibleTextParser(HTMLParser):
         return re.sub(r"\s+", " ", " ".join(self._parts)).strip()
 
 
-def _visible_text(html: str) -> str:
-    parser = _VisibleTextParser()
-    parser.feed(html)
-    parser.close()
-    return parser.text()
-
-
 def _page_text(html: str, base_url: str) -> tuple[str, list[str]]:
     """Visible text and absolute links of an HTML page (CPU-bound: run in a thread)."""
     parser = _VisibleTextParser()

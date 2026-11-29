@@ -18,18 +18,6 @@ from agenthicc.tools.workspace_access import WorkspaceAccessPolicy, current_work
 __all__ = ["GIT_COMMIT_TIMEOUT_S", "GIT_TIMEOUT_S", "GitRun", "GitToolKit"]
 
 
-async def _authorize_git(
-    context: Mapping[str, object],
-    tool_name: str,
-    tool_input: Mapping[str, object],
-    capabilities: frozenset[str] = frozenset(),
-) -> str | None:
-    """Run the direct git adapter through the session workspace policy."""
-
-    error, _ = await _authorize_git_paths(context, tool_name, tool_input, capabilities)
-    return error
-
-
 async def _authorize_git_paths(
     context: Mapping[str, object],
     tool_name: str,

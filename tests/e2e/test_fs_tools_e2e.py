@@ -7,6 +7,7 @@ NOTE: no ``from __future__ import annotations`` — @tool() inspects real annota
 """
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,6 @@ from lauren_ai.testing import _build_runner_for_agent
 
 import agenthicc.tools.fs.agent_tools as _at
 from agenthicc.tools.fs.linux import LinuxFilesystemBackend
-from agenthicc.tools.fs.router import BackendRouter
 
 pytestmark = pytest.mark.e2e
 
@@ -41,13 +41,17 @@ def _completion(content: str = "done", n: int = 1) -> Completion:
     )
 
 
-def _configure_router(tmp_path):
-    """Point the module-level agent_tools router at tmp_path."""
-    _at.configure_router(BackendRouter(LinuxFilesystemBackend(tmp_path)))
+_ORIGIN = os.getcwd()
 
 
-def _reset_router():
-    _at._router = None
+def _enter(tmp_path):
+    """Make tmp_path the working directory: with no session policy, the tools use it as root."""
+    os.chdir(tmp_path)
+
+
+def _leave():
+    """Restore the working directory so later tests are isolated."""
+    os.chdir(_ORIGIN)
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +61,7 @@ def _reset_router():
 
 async def test_agent_can_write_and_read_file(tmp_path):
     """Agent writes 'hello world' to test.txt and reads it back via @tool wrappers."""
-    _configure_router(tmp_path)
+    _enter(tmp_path)
     workspace = str(tmp_path)
 
     @tool()
@@ -104,7 +108,7 @@ async def test_agent_can_write_and_read_file(tmp_path):
     assert (tmp_path / "test.txt").exists()
     assert (tmp_path / "test.txt").read_text() == "hello world"
 
-    _reset_router()
+    _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +118,7 @@ async def test_agent_can_write_and_read_file(tmp_path):
 
 async def test_agent_batch_write_files(tmp_path):
     """Agent calls batch_write to create multiple files in a single tool call."""
-    _configure_router(tmp_path)
+    _enter(tmp_path)
 
     @tool()
     async def batch_write_t(files: list) -> dict:
@@ -147,7 +151,7 @@ async def test_agent_batch_write_files(tmp_path):
     for item in file_list:
         assert Path(item["path"]).exists(), f"{item['path']} was not created"
 
-    _reset_router()
+    _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +161,7 @@ async def test_agent_batch_write_files(tmp_path):
 
 async def test_agent_grep_and_patch(tmp_path):
     """Agent uses grep_files to locate a function then apply_diff to patch it."""
-    _configure_router(tmp_path)
+    _enter(tmp_path)
 
     src = tmp_path / "utils.py"
     src.write_text("def greet():\n    return 'hello'\n")
@@ -201,7 +205,7 @@ async def test_agent_grep_and_patch(tmp_path):
     assert len(response.tool_calls_made) == 2
     assert "hello world" in src.read_text()
 
-    _reset_router()
+    _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +215,7 @@ async def test_agent_grep_and_patch(tmp_path):
 
 async def test_agent_checksum_verification(tmp_path):
     """Agent writes a file, checksums it, modifies it, checksums again."""
-    _configure_router(tmp_path)
+    _enter(tmp_path)
 
     f = tmp_path / "data.txt"
     f.write_bytes(b"version one")
@@ -263,21 +267,20 @@ async def test_agent_checksum_verification(tmp_path):
     digest_v2 = hashlib.sha256(b"version two").hexdigest()
     assert digest_v1 != digest_v2
 
-    _reset_router()
+    _leave()
 
 
 # ---------------------------------------------------------------------------
-# Test 5: configure_router + _get_backend() returns the right backend
+# Test 5: with no session policy the tools are rooted at the working directory
 # ---------------------------------------------------------------------------
 
 
-async def test_backend_router_in_agent_context(tmp_path):
-    """configure_router() wires the router so _get_backend() resolves to LinuxFilesystemBackend."""
-    router = BackendRouter(LinuxFilesystemBackend(tmp_path))
-    _at.configure_router(router)
+async def test_default_backend_is_rooted_at_the_working_directory(tmp_path):
+    """Without a workspace policy, _get_backend() is a Linux backend over the cwd."""
+    _enter(tmp_path)
 
     try:
-        backend = _at._get_backend(str(tmp_path / "any.txt"))
+        backend = _at._get_backend()
         assert isinstance(backend, LinuxFilesystemBackend)
         assert Path(backend.root).resolve() == tmp_path.resolve()
 
@@ -288,4 +291,4 @@ async def test_backend_router_in_agent_context(tmp_path):
         assert result["ok"] is True
         assert result["total_matches"] == 1
     finally:
-        _reset_router()
+        _leave()

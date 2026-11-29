@@ -636,9 +636,6 @@ class BackgroundSupervisor:
             raise RuntimeError("queued request session ID does not match its record")
         return request
 
-    def _queued_records(self) -> list[BackgroundSession]:
-        return [item for item in self.store.active_sessions() if is_pending_queue_record(item)]
-
     def _scheduler_last_project(self) -> str:
         value = self._scheduler_state().get("last_project", "")
         return value if isinstance(value, str) else ""
@@ -1763,25 +1760,6 @@ class BackgroundSupervisor:
             latest_activity="Input received",
         )
 
-    def enqueue_input(
-        self,
-        session_id: str,
-        text: str,
-        *,
-        owner_attempt: int,
-        lease_token: str,
-        message_id: str,
-    ) -> BackgroundInput:
-        """Accept one durable message for the exact live worker attempt."""
-
-        return BackgroundInputInbox(self.store).enqueue(
-            session_id,
-            text,
-            owner_attempt=owner_attempt,
-            lease_token=lease_token,
-            message_id=message_id,
-        )
-
     def enqueue_input_or_recover(
         self,
         session_id: str,
@@ -2281,18 +2259,6 @@ class BackgroundSupervisor:
             except (OSError, UnicodeError):
                 pass
         return True
-
-    def _worker_process_matches(self, session: BackgroundSession) -> bool:
-        """Check that a live PID still belongs to this exact worker.
-
-        ``kill(pid, 0)`` only proves that *some* process owns the number. A
-        reused PID must never be treated as proof that the original worker is
-        alive. Procfs gives us a safe, bounded identity check on POSIX; when
-        the operating system cannot expose a checkable command line, recovery
-        fails closed and marks the session for reconciliation.
-        """
-
-        return self._worker_process_state(session) is _WorkerProcessState.LIVE
 
     def _worker_process_state(self, session: BackgroundSession) -> _WorkerProcessState:
         """Distinguish verified liveness from death and uninspectable PIDs."""

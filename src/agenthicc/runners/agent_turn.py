@@ -2804,16 +2804,6 @@ class AgentTurnRunner:
             )
             return None
 
-    def _local_compaction_fallback(self, *, max_input_tokens: int) -> bool:
-        """Compatibility helper for older tests and callers."""
-        memory = self._ctx.session_memory
-        if memory is None:
-            return False
-        from agenthicc.memory.compactor import local_compaction_fallback
-
-        outcome = local_compaction_fallback(memory, max_input_tokens=max_input_tokens)
-        return outcome.applied
-
     def _prepare_cache_stable_message(self, message: str) -> str:
         """Move the rolling summary into dynamic context for contract turns.
 

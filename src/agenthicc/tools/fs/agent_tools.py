@@ -22,7 +22,6 @@ from agenthicc.tools.workspace_access import WorkspaceAccessPolicy, current_work
 
 if TYPE_CHECKING:
     from agenthicc.tools.fs.backend import FilesystemBackend
-    from agenthicc.tools.fs.router import BackendRouter
 
 __all__ = [
     "append_file",
@@ -52,16 +51,11 @@ __all__ = [
 
 def _CTX() -> dict[str, object]:
     policy = current_workspace_access()
-    context: dict[str, object] = {
-        "workspace_root": (_router.default.root if _router is not None else os.getcwd())
-    }
+    context: dict[str, object] = {"workspace_root": os.getcwd()}
     if policy is not None:
         context["workspace_access"] = policy
         context["workspace_root"] = str(policy.scope.primary_root)
     return context
-
-
-_router: "BackendRouter | None" = None
 
 
 class _BatchWriteFile(TypedDict):
@@ -78,32 +72,18 @@ class _BatchMoveFile(TypedDict):
     destination: str
 
 
-def _get_backend(path: str = ".", context: dict[str, object] | None = None) -> "FilesystemBackend":
+def _get_backend(context: dict[str, object] | None = None) -> "FilesystemBackend":
     supplied = (context or {}).get("workspace_access")
     policy = supplied if isinstance(supplied, WorkspaceAccessPolicy) else current_workspace_access()
     if policy is not None:
         # The mode-aware policy is the authoritative boundary for local
-        # session tools.  A legacy router may still point at a root-scoped
-        # backend and would therefore reject an explicitly approved parent
-        # path (or, worse, make routing decide access before the policy does).
-        if _router is not None:
-            routed = _router.resolve(path)
-            if routed is not _router.default:
-                return routed
+        # session tools.
         from agenthicc.tools.fs.linux import LinuxFilesystemBackend
 
         return LinuxFilesystemBackend(policy.scope.primary_root, enforce_root=False)
-    if _router is not None:
-        return _router.resolve(path)
     from agenthicc.tools.fs.linux import LinuxFilesystemBackend
 
     return LinuxFilesystemBackend(os.getcwd())
-
-
-def configure_router(router: "BackendRouter") -> None:
-    """Wire up a BackendRouter for all new fs tool calls."""
-    global _router
-    _router = router
 
 
 @tool_exploratory

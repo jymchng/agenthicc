@@ -509,23 +509,6 @@ class ScheduleStore:
             self._insert_audit(connection, updated, action=action, actor=actor, now=now)
         return updated
 
-    def update_cursor(
-        self, schedule_id: str, *, expected_revision: int, next_run_at: float | None, now: float
-    ) -> None:
-        try:
-            with self._transaction() as connection:
-                cursor = connection.execute(
-                    "UPDATE schedules SET next_run_at=?, updated_at=? "
-                    "WHERE schedule_id=? AND revision=? AND enabled=1 AND deleted_at IS NULL",
-                    (next_run_at, now, schedule_id, expected_revision),
-                )
-                if cursor.rowcount != 1:
-                    raise ScheduleConflict(
-                        "schedule changed before occurrence cursor could advance"
-                    )
-        except sqlite3.Error as exc:
-            raise ScheduleStoreError(f"cannot advance schedule cursor: {exc}") from exc
-
     def create_occurrence(
         self,
         *,
@@ -885,20 +868,6 @@ class ScheduleStore:
             raise ScheduleStoreError(f"cannot update occurrence: {exc}") from exc
         return self.get_occurrence(occurrence_id)
 
-    def coalesce_pending_occurrence(self, occurrence_id: str, *, now: float) -> Occurrence:
-        try:
-            with self._transaction() as connection:
-                cursor = connection.execute(
-                    "UPDATE schedule_occurrences SET coalesced_count=coalesced_count+1, updated_at=? "
-                    "WHERE occurrence_id=? AND state=?",
-                    (now, occurrence_id, OccurrenceState.QUEUED.value),
-                )
-                if cursor.rowcount != 1:
-                    raise ScheduleConflict("queued coalesced occurrence is no longer pending")
-        except sqlite3.Error as exc:
-            raise ScheduleStoreError(f"cannot coalesce occurrence: {exc}") from exc
-        return self.get_occurrence(occurrence_id)
-
     def inflight_for(self, schedule_id: str) -> builtins.list[Occurrence]:
         placeholders = ",".join("?" for _ in _ACTIVE_OCCURRENCE_STATES)
         try:
@@ -923,19 +892,3 @@ class ScheduleStore:
         except sqlite3.Error as exc:
             raise ScheduleStoreError(f"cannot inspect due schedules: {exc}") from exc
         return [self._schedule_from_row(row) for row in rows]
-
-    def update_coalesced(
-        self, occurrence_id: str, *, scheduled_for: float, now: float
-    ) -> Occurrence:
-        try:
-            with self._transaction() as connection:
-                cursor = connection.execute(
-                    "UPDATE schedule_occurrences SET coalesced_count=coalesced_count+1, "
-                    "scheduled_for=?, updated_at=? WHERE occurrence_id=? AND state=?",
-                    (scheduled_for, now, occurrence_id, OccurrenceState.QUEUED.value),
-                )
-                if cursor.rowcount != 1:
-                    raise ScheduleConflict("queued occurrence changed before coalescing")
-        except sqlite3.Error as exc:
-            raise ScheduleStoreError(f"cannot coalesce schedule occurrence: {exc}") from exc
-        return self.get_occurrence(occurrence_id)

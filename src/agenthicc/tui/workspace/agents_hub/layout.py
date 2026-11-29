@@ -49,9 +49,6 @@ class Layout:
     columns: tuple[str, ...]
     widths: tuple[int, ...]
 
-    def width_of(self, name: str) -> int:
-        return self.widths[self.columns.index(name)] if name in self.columns else 0
-
 
 def layout(width: int, *, present: frozenset[str] | None = None) -> Layout:
     """Lay out the list for a terminal *width*.

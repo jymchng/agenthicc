@@ -139,8 +139,6 @@ warn_unused_ignores = true
 # optional installation from turning the whole package into an import error.
 [[tool.mypy.overrides]]
 module = [
-    "agenthicc.tools.fs.pyodide",
-    "agenthicc.tools.fs.s3",
     "agenthicc.tools.outlook",
     "agenthicc.tools.outlook.*",
     # The bundled make_book reference is intentionally kept byte-for-byte
