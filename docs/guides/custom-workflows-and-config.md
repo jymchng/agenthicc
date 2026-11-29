@@ -21,13 +21,15 @@ my-project/
 │   └── workflows/
 │       └── release_review/
 │           ├── runner.py       # required entry point
-│           └── tools.py        # optional: any modules or subpackages runner.py imports
+│           └── ...             # optional: the modules and subpackages runner.py imports
 └── ...
 ```
 
 Only `runner.py` is required. The directory is loaded as one package, so
 `runner.py` can import sibling modules and subpackages with relative imports,
-and each of them is validated and trusted with it.
+and each of them is validated and trusted with it. A workflow with its own
+runner puts each phase in a module of its own; see
+[Lay out a custom runner](#lay-out-a-custom-runner-one-module-per-phase).
 
 Workflows can also be installed globally in `~/.agenthicc/workflows/`. The
 discovery order is built-ins, user-global plugins, then project-local plugins;
@@ -140,6 +142,68 @@ metadata from silently overriding a specialized state machine. If the custom
 runner wants one source of truth, it must explicitly read the spec and pass its
 override into `run_phase()`. Keep phase state, artifacts, questions, answers,
 and summaries in `text`/dynamic context, not in `CACHE_CONTRACT`.
+
+### Lay out a custom runner: one module per phase
+
+When the workflow ships its own runner, keep `runner.py` as the entry point and
+give each phase a module. This is the layout `create_workflow` writes and its
+`show_workflow_template()` tool returns:
+
+```text
+release_review/
+├── runner.py          # plugin class, PhaseSpecs, runner class with run(),
+│                      # resume() and the dispatch loop only
+├── state.py           # state enum, context dataclass, checkpoint codec
+├── contract.py        # CACHE_CONTRACT and other stable text
+├── phases/
+│   ├── __init__.py    # a docstring; validation rejects an empty Python file
+│   ├── plan.py        # PROMPT, make_tools(event, data), run(runner, ctx, memory)
+│   ├── execute.py
+│   └── verify.py      # the same, plus an optional gate(runner, ctx)
+└── checks/            # workflow-specific logic, in as many modules as it needs
+```
+
+Each phase module exports `PROMPT`, `make_tools(event, data)` for its
+transition tools, `run(runner, ctx, memory)` for the phase itself, and
+optionally `gate(runner, ctx)` for a check the runner owns. The runner's method
+for a state only delegates, and the `PhaseSpec` declares the module's prompt, so
+there is one source of truth for it:
+
+```python
+# runner.py
+from .phases import plan, verify
+
+class ReleaseReviewRunner(CodePlanRunner):
+    async def _verify(self, ctx: ReleaseContext, memory: ShortTermMemory) -> ReleaseState:
+        return await verify.run(self, ctx, memory)
+
+class ReleaseReview(WorkflowPlugin):
+    phases = [
+        PhaseSpec(name="plan", next="verify", system_prompt_override=plan.PROMPT),
+        PhaseSpec(name="verify", system_prompt_override=verify.PROMPT),
+    ]
+```
+
+```python
+# phases/verify.py
+from ..contract import CACHE_CONTRACT
+from ..state import ReleaseContext, ReleaseState
+
+PROMPT = "You are in VERIFY. Run the checks, then call release_passed(summary)."
+
+async def run(runner: CodePlanRunner, ctx: ReleaseContext, memory: ShortTermMemory) -> ReleaseState:
+    ...  # call runner.run_phase(..., system_prompt=PROMPT), check the event, return the next state
+```
+
+A phase module takes the runner as an argument and imports `state.py` and
+`contract.py`, never `runner.py`, so the package has no import cycle.
+
+The layout is advice. Validation in `create_workflow` reports a phase without a
+module, phase prompts, transition-tool factories or gates left in `runner.py`,
+`runner.py` over 600 lines and any file over 800, always as warnings and never
+as errors; a workflow that keeps everything in `runner.py` still loads, runs and
+publishes. See the workflow guide's
+[layout warnings](workflows.md#layout-warnings).
 
 ## 3. Configure the workflow in TOML
 

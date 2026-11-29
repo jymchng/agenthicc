@@ -6,8 +6,6 @@ from types import MappingProxyType
 from agenthicc.tools.surface import ToolSurface, ToolSurfaceHolder
 from agenthicc.runners.reload import SurfaceHolder
 import asyncio
-import importlib.util
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -26,6 +24,7 @@ from agenthicc.workflows.default.runner import WorkflowRunner
 from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
 from agenthicc.workflows.create_workflow.validation import validate_workflow_file
 from agenthicc.workflows.plugin import PhaseOutput, PhaseSpec, WorkflowPlugin
+from tests.workflow_templates import load_runner_module, write_package
 
 pytestmark = pytest.mark.integration
 
@@ -236,25 +235,16 @@ async def test_generated_runner_example_is_checkpointable_after_reload(
     )
     assert callable(show_example)
     result = await show_example()
-    source = result["source"]
-    assert isinstance(source, str)
+    files = result["files"]
+    assert isinstance(files, dict)
 
-    workflow_path = tmp_path / ".agenthicc" / "workflows" / "release_check.py"
-    workflow_path.parent.mkdir(parents=True)
-    workflow_path.write_text(source, encoding="utf-8")
+    workflow_path = write_package(tmp_path / ".agenthicc" / "workflows" / "release_check", files)
     report = validate_workflow_file(
         str(workflow_path), expected_name="release_check", root=tmp_path
     )
     assert report.ok, report.render()
 
-    spec = importlib.util.spec_from_file_location("generated_release_check", workflow_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.modules.pop(spec.name, None)
+    module = load_runner_module(workflow_path)
     plugin = module.ReleaseCheckWorkflow
     memory = object()
     context = module.ReleaseContext(

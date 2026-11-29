@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from agenthicc.workflows.create_workflow.layout import LayoutFinding
     from agenthicc.workflows.plugin import WorkflowPlugin
 
 log = logging.getLogger(__name__)
@@ -160,8 +161,11 @@ class ValidationReport:
     :param ok: True only when :attr:`errors` is empty.
     :param errors: Blocking problems; the workflow cannot be accepted.
     :param warnings: Non-blocking observations worth reporting to the agent.
+        Layout findings (PRD-271) are always here, each prefixed ``layout:``.
     :param plugin_names: ``WorkflowPlugin.name`` of every plugin found in the file.
     :param phase_names: Phase names of the first matching plugin, in order.
+    :param categories: One status per check group. ``layout`` is only ever
+        ``pass`` or ``warning``: a layout finding never makes a report fail.
     """
 
     path: str
@@ -942,17 +946,13 @@ def _check_dynamic_stable_prompt_ast(source: str, errors: list[str]) -> None:
         tree = ast.parse(source)
     except SyntaxError:
         return
-    stable_names = {
-        "CACHE_CONTRACT",
-        "STABLE_SYSTEM_PROMPT",
-        "STABLE_PROMPT",
-        "WORKFLOW_CACHE_PROMPT",
-    }
+    from agenthicc.workflows.create_workflow.layout import STABLE_PROMPT_NAMES
+
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
         names = {target.id for target in node.targets if isinstance(target, ast.Name)}
-        if not names.intersection(stable_names):
+        if not names.intersection(STABLE_PROMPT_NAMES):
             continue
         is_literal_strip = (
             isinstance(node.value, ast.Call)
@@ -967,7 +967,7 @@ def _check_dynamic_stable_prompt_ast(source: str, errors: list[str]) -> None:
         ):
             errors.append(
                 "stable prompt constants must contain immutable literal policy only; "
-                f"{sorted(names.intersection(stable_names))[0]} contains a dynamic expression. "
+                f"{sorted(names.intersection(STABLE_PROMPT_NAMES))[0]} contains a dynamic expression. "
                 "Move phase state, artifacts, summaries, questions, and answers to dynamic context."
             )
 
@@ -1352,6 +1352,32 @@ def _read_workflow_sources(
     return resolved, sources
 
 
+def _layout_findings(
+    resolved: Path,
+    sources: Mapping[Path, str],
+    *,
+    phase_names: tuple[str, ...],
+    custom_runner: bool,
+) -> tuple[LayoutFinding, ...]:
+    """Compare the package's files with the one-module-per-phase layout.
+
+    Always runs, in the one mode there is. The findings are advice: callers add
+    them to the report's warnings and never to its errors (PRD-271).
+    """
+    from agenthicc.workflows.create_workflow.layout import check_layout
+
+    is_package = resolved.is_dir()
+    return check_layout(
+        {
+            (source_path.relative_to(resolved).as_posix() if is_package else source_path.name): text
+            for source_path, text in sources.items()
+        },
+        phase_names=phase_names,
+        custom_runner=custom_runner,
+        package=is_package,
+    )
+
+
 def _check_authored_invocation(
     plugin: type[WorkflowPlugin], errors: list[str], *, registers_human_gate: bool
 ) -> None:
@@ -1520,6 +1546,14 @@ def _validate_imported_workflow(
         warnings,
         available_integrations=available_integrations,
     )
+    # Layout advice goes last, after every contract warning, and only ever
+    # into the warnings: nothing below reads it to decide ok or a failure.
+    from agenthicc.workflows.create_workflow.layout import layout_status
+
+    layout_findings = _layout_findings(
+        resolved, sources, phase_names=phase_names, custom_runner=custom_runner
+    )
+    warnings.extend(finding.render() for finding in layout_findings)
     error_text = " ".join(errors).lower()
 
     def has_error(*markers: str) -> bool:
@@ -1600,6 +1634,7 @@ def _validate_imported_workflow(
         else "fail",
         "optional_dependencies": str(integration_evidence.get("status", "not_declared")),
         "manifest": "package" if is_package else "legacy",
+        "layout": layout_status(layout_findings),
     }
     if errors:
         categories["result"] = "fail"
@@ -1637,6 +1672,7 @@ def _validate_imported_workflow(
                 if hasattr(phase, "name")
             ],
             "optional_integrations": integration_evidence,
+            "layout": [finding.to_evidence() for finding in layout_findings],
         },
         skipped_checks=(
             ("optional browser/MCP runtime health is not probed by static validation",)
@@ -1692,12 +1728,33 @@ def _static_workflow_report(
     if authored and len(names) != 1:
         errors.append("The authored package must declare exactly one workflow.")
     errors.extend(f"{name!r} is a builtin workflow." for name in names if name in _RESERVED_NAMES)
+    # Nothing was imported, so the phases and the runner are read from the
+    # source: the layout is checked on every validation, this one included.
+    from agenthicc.workflows.create_workflow.layout import (
+        declared_phase_names,
+        declares_custom_runner,
+        layout_status,
+    )
+
+    relative_sources = {str(source_path): text for source_path, text in sources.items()}
+    layout_findings = _layout_findings(
+        resolved,
+        sources,
+        phase_names=declared_phase_names(relative_sources),
+        custom_runner=declares_custom_runner(relative_sources),
+    )
     return ValidationReport(
         str(resolved),
         not errors,
         errors=tuple(errors),
+        warnings=tuple(finding.render() for finding in layout_findings),
         plugin_names=tuple(names),
-        categories={"source": "pass", "result": "fail" if errors else "pass"},
+        categories={
+            "source": "pass",
+            "layout": layout_status(layout_findings),
+            "result": "fail" if errors else "pass",
+        },
+        evidence={"layout": [finding.to_evidence() for finding in layout_findings]},
         skipped_checks=(reason,),
         validation="static_only",
     )

@@ -699,17 +699,65 @@ The design phase must state, and the generate phase must write:
    `is_terminal` property;
 2. a typed `@dataclass` context carrying the intent, each phase's output, and the
    failure reason;
-3. one bounded async method per non-terminal state, returning the next state;
+3. one bounded async method per non-terminal state, returning the next state.
+   The method only delegates to its phase module;
 4. `run(intent)` building the context and driving
    `while not state.is_terminal` + `match state`;
 5. `resume(context)` re-entering the same dispatch path;
-6. phase tool factories whose `@tool()` closures set an `asyncio.Event`, checked
-   after the turn returns — never parsing the agent's prose. Import `tool` from
+6. one `make_tools(event, data)` factory per phase, in that phase's module, whose
+   `@tool()` closures set an `asyncio.Event`, checked after the turn returns —
+   never parsing the agent's prose. Import `tool` from
    `lauren_ai._tools` and the bare `tool_control` decorator from
    `agenthicc.tools.capabilities`; put `@tool_control` above `@tool()` on every
    transition callable, name them in the phase prompt, and state that only a
    successful call changes phase. Never write `@tool_control()`;
 7. `build_runner()` on the plugin returning that runner.
+
+### One module per phase
+
+A generated workflow is a package, and `create_workflow` asks for each phase in
+a module of its own. `runner.py` stays the entry point, because the loader, the
+manifest check and the checkpoint machinery all look for it there, and stays
+small:
+
+```text
+.agenthicc/workflows/<name>/
+├── runner.py          # entry point: plugin class, PhaseSpecs, runner class
+│                      # with run(), resume() and the dispatch loop only
+├── state.py           # state enum, context dataclass, checkpoint codec
+├── contract.py        # CACHE_CONTRACT and other stable text
+├── phases/
+│   ├── __init__.py    # a docstring; an empty file fails validation
+│   └── <phase>.py     # one per phase: PROMPT, make_tools(), gate(), run()
+└── <domain>/          # workflow-specific logic
+```
+
+A phase module exports a fixed, small interface:
+
+| Name | What |
+| --- | --- |
+| `PROMPT` | the phase's prompt text. The `PhaseSpec` declares the same object as `system_prompt_override`, so the declared prompt is the prompt sent |
+| `make_tools(event, data)` | its transition tools. A phase that ends without a tool call has none |
+| `run(runner, ctx, memory)` | the phase: calls `runner.run_phase(...)`, checks the event, returns the next state |
+| `gate(runner, ctx)` | optional: the runner-owned check of this phase's result, run after the transition tool and before the state advances |
+
+The runner's per-state method is a delegation
+(`return await plan.run(self, ctx, memory)`), so the `while`/`match` driver,
+`resume()` and the checkpoint boundary stay in one place. A phase module
+receives the runner as an argument and imports `state.py` and `contract.py`,
+never `runner.py`; `runner.py` imports the phase modules. That direction keeps
+the package free of import cycles.
+
+The design and generation prompts state this layout, `describe_runner_pattern()`
+returns it as `package_layout` and `phase_module_interface`, and
+`show_workflow_template()` returns a working package laid out this way.
+Validation checks the layout on every run and reports what it finds as warnings
+only; see [Layout warnings](#layout-warnings).
+
+A workflow with a gate that several phases share can keep it in a module of its
+own, such as `gates.py`. A hand-written workflow, or one published before this
+layout was asked for, that keeps everything in `runner.py` loads and runs as
+before; validating it adds layout warnings to its report and nothing else.
 
 Each generated phase-transition tool must expose exactly one required
 provider-facing argument, `summary: str`. Select its outcome in the tool's
@@ -741,7 +789,9 @@ the resumable outcome, because there is no durable state from which to resume.
 
 `describe_transition_tool_pattern()` returns the canonical handoff-tool
 import/decorator contract, while `show_workflow_template()` returns a complete
-working runner to adapt. `show_example_workflow()` returns only the runner-less
+working package to adapt: its `files` map each package-relative path to its
+source, and `write_order` lists them in the order to write them.
+`show_example_workflow()` returns only the runner-less
 declarative fallback. The generated runner subclasses
 `CodePlanRunner` for the session wiring and its public
 `run_phase(intent=, text=, system_prompt=, mode=, max_turns=, shared_memory=, tools=)`
@@ -782,7 +832,9 @@ shared history, and must declare a literal `CACHE_CONTRACT`. The contract also
 instructs agents to use the existing `ask_user` tool for missing or ambiguous
 requirements and to wait for answers instead of guessing. The
 `describe_prompt_cache_contract` and `show_workflow_template` inspection tools
-expose these rules during authoring, and the generation phase's
+expose these rules during authoring (a generated workflow declares
+`CACHE_CONTRACT` in `contract.py`, and each phase module imports it), and the
+generation phase's
 `validate_workflow_cache_contract()` checks the written package against them;
 strict validation rejects a generated custom runner that omits them.
 The built-in `create_tools` runner also passes one immutable contract to
@@ -812,8 +864,8 @@ no prompt text, conversation content, secrets, or tool arguments.
 `generate` keeps the active session mode. Safe applies its normal write
 approvals. Plan blocks authoring writes. The scoped writers use the
 runner-derived canonical directory
-`.agenthicc/workflows/<name>/`. The agent writes `runner.py` and workflow-local
-helpers there from the first write, then calls
+`.agenthicc/workflows/<name>/`. The agent writes the package's modules there
+from the first write, `runner.py` last, then calls
 `mark_generation_complete(summary)`; the runner does not accept an agent-selected
 path. It records an exact package manifest containing relative paths, byte/line
 counts, and SHA-256 hashes. Repair cycles retain the same run-owned package so
@@ -827,7 +879,7 @@ The generation phase's file tools all address the package by relative path:
 | --- | --- |
 | `make_directory(path)` | creates a subdirectory |
 | `write_file(path, content)` | writes a whole file atomically |
-| `append_file(path, content)` | appends to an existing file |
+| `append_file(path, content)` | appends to an existing file; the fallback for one definition too long for a single call |
 | `read_file(path)` | reads a file |
 | `list_files()` | lists every authored file with its size in bytes |
 | `replace_in_file(path, old, new, replace_all=false)` | replaces exact text in a file; the text must occur once unless `replace_all` is true |
@@ -868,15 +920,18 @@ A paused run keeps its package pending. Resume the same checkpoint or use
 first-generation candidate. Exhausting the repair budget also restores or
 discards the candidate.
 
-A workflow with its own runner is a few hundred lines, which does not fit in one
-tool call under a small completion ceiling — the truncated call is discarded and
-nothing reaches disk. The generate prompt currently instructs a chunked write:
-`write_file` for the first `runner.py` chunk, `append_file` for each following
-chunk of roughly 60–80 lines split between top-level definitions, sibling writes
-for local tools, and then `read_file` to
-confirm the whole file landed. The retry reminder tells the agent to call
-`list_files()`, read what is already on disk, and resume from there rather than
-start over. See `[execution].max_output_tokens` in the
+A whole workflow does not fit in one tool call under a small completion ceiling
+— the truncated call is discarded and nothing reaches disk — and one large file
+costs its whole length to repair. The generate prompt therefore asks for small,
+whole modules, one `write_file` call each, in this order: `state.py`,
+`contract.py`, `phases/__init__.py`, one phase module at a time, any
+workflow-specific modules, and `runner.py` last. `write_file` creates the
+directories its path needs. After an interrupted generation the files on disk
+are whole modules, not a prefix of one, and the retry reminder tells the agent
+to call `list_files()` and write the next missing module rather than write the
+finished ones again. A module that does not fit in one call is split in two;
+`append_file` remains for a single definition that is itself too long. See
+`[execution].max_output_tokens` in the
 [configuration guide](configuration.md#execution) for the ceiling itself.
 
 ### Validation is deterministic first, agent second
@@ -911,6 +966,34 @@ That report is injected into the validating agent's prompt as evidence. The agen
 still has to call `approve_workflow` or `reject_workflow` — the transition is
 always a tool call — but **an approval is overridden when the report failed**, and
 the run loops back to `generate` with the concrete errors attached.
+
+#### Layout warnings
+
+Every validation also compares the package with the
+[one-module-per-phase layout](#one-module-per-phase). There is one mode and no
+setting turns the check on or off. Its findings are warnings, each prefixed
+`layout:`, and the report's `layout` category is only ever `pass` or `warning`:
+a layout finding cannot fail validation, override an approval, block
+publication or send the author back to `generate`.
+
+| Condition | The warning names |
+| --- | --- |
+| A phase declared in the plugin's `phases` has no module of its own, or its module defines no `run(runner, ctx, memory)` | the phase and the file expected, `phases/<phase>.py` |
+| `runner.py` writes out phase prompts, or defines transition-tool factories or gates | the definitions to move |
+| `runner.py` is over 600 lines, or any other file is over 800 | the file and its three largest definitions |
+
+The first two conditions apply to a package that ships its own runner. A
+declarative workflow, whose phases the generic runner drives, and a single-file
+workflow (`<name>.py`) have no per-phase code to move and are checked for file
+size only. `runner.py` must still exist: that is the entry-point rule above and
+stays an error, not a layout finding.
+
+The validating agent reads the warnings with the rest of the report. It may
+approve a package that has them, and its prompt asks it to name the ones it
+accepted in its summary. The generation phase sees the same warnings from
+`validate_workflow_cache_contract()` and can act on them while the files are
+small. The checks read source text only (`create_workflow/layout.py`), so they
+also run when Bubblewrap is unavailable and validation is `static_only`.
 
 Runtime startup failures are also surfaced in the TUI. This covers errors that
 occur before `run_phase()` opens an agent turn, such as a lazy phase-tool
@@ -965,12 +1048,12 @@ the same payload.
 | `list_agent_roles()` | every `PhaseRole` usable as `agent_type`, with its default capabilities |
 | `describe_cloakbrowser_tools()` | the optional CloakBrowser backend, live tool names, defaults, and security boundary |
 | `describe_playwright_tools()` | the optional Playwright backend, live tool names, defaults, and security boundary |
-| `describe_runner_pattern()` | the custom-runner checklist and when a runner is required |
+| `describe_runner_pattern()` | the custom-runner checklist, the package layout and phase-module interface, and when a runner is required |
 | `describe_phase_lifecycle()` | the phase annotation fields and the entry, boundary, failure and resume ordering |
 | `show_phase_lifecycle_template()` | a minimal publish-and-checkpoint implementation for a custom runner |
 | `describe_transition_tool_pattern()` | the canonical import/decorator contract for phase handoff tools |
 | `describe_prompt_cache_contract()` | stable/dynamic prompt regions, cache policy, and invalidation ownership |
-| `show_workflow_template()` | the complete, cache-stable custom-runner workflow to adapt, and the required `run_phase()` call |
+| `show_workflow_template()` | the complete, cache-stable custom-runner workflow package to adapt, one module per phase (`files`, `write_order`), and the required `run_phase()` call |
 | `show_example_workflow()` | the declarative fallback: a known-valid workflow that ships no runner |
 
 Each authoring turn also receives a bounded, redacted effective-session

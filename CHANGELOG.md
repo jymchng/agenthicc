@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — create_workflow authors one module per phase (PRD-271)
+
+- **The instructions ask for a package, not one large `runner.py`.** The design and generation
+  prompts state the layout: `runner.py` stays the entry point and holds the plugin class, the
+  `PhaseSpec`s and the runner class with `run()`, `resume()` and the dispatch loop; `state.py`
+  holds the state enum, the context and the checkpoint codec; `contract.py` holds
+  `CACHE_CONTRACT`; and each phase is a module `phases/<phase>.py` exporting `PROMPT`,
+  `make_tools(event, data)`, `run(runner, ctx, memory)` and an optional `gate(runner, ctx)`.
+  They used to say "write the workflow's own runner inside the same file".
+- **Generation writes whole modules.** The prompt no longer prescribes `write_file` for the first
+  `runner.py` chunk and `append_file` for each following chunk of 60 to 80 lines. It asks for one
+  `write_file` call per module, `runner.py` last, so an interrupted generation leaves whole
+  modules on disk.
+- **`show_workflow_template()` returns the package.** Its result has `files` (path to source, seven
+  files) and `write_order` in place of one 623-line `source`. `describe_runner_pattern()` returns
+  the layout as `package_layout` and `phase_module_interface`, and lists `CodePlanRunner` under
+  `api_references` instead of offering two large built-in runners as `reference_implementations`.
+- **Validation checks the layout, and only warns.** Every validation reports a `layout` category
+  that is `pass` or `warning`, never `fail`. The warnings name a declared phase with no module of
+  its own, phase prompts, transition-tool factories and gates left in `runner.py`, `runner.py`
+  over 600 lines, and any file over 800 with its largest definitions. There is one mode and no
+  setting for it. A layout finding cannot fail a report, override an approval or block
+  publication; `runner.py` is still required, and its absence is still an error.
+- **Nothing that already works changes.** The loader, the checkpoint format and the phase
+  lifecycle are untouched. A hand-written or already-published workflow that keeps everything in
+  `runner.py` loads, runs and validates as before, with layout warnings added to its report.
+
 ### Changed — create_workflow's prompts and tools agree (PRD-273)
 
 - **One definition of each phase prompt.** `create_workflow/prompts.py` holds every phase prompt.

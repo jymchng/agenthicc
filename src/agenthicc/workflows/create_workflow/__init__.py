@@ -9,7 +9,12 @@ Structure mirrors ``agenthicc.workflows.code_plan``:
 * :mod:`.inspection_tools` — read-only tools exposing the real authoring API.
 * :mod:`.prompts` — the one definition of every phase prompt.
 * :mod:`.toolsets` — the one definition of every phase's tool list.
+* :mod:`.template` — the multi-file workflow package the author is shown to
+  copy, one module per phase.
 * :mod:`.validation` — deterministic import-and-check of the generated package.
+* :mod:`.layout` — the always-on, warnings-only check of a generated package's
+  layout. ``.template`` and ``.layout`` are imported where they are used, not
+  here, so they load only when a template is shown or a package is validated.
 * :mod:`.runner` — the outer state machine and its per-phase inner loops.
 * :mod:`.definition` — the :class:`CreateWorkflow` plugin and its params.
 """

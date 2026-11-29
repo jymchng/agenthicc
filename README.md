@@ -347,7 +347,7 @@ Each authoring phase has its own prompt and bounded multi-turn budget. Set the p
 - `show_phase_lifecycle_template`
 - `describe_transition_tool_pattern`
 - `describe_prompt_cache_contract`
-- `show_workflow_template` (the custom-runner workflow to adapt)
+- `show_workflow_template` (the custom-runner workflow package to adapt, one module per phase)
 - `show_example_workflow` (the declarative fallback, with no runner)
 - `inspect_agenthicc_source`
 - `search_agenthicc_source`
@@ -367,7 +367,11 @@ tools the phase carries. Generation also has package-scoped file tools
 (`write_file`, `append_file`, `read_file`, `make_directory`, `list_files`,
 `replace_in_file`, `delete_file`) and `validate_workflow_cache_contract`, a
 self-check bound to the run's own pending package. That check is execute-gated
-because it imports the candidate workflow, and it takes no path. Browser
+because it imports the candidate workflow, and it takes no path. A generated
+workflow keeps `runner.py` as its entry point and puts each phase in its own
+module under `phases/`; validation checks that layout every time and reports it
+as warnings only, so it never rejects a package
+([workflow guide](./docs/guides/workflows.md#one-module-per-phase)). Browser
 descriptions report the live backend tool names and distinguish a
 configuration-enabled optional integration from a selected or installed
 backend.

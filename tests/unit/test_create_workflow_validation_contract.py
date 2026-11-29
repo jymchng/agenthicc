@@ -8,11 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from agenthicc.workflows.create_workflow.inspection_tools import (
-    _DECLARATIVE_EXAMPLE,
-    _RUNNER_EXAMPLE,
-)
+from agenthicc.workflows.create_workflow.inspection_tools import _DECLARATIVE_EXAMPLE
 from agenthicc.workflows.create_workflow.validation import validate_workflow_file
+from tests.workflow_templates import template_files, write_package, write_template_package
 
 pytestmark = pytest.mark.unit
 
@@ -40,18 +38,19 @@ def test_authored_workflow_needs_an_invocation_description(
 
 
 def test_strict_validation_rejects_a_second_agents_reader(tmp_path: Path) -> None:
-    source = _RUNNER_EXAMPLE.replace(
-        "    async def _plan(self, ctx: ReleaseContext, memory: object) -> ReleaseState:\n",
-        "    async def _plan(self, ctx: ReleaseContext, memory: object) -> ReleaseState:\n"
-        '        open("AGENTS.md", encoding="utf-8").read()\n',
-        1,
+    package = write_template_package(
+        tmp_path / "release_check",
+        [
+            (
+                '    """Loop until submit_release_plan fires; return VERIFY or FAILED."""\n',
+                '    """Loop until submit_release_plan fires; return VERIFY or FAILED."""\n'
+                '    open("AGENTS.md", encoding="utf-8").read()\n',
+            )
+        ],
     )
-    path = tmp_path / "release_check" / "runner.py"
-    path.parent.mkdir()
-    path.write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
-        str(path.parent),
+        str(package),
         expected_name="release_check",
         root=tmp_path,
         strict_cache_contract=True,
@@ -62,17 +61,18 @@ def test_strict_validation_rejects_a_second_agents_reader(tmp_path: Path) -> Non
 
 
 def test_unrelated_plugin_error_does_not_corrupt_cache_contract_status(tmp_path: Path) -> None:
-    source = _RUNNER_EXAMPLE.replace(
-        '    description = "Plan release checks, run them, then report."',
-        '    description = ""',
-        1,
+    package = write_template_package(
+        tmp_path / "release_check",
+        [
+            (
+                '    description = "Plan release checks, run them, then report."',
+                '    description = ""',
+            )
+        ],
     )
-    path = tmp_path / "release_check" / "runner.py"
-    path.parent.mkdir()
-    path.write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
-        str(path.parent),
+        str(package),
         expected_name="release_check",
         root=tmp_path,
         strict_cache_contract=True,
@@ -106,9 +106,9 @@ class Broken(WorkflowPlugin):
 
 
 def test_validator_allows_imports_from_any_module(tmp_path: Path) -> None:
-    source = (
-        _RUNNER_EXAMPLE
-        + """
+    files = template_files()
+    # Appended to one phase module: every file of the package is checked alike.
+    files["phases/verify.py"] += """
 
 if False:
     import subprocess
@@ -133,10 +133,7 @@ if False:
     def use_imported_browser_module():
         return playwright_custom()
 """
-    )
-    package = tmp_path / "release_check"
-    package.mkdir()
-    (package / "runner.py").write_text(source, encoding="utf-8")
+    package = write_package(tmp_path / "release_check", files)
 
     report = validate_workflow_file(
         str(package),
@@ -198,14 +195,15 @@ def test_package_validation_rejects_a_symlinked_source(tmp_path: Path) -> None:
 
 
 def test_required_unavailable_optional_integration_is_actionable(tmp_path: Path) -> None:
-    source = _RUNNER_EXAMPLE.replace(
-        "    required_integrations: tuple[str, ...] = ()",
-        '    required_integrations: tuple[str, ...] = ("cloakbrowser",)',
-        1,
+    path = write_template_package(
+        tmp_path / "release_check",
+        [
+            (
+                "    required_integrations: tuple[str, ...] = ()",
+                '    required_integrations: tuple[str, ...] = ("cloakbrowser",)',
+            )
+        ],
     )
-    path = tmp_path / "release_check"
-    path.mkdir()
-    (path / "runner.py").write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
         str(path),
@@ -231,18 +229,19 @@ def test_required_unavailable_optional_integration_is_actionable(tmp_path: Path)
 def test_required_unavailable_optional_integration_can_use_declared_fallback(
     tmp_path: Path,
 ) -> None:
-    source = _RUNNER_EXAMPLE.replace(
-        "    required_integrations: tuple[str, ...] = ()",
-        '    required_integrations: tuple[str, ...] = ("playwright",)',
-        1,
-    ).replace(
-        "    integration_fallbacks: dict[str, str] = {}",
-        '    integration_fallbacks: dict[str, str] = {"playwright": "text-only report"}',
-        1,
+    path = write_template_package(
+        tmp_path / "release_check",
+        [
+            (
+                "    required_integrations: tuple[str, ...] = ()",
+                '    required_integrations: tuple[str, ...] = ("playwright",)',
+            ),
+            (
+                "    integration_fallbacks: dict[str, str] = {}",
+                '    integration_fallbacks: dict[str, str] = {"playwright": "text-only report"}',
+            ),
+        ],
     )
-    path = tmp_path / "release_check"
-    path.mkdir()
-    (path / "runner.py").write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
         str(path),

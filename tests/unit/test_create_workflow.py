@@ -16,8 +16,6 @@ from types import MappingProxyType
 from agenthicc.tools.surface import ToolSurface, ToolSurfaceHolder
 from agenthicc.runners.reload import SurfaceHolder
 import asyncio
-import importlib.util
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -60,6 +58,7 @@ from agenthicc.workflows.create_workflow.validation import (
     validate_workflow_file,
 )
 from agenthicc.workflows.plugin import PhaseRole, PhaseSpec, WorkflowContext, WorkflowParams
+from tests.workflow_templates import load_runner_module, write_template_package
 
 pytestmark = pytest.mark.unit
 
@@ -692,40 +691,57 @@ async def test_show_workflow_template_is_the_custom_runner_shape(
     assert result["style"] == "cache-stable-runner"
     assert result["path"] == ".agenthicc/workflows/release_check"
     assert result["entry_point"] == ".agenthicc/workflows/release_check/runner.py"
-    source = result["source"]
-    assert isinstance(source, str)
+    files = result["files"]
+    assert isinstance(files, dict)
 
-    # The example is the shape the prompts demand: enum state, dataclass context,
-    # per-state methods, an explicit driver, resume, and build_runner.
-    for required in (
-        "class ReleaseState(Enum)",
-        "def is_terminal",
-        "@dataclasses.dataclass",
-        "class ReleaseContext",
-        "class ReleaseCheckRunner(CodePlanRunner)",
-        "while not state.is_terminal",
-        "match state:",
-        "async def resume(",
-        "asyncio.Event",
-        "def build_runner(",
-        "run_phase(",
-        "checkpoint_context_to_payload",
-        "checkpoint_context_from_payload",
-        "submit_release_plan(summary)",
-        'record_phase_transition(event, data, outcome="planned", summary=summary)',
-        "release_passed(summary)",
-        "release_blocked(summary)",
-        "verification happens in the phase, not in the tools",
-        "from agenthicc.workflows.phase_transition import record_phase_transition",
-        "from agenthicc.tools.capabilities import tool_control",
-        "@tool_control",
-    ):
-        assert required in source, required
+    # The example is the shape the prompts demand, each element in the module
+    # the layout contract gives it (PRD-271).
+    expected: dict[str, tuple[str, ...]] = {
+        "state.py": (
+            "class ReleaseState(Enum)",
+            "def is_terminal",
+            "@dataclasses.dataclass",
+            "class ReleaseContext",
+            "def context_to_payload(",
+            "def context_from_payload(",
+        ),
+        "contract.py": ("CACHE_CONTRACT = ", "ask_user"),
+        "phases/plan.py": (
+            "PROMPT = (",
+            "def make_tools(",
+            "async def run(runner: CodePlanRunner, ctx: ReleaseContext,",
+            "asyncio.Event",
+            "runner.run_phase(",
+            "submit_release_plan(summary)",
+            'record_phase_transition(event, data, outcome="planned", summary=summary)',
+            "from agenthicc.workflows.phase_transition import record_phase_transition",
+            "from agenthicc.tools.capabilities import tool_control",
+            "@tool_control",
+        ),
+        "phases/verify.py": (
+            "release_passed(summary)",
+            "release_blocked(summary)",
+            "verification is the work of this",
+            "def gate(runner: CodePlanRunner, ctx: ReleaseContext) -> str:",
+        ),
+        "phases/report.py": ("PROMPT = (", "async def run("),
+        "runner.py": (
+            "class ReleaseCheckRunner(CodePlanRunner)",
+            "while not state.is_terminal",
+            "match state:",
+            "async def resume(",
+            "def build_runner(",
+            "checkpoint_context_to_payload",
+            "checkpoint_context_from_payload",
+            "from .phases import plan, report, verify",
+            "system_prompt_override=verify.PROMPT",
+        ),
+    }
+    for relative, fragments in expected.items():
+        for required in fragments:
+            assert required in files[relative], f"{relative}: {required}"
 
-    path = tmp_path / "workflows" / "release_check"
-    path.mkdir(parents=True)
-    entry_point = path / "runner.py"
-    entry_point.write_text(source, encoding="utf-8")
+    path = write_template_package(tmp_path / "workflows" / "release_check")
     report = validate_workflow_file(str(path), expected_name="release_check", root=tmp_path)
     assert report.ok, report.render()
     assert report.warnings == (), report.render()
@@ -740,26 +756,19 @@ async def test_show_workflow_template_is_the_custom_runner_shape(
     assert strict_report.ok, strict_report.render()
     assert strict_report.cache_contract == "contract-native"
 
-    spec = importlib.util.spec_from_file_location("generated_release_check", entry_point)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.modules.pop(spec.name, None)
+    module = load_runner_module(path)
     memory = object()
-    context = module.ReleaseContext(  # type: ignore[attr-defined]
+    context = module.ReleaseContext(
         intent="release it",
         run_id="generated-run",
-        state=module.ReleaseState.VERIFY,  # type: ignore[attr-defined]
+        state=module.ReleaseState.VERIFY,
         phase_iteration=4,
         artifacts={"plan": "checks"},
         shared_memory=memory,
     )
-    payload = module.ReleaseCheckWorkflow.checkpoint_context_to_payload(context)  # type: ignore[attr-defined]
-    restored = module.ReleaseCheckWorkflow.checkpoint_context_from_payload(payload, memory)  # type: ignore[attr-defined]
-    assert restored.state is module.ReleaseState.VERIFY  # type: ignore[attr-defined]
+    payload = module.ReleaseCheckWorkflow.checkpoint_context_to_payload(context)
+    restored = module.ReleaseCheckWorkflow.checkpoint_context_from_payload(payload, memory)
+    assert restored.state is module.ReleaseState.VERIFY
     assert restored.phase_iteration == 4
     assert restored.artifacts == {"plan": "checks"}
     assert restored.shared_memory is memory
@@ -794,17 +803,16 @@ async def test_show_example_workflow_is_the_declarative_fallback(tmp_path: Path)
 async def test_strict_validation_catches_factory_local_tool_control_mistakes(
     tmp_path: Path,
 ) -> None:
-    result = await _call(make_inspection_tools(), "show_workflow_template")
-    assert isinstance(result, dict)
-    source = result["source"]
-    assert isinstance(source, str)
-    broken = source.replace(
-        "from agenthicc.tools.capabilities import tool_control",
-        "from lauren_ai._tools import tool_control",
-    ).replace("@tool_control\n", "@tool_control()\n")
-    path = tmp_path / "workflows" / "release_check"
-    path.mkdir(parents=True)
-    (path / "runner.py").write_text(broken, encoding="utf-8")
+    path = write_template_package(
+        tmp_path / "workflows" / "release_check",
+        [
+            (
+                "from agenthicc.tools.capabilities import tool_control",
+                "from lauren_ai._tools import tool_control",
+            ),
+            ("@tool_control\n", "@tool_control()\n"),
+        ],
+    )
 
     report = validate_workflow_file(
         str(path),
@@ -865,15 +873,7 @@ async def test_strict_validation_enforces_summary_only_recording_transitions(
     new: str,
     expected: str,
 ) -> None:
-    example = await _call(make_inspection_tools(), "show_workflow_template")
-    assert isinstance(example, dict)
-    source = example["source"]
-    assert isinstance(source, str)
-    assert old in source
-    broken = source.replace(old, new, 1)
-    path = tmp_path / "workflows" / "release_check"
-    path.mkdir(parents=True)
-    (path / "runner.py").write_text(broken, encoding="utf-8")
+    path = write_template_package(tmp_path / "workflows" / "release_check", [(old, new)])
 
     report = validate_workflow_file(
         str(path),
@@ -908,7 +908,7 @@ async def test_prompt_cache_inspection_describes_contract_and_template() -> None
     assert isinstance(template, dict)
     assert template["style"] == "cache-stable-runner"
     assert "stable_system_prompt=CACHE_CONTRACT" in template["required_call"]
-    assert "ask_user" in template["source"]
+    assert "ask_user" in template["files"]["contract.py"]
 
 
 def test_strict_cache_validation_rejects_dynamic_or_guessing_runner(tmp_path: Path) -> None:
@@ -1051,10 +1051,9 @@ async def test_describe_runner_pattern_lists_every_required_element() -> None:
         assert required in elements, required
     assert result["when_required"]
     assert "run_phase(" in str(result["turn_api"])
-    assert "CodePlanRunner" in " ".join(
-        str(item)
-        for item in result["reference_implementations"]  # type: ignore[union-attr]
-    )
+    assert list(result["api_references"]) == [  # type: ignore[call-overload]
+        "agenthicc.workflows.code_plan.runner:CodePlanRunner"
+    ]
 
 
 async def test_describe_transition_tool_pattern_returns_canonical_import_and_decorator() -> None:
@@ -1965,8 +1964,10 @@ async def test_generate_prompt_requires_writing_the_runner_not_a_stub(tmp_path: 
     assert "only a successful transition-tool call changes phase" in prompt
 
 
-async def test_generate_prompt_tells_the_agent_to_write_in_chunks(tmp_path: Path) -> None:
-    """A whole runner in one tool call can exceed the response limit and vanish."""
+async def test_generate_prompt_tells_the_agent_to_write_one_module_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """A whole workflow in one tool call can exceed the response limit and vanish."""
     runner = _validating_runner(tmp_path)
     ctx = _ctx()
     ctx.design = "the design"
@@ -1982,12 +1983,13 @@ async def test_generate_prompt_tells_the_agent_to_write_in_chunks(tmp_path: Path
     runner._run_turn = turn  # type: ignore[method-assign]
     await runner._generate(ctx)
     prompt = prompts[0]
-    assert "WRITE THE PACKAGE IN CHUNKS" in prompt
+    assert "WRITE THE PACKAGE ONE MODULE AT A TIME" in prompt
     assert "write_file(path, content)" in prompt
-    assert "append_file(runner.py, content)" in prompt
-    assert "read_file(runner.py)" in prompt
+    assert "write runner.py last" in prompt
+    assert "read_file(path)" in prompt
     assert "response limit" in prompt
-    assert "Never re-write runner.py from the start after appending" in prompt
+    assert "an interrupted generation leaves whole modules on disk" in prompt
+    assert "append_file(runner.py, content)" not in prompt
 
 
 async def test_generate_reminder_tells_the_agent_to_resume_not_restart(tmp_path: Path) -> None:
@@ -2004,8 +2006,8 @@ async def test_generate_reminder_tells_the_agent_to_resume_not_restart(tmp_path:
     await runner._generate(ctx)
     reminder = texts[1]
     assert "response was too long and was discarded" in reminder
-    assert "append_file(runner.py, content)" in reminder
-    assert "Do not start the file over" in reminder
+    assert "write the next missing one" in reminder
+    assert "do not write again the modules that are already complete" in reminder
 
 
 def test_definition_phase_prompts_are_the_prompts_the_runner_sends() -> None:

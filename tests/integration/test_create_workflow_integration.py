@@ -39,6 +39,7 @@ from agenthicc.workflows.create_workflow import (
 from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
 from agenthicc.workflows.loader import load_builtin_workflows, load_python_workflows
 from agenthicc.workflows.registry import build_workflow_registry
+from tests.workflow_templates import write_package
 
 pytestmark = pytest.mark.integration
 
@@ -359,13 +360,10 @@ async def test_cache_stable_template_round_trips_through_real_validator(tmp_path
     """The authoring inspection surface produces a strict-valid custom runner."""
     template = await _call(make_inspection_tools(), "show_workflow_template")
     assert isinstance(template, dict)
-    source = template["source"]
-    assert isinstance(source, str)
+    files = template["files"]
+    assert isinstance(files, dict)
 
-    package = tmp_path / ".agenthicc" / "workflows" / "release_check"
-    package.mkdir(parents=True)
-    entry = package / "runner.py"
-    entry.write_text(source, encoding="utf-8")
+    package = write_package(tmp_path / ".agenthicc" / "workflows" / "release_check", files)
 
     report = validate_workflow_file(
         str(package),
@@ -376,6 +374,8 @@ async def test_cache_stable_template_round_trips_through_real_validator(tmp_path
     assert report.ok, report.render()
     assert report.cache_contract == "contract-native"
     assert report.phase_names == ("plan", "verify", "report")
+    assert report.categories["layout"] == "pass"
+    assert report.warnings == ()
 
 
 async def test_generated_workflow_does_not_shadow_the_builtins(

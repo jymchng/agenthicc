@@ -4133,8 +4133,9 @@ graph after the turn.
 Design is read-only and records a structured handoff through
 `finalize_design(design, workflow_name)`. Generate keeps the
 current session mode and writes to the runner-derived canonical
-package `.agenthicc/workflows/<name>/` with optional workflow-local tools and
-helpers beside `runner.py`. The runner creates a run-owned pending marker before
+package `.agenthicc/workflows/<name>/`: `runner.py` as the entry point, and each
+phase in a module of its own under `phases/` (see `check_layout` below). The
+runner creates a run-owned pending marker before
 exposing package-scoped file tools; `mark_generation_complete(summary)` has no path
 argument. Besides writing, the generation agent can `list_files()`,
 `replace_in_file(path, old, new)` and `delete_file(path)` inside the package, and
@@ -4362,6 +4363,7 @@ def validate_workflow_file(
     root: Path | None = None,
     strict_cache_contract: bool = False,
     available_integrations: Mapping[str, object] | None = None,
+    authored: bool = False,
 ) -> ValidationReport
 ```
 
@@ -4377,6 +4379,14 @@ resolve). Unreachable phases, unknown `agent_type` or `output_schema` values, an
 Optional phases may be imported lazily; module import failures are reported.
 The candidate imports run in a bounded Bubblewrap subprocess. A platform
 without Bubblewrap returns an AST report with `validation="static_only"`.
+
+Every validation that reads the package's sources also runs `check_layout` on
+them, including the `static_only` one. No argument turns it on or off. Its
+findings are appended to `warnings`, each prefixed `layout:`, and the report's
+`layout` category is `pass` or `warning`; they never reach `errors` and never
+change `ok`. A report that fails before the plugin is inspected (unreadable
+path, no `runner.py`, a syntax error, a failed import, no plugin) has no
+`layout` category.
 
 ### ValidationReport
 
@@ -4400,7 +4410,79 @@ class ValidationReport:
 ```
 
 `ok` is True only when `errors` is empty. `render()` returns the numbered report
-block injected into the validating agent's system prompt.
+block injected into the validating agent's system prompt. `categories["layout"]`
+is only ever `"pass"` or `"warning"`, and `evidence["layout"]` lists each layout
+finding's `code` and `path`.
+
+### check_layout
+
+```python
+def check_layout(
+    sources: Mapping[str, str],
+    *,
+    phase_names: Sequence[str],
+    custom_runner: bool,
+    package: bool,
+) -> tuple[LayoutFinding, ...]
+```
+
+`agenthicc.workflows.create_workflow.layout`. Compares a generated workflow's
+files with the layout `create_workflow` asks for:
+
+```text
+runner.py            plugin class, PhaseSpecs, runner class with run(),
+                     resume() and the dispatch loop
+state.py             state enum, context dataclass, checkpoint codec
+contract.py          CACHE_CONTRACT and other stable text
+phases/<phase>.py    PROMPT, make_tools(event, data), run(runner, ctx, memory)
+                     and, when the phase has one, gate(runner, ctx)
+```
+
+`sources` is Python source by package-relative POSIX path. The function reads
+text only and never imports the package. One mode, always on, advice only.
+Findings, in report order:
+
+| `code` | Condition |
+|---|---|
+| `phase_module_missing` | a declared phase has no `phases/<phase>.py` (`phase_module_path(name)`) |
+| `phase_module_incomplete` | that module defines no top-level `run` |
+| `runner_defines_phase_prompts` | `runner.py` writes prompt text out: a constant whose name contains `prompt` (not one of `STABLE_PROMPT_NAMES`), a literal `system_prompt=` in a function, or a literal prompt on a `PhaseSpec` |
+| `runner_defines_transition_tools` | a function in `runner.py` defines or builds a `@tool_control` callable |
+| `runner_defines_gates` | a function in `runner.py` has `gate` as a word of its name (`gate`, `_gate_assets`, `assets_gate`) |
+| `file_too_large` | `runner.py` over `ENTRY_POINT_MAX_LINES` (600), or any other file over `MODULE_MAX_LINES` (800); names the three largest definitions |
+
+The phase-module and `runner.py` checks apply when `package` and
+`custom_runner` are both true. A declarative workflow and a single-file
+workflow are checked for size only. `declared_phase_names(sources)` and
+`declares_custom_runner(sources)` read the phases and the runner from source for
+the `static_only` path, where nothing is imported.
+
+### LayoutFinding
+
+```python
+@dataclass(frozen=True, slots=True)
+class LayoutFinding:
+    code: LayoutCode
+    path: str
+    message: str
+
+    def render(self) -> str            # "layout: <message>"
+    def to_evidence(self) -> dict[str, str]   # {"code": ..., "path": ...}
+```
+
+One piece of layout advice about one file. `layout_status(findings)` returns the
+category, typed `LayoutStatus = Literal["pass", "warning"]`: there is no failing
+status.
+
+### WORKFLOW_TEMPLATE_FILES
+
+`agenthicc.workflows.create_workflow.template.WORKFLOW_TEMPLATE_FILES` maps each
+package-relative path of the `release_check` template to its source, in the
+order to write them: `state.py`, `contract.py`, `phases/__init__.py`,
+`phases/plan.py`, `phases/verify.py`, `phases/report.py`, `runner.py`. It is the
+package `show_workflow_template()` returns. It passes strict authored
+validation with no warning and runs under the smoke harness.
+`WORKFLOW_TEMPLATE_NAME` is `"release_check"`.
 
 ### run_generated_workflow_smoke
 
@@ -4427,11 +4509,14 @@ default, and purpose, read live from the dataclass), `list_tool_capabilities`
 (every `ToolCapability`), `list_agent_roles` (every `PhaseRole` and its default
 capabilities), `describe_cloakbrowser_tools`, `describe_playwright_tools`,
 `describe_runner_pattern` (the checklist a generated custom runner must satisfy,
-and when one is required), `describe_phase_lifecycle`,
+its `package_layout` and `phase_module_interface`, and when one is required),
+`describe_phase_lifecycle`,
 `show_phase_lifecycle_template`, `describe_transition_tool_pattern` (the canonical
 handoff-tool import and decorator contract), `describe_prompt_cache_contract`,
 `show_workflow_template()` (the complete, known-valid workflow that ships its own
-state-machine runner) and `show_example_workflow()` (the declarative fallback
+state-machine runner, as a package with one module per phase: `files` maps each
+path to its source and `write_order` lists them, `runner.py` last) and
+`show_example_workflow()` (the declarative fallback
 with no runner; it takes no argument). They take no session state, cause no side
 effects, and no two return the same payload.
 
@@ -4468,7 +4553,10 @@ carry it, because no file exists there.
 (`design`, `generate`, `validate`, `summarize`) to its system prompt. It is the
 only definition of those prompts: `CreateWorkflow` declares each value as the
 phase's `system_prompt_override` and `CreateWorkflowRunner` sends the same
-string, followed by the run's dynamic context.
+string, followed by the run's dynamic context. The design and generation prompts
+state the one-module-per-phase layout and tell the author to write whole
+modules, one `write_file` call each, with `runner.py` last; no prompt tells it
+to put phases, tools or prompts in `runner.py`.
 
 ### PHASE_REMINDERS
 

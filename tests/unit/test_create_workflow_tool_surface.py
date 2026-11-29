@@ -42,6 +42,7 @@ from agenthicc.workflows.create_workflow.toolsets import (
 )
 from agenthicc.workflows.create_workflow.validation import validate_workflow_file
 from agenthicc.workflows.plugin import PhaseRole, PhaseSpec
+from tests.workflow_templates import write_package
 from tests.unit.test_create_workflow import (
     _STRICT_RUNNER_SOURCE,
     _by_name,
@@ -83,6 +84,8 @@ _WORKFLOW_API: frozenset[str] = frozenset(
         "checkpoint_context_to_payload",
         "checkpoint_phase_boundary",
         "current_workspace_access",
+        "gate",
+        "make_tools",
         "publish_phase",
         "publish_phase_annotation",
         "record_phase_transition",
@@ -294,9 +297,10 @@ async def test_no_two_inspection_tools_return_the_same_payload() -> None:
         result = await tool()  # type: ignore[operator]
         assert isinstance(result, dict)
         payloads[tool_name(tool)] = json.dumps(result, sort_keys=True, default=str)
-        source = result.get("source")
-        if isinstance(source, str):
-            sources[tool_name(tool)] = source
+        # A tool hands over source as one file or, for the template, as a package.
+        source = result.get("source", result.get("files"))
+        if source is not None:
+            sources[tool_name(tool)] = json.dumps(source, sort_keys=True)
     assert len(set(payloads.values())) == len(payloads) == 12
     assert set(sources) >= {"show_workflow_template", "show_example_workflow"}
     assert len(set(sources.values())) == len(sources)
@@ -307,7 +311,7 @@ async def test_the_template_and_the_example_are_different_workflows() -> None:
     template = await _call(tools, "show_workflow_template")
     example = await _call(tools, "show_example_workflow")
     assert isinstance(template, dict) and isinstance(example, dict)
-    assert "class ReleaseCheckRunner(CodePlanRunner)" in str(template["source"])
+    assert "class ReleaseCheckRunner(CodePlanRunner)" in template["files"]["runner.py"]
     assert "Runner" not in str(example["source"])
     assert template["path"] != example["path"]
 
@@ -519,10 +523,9 @@ async def test_the_template_passes_strict_authored_validation(tmp_path: Path) ->
     template = await _call(make_inspection_tools(), "show_workflow_template")
     assert isinstance(template, dict)
     package = tmp_path / ".agenthicc" / "workflows" / "release_check"
-    package.mkdir(parents=True)
     assert template["path"] == ".agenthicc/workflows/release_check"
     assert template["entry_point"] == ".agenthicc/workflows/release_check/runner.py"
-    (package / "runner.py").write_text(str(template["source"]), encoding="utf-8")
+    write_package(package, template["files"])
 
     report = validate_workflow_file(
         str(package),
