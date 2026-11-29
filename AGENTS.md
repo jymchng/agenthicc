@@ -252,6 +252,29 @@ pull request". The steps:
 6. Report the PR URL, each CI job's result and what is unverified, confirm
    `git status -sb` shows the branch level with `origin`, and stop.
 
+### Proposing work as issues for the owner to decide (optional)
+
+This is not the default workflow. Use it when a study or review produces
+several independent proposals and the owner should choose among them, as
+`SUBAGENT-20` did. When the task is to build something, follow
+[Delivering a change](#delivering-a-change).
+
+1. Write the study as a PRD with one numbered proposal per idea, each with its
+   evidence, and open a pull request for it.
+2. Open one GitHub issue per proposal with `gh issue create`. Title it
+   `[<PRD id> <proposal id>] <what it does>`. The body states the gap, the
+   evidence, the proposed change, where it would live, size and risks, and links
+   the PRD at a commit. Say what was verified and what was not.
+3. Do not apply a decision label. `should-implement` (green) and
+   `should-NOT-implement` (red) are the owner's verdict, not the agent's
+   recommendation.
+4. List the issue numbers in the PRD, then stop. Report the issue list.
+5. Build only an issue labelled `should-implement`, starting with its own PRD.
+   Leave an issue labelled `should-NOT-implement` alone; do not reopen the
+   question.
+
+Creating issues is outward-facing: do it only when the user asked for issues.
+
 ### Committing and pushing
 
 1. Read `git status --short` first; stage explicit paths; keep other people's
