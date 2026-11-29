@@ -136,6 +136,7 @@ against the current source before implementing them.
 - [PRD-275 — What goal_flow Should Do When a Phase Keeps Ending Without Its Transition (proposed)](prd-275-goal-flow-attempt-policy.md)
 - [PRD-276 — create_workflow Validation Has One Mode, and It Advises (proposed)](prd-276-create-workflow-single-mode-advisory-validation.md)
 - [PRD-277 — Fold Provider Retries into One Live, Animated Line (proposed)](prd-277-live-retry-line.md)
+- [PRD-278 — Show the Reasoning Effort in the Status Line When One Is in Force (proposed)](prd-278-effort-indicator.md)
 
 ### AGX series — Agents experience (in progress)
 
