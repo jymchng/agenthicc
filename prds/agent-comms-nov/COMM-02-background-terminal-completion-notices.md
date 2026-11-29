@@ -107,6 +107,12 @@ subprocess and the real delivery path; an e2e cassette where a model starts a
 command in the background, the turn ends, the command finishes, and the next turn
 sees the notice without a tool call.
 
+> **Completed by [PRD-270](../prd-270-background-terminal-completion-contract.md).**
+> The receipt of a backgrounded command now tells the model whether this notice
+> will arrive, and a workflow phase's notice source carries terminals too.
+> Decisions below that say otherwise (only the unscoped source carries them)
+> describe 1.1.0.
+
 ## What shipped (1.1.0)
 
 | Piece | Where |

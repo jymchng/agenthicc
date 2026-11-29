@@ -200,6 +200,18 @@ class _Backgrounding:
 
     manager: TerminalManager
     command: ForegroundCommand
+    #: Whether the calling turn is told when the moved command ends (PRD-270).
+    notified: bool
+
+
+def _terminal_notices(context: Mapping[str, object]) -> bool:
+    """Whether the calling turn is told when a terminal it backgrounds ends.
+
+    The turn's tool context says so (``terminal_notices``); a context that does
+    not is treated as unannounced, so its receipt tells the agent to wait.
+    """
+
+    return context.get("terminal_notices") is True
 
 
 async def _run_foreground(
@@ -233,7 +245,7 @@ async def _run_foreground(
             timeout=timeout,
             env=env,
             shell=shell,
-            backgrounding=_Backgrounding(manager, command),
+            backgrounding=_Backgrounding(manager, command, _terminal_notices(context)),
         )
     finally:
         manager.end_foreground(command)
@@ -344,6 +356,7 @@ async def _run_proc(
             stderr=stderr_capture.render(),
             output_bytes=stdout_capture.total + stderr_capture.total,
             truncated=stdout_capture.omitted > 0 or stderr_capture.omitted > 0,
+            notified=background.notified,
         )
         if receipt.get("ok") is True:
             return receipt
@@ -695,6 +708,7 @@ class RunBashTool(Tool):
                 tool_call_id=arg_str(context, "tool_call_id", ""),
                 lifecycle=lifecycle,
                 readiness=readiness,
+                notified=_terminal_notices(context),
             )
         return await _run_foreground(
             [command],
@@ -776,6 +790,7 @@ class RunCommandTool(Tool):
                 tool_call_id=arg_str(context, "tool_call_id", ""),
                 lifecycle=lifecycle,
                 readiness=readiness,
+                notified=_terminal_notices(context),
             )
         return await _run_foreground(
             argv,
@@ -994,7 +1009,11 @@ class WaitTerminalTool(Tool):
     """Wait for a handle returned by a background execution tool."""
 
     name = "wait_terminal"
-    description = "Wait for an owned background terminal to finish and return its output."
+    description = (
+        "Block until an owned background terminal finishes and return its output. Usually "
+        "unnecessary: when a terminal's receipt has completion_notice true, its completion "
+        "is announced to you automatically."
+    )
     parameters = {
         "type": "object",
         "properties": {

@@ -89,6 +89,10 @@ class NoticeSource(Protocol):
         """Whether a notice is available at a tool boundary."""
         ...
 
+    def announces_terminals(self, manager: TerminalManager) -> bool:
+        """Whether a terminal of *manager* that ends is announced through this source."""
+        ...
+
 
 def _count(record: Mapping[str, object], key: str) -> int:
     value = record.get(key, 0)
@@ -361,7 +365,9 @@ class JournalNoticeSource:
     """Combine pool results, questions, worker updates and finished terminals.
 
     Pool notices are in the owning turn's scope. Finished terminals belong to the
-    session, so only the unscoped source (no ``phase_owner``) carries them.
+    session, so every source that has the session's manager carries them, the
+    phase-scoped one included (PRD-270): delivery records the notice in the
+    journal and marks the terminal read, so two sources never announce it twice.
     """
 
     journal: ConversationJournal
@@ -376,11 +382,7 @@ class JournalNoticeSource:
                     *_worker_results(self.journal, self.phase_owner, self.registry),
                     *_questions(self.registry, self.journal, self.phase_owner),
                     *_messages(self.journal, self.registry, self.phase_owner),
-                    *(
-                        _terminal_results(self.terminals, self.journal)
-                        if self.phase_owner is None
-                        else ()
-                    ),
+                    *_terminal_results(self.terminals, self.journal),
                 ),
                 key=lambda notice: notice.recorded_at,
             )
@@ -388,6 +390,9 @@ class JournalNoticeSource:
 
     def has_pending(self) -> bool:
         return bool(self.claim())
+
+    def announces_terminals(self, manager: TerminalManager) -> bool:
+        return self.terminals is manager
 
 
 def deliver_notices(

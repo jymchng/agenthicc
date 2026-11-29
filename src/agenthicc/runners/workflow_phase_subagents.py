@@ -74,7 +74,12 @@ class PhaseSubagentHost:
         text: str,
         claim_input: Callable[[], str | None] | None,
     ) -> None:
-        source = JournalNoticeSource(self.notices.journal, self.notices.registry, scope.owner)
+        source = JournalNoticeSource(
+            self.notices.journal,
+            self.notices.registry,
+            scope.owner,
+            terminals=self.notices.terminals,
+        )
         self.active_source = source
         self.scope = scope
         status = self.conversation.phase_subagent_wait

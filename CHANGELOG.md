@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — a backgrounded command tells the agent it will be notified (PRD-270)
+
+- **The receipt states the contract.** The result of a `background: true` call and the receipt of a
+  command moved with Ctrl+B now carry `completion_notice` and a `message`. Where a notice will
+  arrive, the message tells the agent its turn is not blocked and not to call `wait_terminal`,
+  sleep or poll. The Ctrl+B receipt used to say "Use wait_terminal"; it no longer does. Where no
+  notice can arrive (a headless run, a background worker, a subagent worker), the receipt says so.
+- **A workflow phase is told too.** A phase turn's notice source left terminals out, so a phase
+  agent that backgrounded a command was never told it ended. It is now told at its next tool
+  boundary, once.
+
 ### Added — reasoning effort for the session: `--effort`, `/effort`, `[execution] effort` (PRD-267)
 
 - **`--effort LEVEL` and `/effort`.** The ladder is `none`, `minimal`, `low`, `medium`, `high`,

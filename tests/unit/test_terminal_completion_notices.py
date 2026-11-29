@@ -285,15 +285,124 @@ async def test_a_burst_of_terminals_is_announced_in_bounded_batches(tmp_path: Pa
         await manager.close()
 
 
-async def test_a_workflow_phase_source_does_not_carry_session_terminals(tmp_path: Path) -> None:
+async def test_a_workflow_phase_source_carries_session_terminals_and_announces_once(
+    tmp_path: Path,
+) -> None:
+    """PRD-270: a phase agent is told too, and the session is not told again."""
     manager, conversation = _manager(tmp_path), _conversation(tmp_path)
     try:
         await _run(manager, "pass")
         owner = PhaseOwner("comm-02", "run", "frame", "build", "invocation")
-        assert _source(conversation, manager, phase_owner=owner).claim() == ()
-        assert len(_source(conversation, manager).claim()) == 1
+        phase, session = (
+            _source(conversation, manager, phase_owner=owner),
+            _source(conversation, manager),
+        )
+        assert len(phase.claim()) == 1 and len(session.claim()) == 1
+
+        deliver_notices(phase.claim(), conversation.memory, None)  # type: ignore[arg-type]
+
+        assert phase.claim() == () and session.claim() == ()
     finally:
         conversation.close()
+        await manager.close()
+
+
+async def test_a_source_announces_only_the_manager_it_reads(tmp_path: Path) -> None:
+    manager, conversation = _manager(tmp_path), _conversation(tmp_path)
+    other = TerminalManager(session_id="other", cwd=tmp_path, store_root=tmp_path / "other")
+    try:
+        source = _source(conversation, manager)
+        assert source.announces_terminals(manager)
+        assert not source.announces_terminals(other)
+        unread = JournalNoticeSource(conversation.journal, PoolContinuationRegistry())
+        assert not unread.announces_terminals(manager)
+    finally:
+        conversation.close()
+        await manager.close()
+        await other.close()
+
+
+def test_a_turn_announces_terminals_only_through_its_bound_source(tmp_path: Path) -> None:
+    from agenthicc.runners.agent_turn_context import bind_turn_notices, turn_announces_terminals
+
+    manager, conversation = _manager(tmp_path), _conversation(tmp_path)
+    try:
+        source = _source(conversation, manager)
+        assert not turn_announces_terminals(manager)  # no turn bound: a worker, headless
+        with bind_turn_notices(source):
+            assert turn_announces_terminals(manager)
+        # The delivery guard defers a notice; it does not cancel the promise.
+        with bind_turn_notices(source, can_deliver=lambda: False):
+            assert turn_announces_terminals(manager)
+        with bind_turn_notices(None):
+            assert not turn_announces_terminals(manager)
+    finally:
+        conversation.close()
+
+
+@pytest.mark.parametrize(
+    ("lifecycle", "notified", "says", "never_says"),
+    [
+        ("oneshot", True, "You will be notified automatically when", "No completion notice"),
+        ("service", True, "notified automatically if it exits", "when term-1 finishes"),
+        ("oneshot", False, 'wait_terminal(terminal_id="term-1")', "You will be notified"),
+        ("service", False, 'wait_terminal(terminal_id="term-1")', "You will be notified"),
+    ],
+)
+def test_the_guidance_is_true_for_the_turn_that_reads_it(
+    lifecycle: str, notified: bool, says: str, never_says: str
+) -> None:
+    from agenthicc.background.terminals import completion_guidance
+
+    text = completion_guidance("term-1", lifecycle=lifecycle, notified=notified)
+    assert says in text and never_says not in text
+    assert ("Do not call wait_terminal" in text) is (notified and lifecycle == "oneshot")
+
+
+@pytest.mark.parametrize("notified", [True, False])
+async def test_a_start_receipt_states_the_contract(tmp_path: Path, notified: bool) -> None:
+    from agenthicc.background.terminals import completion_guidance
+
+    manager = _manager(tmp_path)
+    try:
+        receipt = await manager.start(argv=[sys.executable, "-c", "pass"], notified=notified)
+        terminal_id = str(receipt["terminal_id"])
+        assert receipt["completion_notice"] is notified
+        assert receipt["message"] == completion_guidance(
+            terminal_id, lifecycle="oneshot", notified=notified
+        )
+    finally:
+        await manager.close()
+
+
+async def test_a_start_that_made_no_terminal_carries_no_guidance(tmp_path: Path) -> None:
+    manager = _manager(tmp_path, enabled=False)
+    try:
+        refused = await manager.start(argv=[sys.executable, "-c", "pass"], notified=True)
+        assert refused["ok"] is False
+        assert "completion_notice" not in refused and "message" not in refused
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("notified", [True, False])
+async def test_the_exec_tool_passes_the_turn_contract_to_the_receipt(
+    tmp_path: Path, notified: bool
+) -> None:
+    """A tool context that does not say a notice is coming gets the honest receipt."""
+    from agenthicc.tools.exec import RunCommandTool
+
+    manager = _manager(tmp_path)
+    context: dict[str, object] = {"workspace_root": str(tmp_path), "terminal_manager": manager}
+    if notified:
+        context["terminal_notices"] = True
+    try:
+        receipt = await RunCommandTool().execute(
+            {"argv": [sys.executable, "-c", "pass"], "background": True}, context
+        )
+        assert receipt["ok"] is True and receipt["completion_notice"] is notified
+        assert ("Do not call wait_terminal" in str(receipt["message"])) is notified
+    finally:
         await manager.close()
 
 

@@ -39,7 +39,10 @@ def _CTX() -> dict[str, object]:
         context["workspace_root"] = str(policy.scope.primary_root)
     manager = get_current_terminal_manager()
     if manager is not None:
+        from agenthicc.runners.agent_turn_context import turn_announces_terminals
+
         context["terminal_manager"] = manager
+        context["terminal_notices"] = turn_announces_terminals(manager)
     context["terminal_wait_policy"] = get_current_terminal_wait_policy()
     return context
 
@@ -181,7 +184,10 @@ async def run_tests(
 @tool_read
 @tool()
 async def wait_terminal(terminal_id: str, timeout: float = 0.0) -> dict[str, object]:
-    """Wait for an owned background terminal handle.
+    """Block until an owned background terminal finishes.
+
+    Usually unnecessary: a terminal whose receipt has ``completion_notice`` true
+    is announced to you automatically when it ends.
 
     Args:
         terminal_id: Handle returned by a background run_bash/run_command call.
