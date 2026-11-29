@@ -139,13 +139,16 @@ before is lost.
 
 ### 4.1 What to offer
 
-Extract `goal_flow`'s mechanism into a shared, opt-in helper (for example
-`agenthicc.workflows.phase_plan`): the record type, the receipt, the mutation
+Build a shared, opt-in helper (for example `agenthicc.workflows.phase_plan`)
+modelled on `goal_flow`'s mechanism: the record type, the receipt, the mutation
 tools, the limits, the checkpoint codec and the dynamic-context rendering.
-`goal_flow` is then rewritten on top of it, which is the test that the
-extraction is right. `create_workflow` teaches it with one inspection tool and
-offers it as a design choice: "this phase iterates over a list the agent may
-edit".
+`create_workflow` teaches it with one inspection tool and offers it as a design
+choice: "this phase iterates over a list the agent may edit".
+
+**`goal_flow` itself is not rewritten** (the owner's decision, 2026-11-29). It
+keeps its own implementation, unchanged. The helper is new code for generated
+workflows; `goal_flow` is its reference, not its first client. The cost of that
+choice is stated in section 8: two implementations of one idea.
 
 A generated workflow that opts in gets exactly what `goal_flow` has: an ordered,
 editable list of work units that all run the same phase code.
@@ -180,7 +183,7 @@ workflow that wants an optional phase can model it as an explicit transition.
 | Part | Recommendation | Why |
 |---|---|---|
 | A. Structured plan in `create_workflow` | **Do it**, together with PRD-271 | It is what makes one-module-per-phase checkable, and it enables editing an existing workflow |
-| B. Shared runtime plan helper | **Do it after A**, opt-in | The mechanism is proven in `goal_flow`; extraction removes a private copy and makes it teachable |
+| B. Shared runtime plan helper | **Do it after A**, opt-in, as new code. `goal_flow` is left as it is | The mechanism is proven in `goal_flow`; a helper makes it teachable to generated workflows |
 | New phase kinds at run time | **Do not** | Section 4.2 |
 | Agent-driven skipping of declared phases | **Do not**, for now | Section 4.3 |
 
@@ -200,9 +203,8 @@ Part A:
 
 Part B:
 
-6. `goal_flow` runs on the shared helper with its existing tests unchanged in
-   behaviour, including checkpoint compatibility for runs saved before the
-   change (`nox -s workflow_recovery`).
+6. `goal_flow`'s source and behaviour are unchanged by this PRD; its existing
+   tests pass without modification.
 7. A generated workflow can opt in and gets append, insert, postpone, bring
    forward, skip and delete with receipts and limits.
 8. No tool lets a running workflow define a prompt, a tool or a capability.
@@ -215,7 +217,6 @@ Part B:
 | Keep prose designs as well? | Plan only; or plan plus free-text notes | Plan plus notes |
 | Should Part A allow editing a published workflow in the first version? | Yes; or new workflows only at first | New workflows first; editing second, since it needs the trust and republication path |
 | Part B: add an `update` of a unit's text? `goal_flow` has none | Add; or keep parity | Keep parity. Changing queued work's text after others depended on it needs a design of its own |
-| Old `goal_flow` checkpoints | Keep reading them; or cut | Keep: they are users' saved runs |
 
 ## 8. Risks
 
@@ -223,7 +224,7 @@ Part B:
 |---|---|
 | More design tools means a longer design phase | The plan replaces prose the author writes anyway; `show_phase_plan` is one call |
 | The plan and the generated code drift | Criterion 4: the validator compares them |
-| Extracting from `goal_flow` breaks saved runs | Criterion 6 and the recovery gate |
+| Two implementations of one idea (`goal_flow`'s and the helper's) drift apart | Accepted, by the owner's decision not to rewrite `goal_flow`. The helper's tests assert the same receipts and limits `goal_flow` documents, so a difference is visible |
 | A runtime plan is used to dodge verification | Skip is recorded with a reason and "without claiming that it was verified", as in `goal_flow`; the summary phase reports skipped units |
 
 ## 9. Not verified
@@ -232,5 +233,4 @@ Part B:
   repair and per-phase generation follow from the design; they were not
   measured.
 - `goal_flow`'s mechanism was read, not exercised, for this study.
-- The size of the extraction in Part B is not estimated beyond "most of the
-  mutation and receipt code in a 2,700-line module".
+- The size of the helper in Part B is not estimated.
