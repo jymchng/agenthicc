@@ -9,6 +9,7 @@ related_prds:
   - PRD-263 # Patch-oriented repair (proposed; depends on small files)
   - PRD-272 # A structured phase plan (the design-time half of this)
   - PRD-273 # create_workflow tool surface audit
+  - PRD-276 # One validation mode, advisory
 tags:
   - create_workflow
   - authoring
@@ -186,12 +187,9 @@ The validation report already goes to the validating agent, so a warning is
 advice it can act on in the same run or pass on in the summary. Whether it
 acts is its choice.
 
-**Scope of "one mode".** This PRD applies it to the layout checks it adds. The
-validator has an older switch, `strict_cache_contract`, under which some
-existing contract checks are errors or warnings. Folding that into the single
-mode is a separate change with its own consequences (some findings that reject a
-package today would become warnings), so it is listed under open decisions and
-not assumed.
+**Scope of "one mode".** The owner has confirmed it applies to the whole
+validator, not only to these layout checks. That change is PRD-276; the layout
+checks here are reported through it.
 
 ### 3.5 Documentation
 
@@ -234,12 +232,12 @@ Decided by the owner on 2026-11-29:
 | Can a layout finding fail validation? | No. Warnings only |
 | Do generated workflows run in CI? | No, and they are not expected to |
 | Is `runner.py` still required? | Yes |
+| Does "one mode, warnings only" cover the whole validator? | Yes: PRD-276 |
 
 Still open:
 
 | Decision | Options | Recommendation |
 |---|---|---|
-| Does "one mode" also replace the existing `strict_cache_contract` switch? | Layout checks only; or the whole validator | Layout only in this PRD. Decide the rest separately, since it would turn some of today's errors into warnings |
 | Size numbers for the warning | 600 and 800 lines; or others | Start there; they only warn |
 | Prompts in the phase module or in `contract.py`? | With the phase; or all together | With the phase: a prompt changes with its tools |
 | Migrate `make_youtube_short`? | Leave; or a follow-up authoring run | Leave. It is the owner's workflow |
