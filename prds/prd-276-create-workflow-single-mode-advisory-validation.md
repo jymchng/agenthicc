@@ -9,6 +9,7 @@ related_prds:
   - PRD-263 # Patch-oriented repair
   - PRD-271 # Phase-module layout (its layout checks follow this PRD)
   - PRD-273 # Tool surface audit
+  - PRD-279 # Resumability gaps (adds the codec to the hard failures)
 tags:
   - create_workflow
   - validation
@@ -100,8 +101,9 @@ mean the package cannot be loaded at all:
 | Importing the package raises | Error | The registry cannot load the workflow |
 | No `WorkflowPlugin` subclass, or its `name` does not match | Error | There is nothing to register |
 | The smoke run cannot construct the runner | Error (from `smoke.py`) | The workflow cannot start |
+| A custom runner context with no working checkpoint codec | Error | The workflow cannot be resumed after any interruption. Added by PRD-279: all workflows must be resumable |
 
-**Recommendation:** keep exactly these as hard failures, under the name
+**Recommendation:** keep exactly these seven as hard failures, under the name
 "unloadable", and make everything else a warning. This is not a second mode:
 it is one mode with one rule, "a package that cannot be loaded is not
 published". It is the same reasoning by which `runner.py` stays required.
@@ -129,7 +131,7 @@ classification table.
 
 | Decision | Options | Recommendation |
 |---|---|---|
-| The unloadable floor (section 4) | Keep those six as failures; or warn on everything | Keep them |
+| The unloadable floor (section 4) | Keep those seven as failures; or warn on everything | Keep them |
 | Should the validating agent be told to send a package back when warnings are serious? | Leave to its judgement; or name some warnings as "should fix" in its prompt | Name a short list (resume and checkpoint findings), still advisory |
 | Record accepted warnings on the published workflow? | Receipt and summary only; or also shown in `/workflow` | Receipt and summary |
 
