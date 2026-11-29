@@ -3611,7 +3611,16 @@ is no artificial one-megabyte context ceiling.
 `checkpoint_phase_boundary()`, `reconcile_phase_cursor()`,
 `announce_phase_retry()` (a visible transcript line for each retried attempt of
 a phase) and `phase_exhausted_reason()` (the standard `fail_reason` for a phase
-that used all its attempts; PRD-274). `PhaseSpec`
+that used all its attempts; PRD-274).
+`agenthicc.workflows.phase_attempts` (PRD-275) provides `PhaseAttempts`, the
+attempt loop of one phase visit: `open`, `begin()`, `reminder(call)` and
+`reason()`. An attempt in which the runtime saw a tool run or a file change
+uses the working budget (three times `idle_limit`); an attempt in which the
+agent only talked uses `idle_limit` (`DEFAULT_PHASE_ATTEMPTS` = 5, bounded by
+`bounded_phase_attempts()` to `MAX_PHASE_ATTEMPTS` = 20).
+`ask_before_giving_up(approvals, workflow=, reason=, can_skip=)` asks an
+interactive session and returns an `ExhaustionChoice` (`"continue"`, `"skip"`
+or `"stop"`); it returns `"stop"` without asking when nobody can answer. `PhaseSpec`
 remains the canonical stable graph. A custom runner projects the actual
 phase/index/total, run ID, intent, effective model, iteration, attempt, and
 plan version to AppState and WorkflowRunHandle before each phase turn. These

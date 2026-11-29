@@ -189,6 +189,11 @@ budget; they never truncate text or silently clamp an insertion index. Goal
 list state itself is checkpointed by the workflow runner, so changing these
 values affects future mutations and does not rewrite an existing checkpoint.
 
+`max_phase_attempts` (default 5, at most 20) is how many times `goal_flow`
+retries a phase whose agent answered without running a tool or calling the
+phase's transition tool. See
+[How `goal_flow` spends its attempts](workflows.md#how-goal_flow-spends-its-attempts).
+
 ## Use `create_workflow` to author this shape
 
 The built-in authoring workflow can generate the Python side of this design

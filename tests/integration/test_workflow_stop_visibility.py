@@ -13,6 +13,7 @@ from agenthicc.runners.tui_session import TUISession
 from agenthicc.workflows.phase_lifecycle import announce_phase_retry, phase_exhausted_reason
 from tests.e2e.self_extension.harness import ModelRequest, reply
 from tests.integration.test_workflow_phase_subagents import attach_phase
+from tests.goal_flow_sessions import answer_exhaustion
 from tests.subagent_sessions import ScenarioTransport, send
 from tests.subagent_sessions import session as session
 
@@ -45,7 +46,10 @@ async def test_a_phase_that_runs_out_of_attempts_says_so_in_the_transcript(
     transport = ScenarioTransport(_only_talks, _no_worker)
     attach_phase(session, transport)
     assert session.route("/workflow goal_flow")
-    await (await send(session, "make the thing"))
+    turn = await send(session, "make the thing")
+    # PRD-275: an interactive session is asked before the run gives up.
+    await answer_exhaustion(session, "Stop and save the run")
+    await turn
 
     assert len(transport.main_requests) == 5
     handle = session._workflow_handle

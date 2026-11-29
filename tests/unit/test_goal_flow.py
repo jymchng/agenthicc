@@ -68,6 +68,7 @@ def _runner_and_context(
         cfg=AgenthiccConfig(),
         agent_runner=SimpleNamespace(),
         conv_store=SimpleNamespace(append_event=lambda *_args: None),
+        approval_svc=None,
         params=None,
     )
     runner = GoalFlowRunner(config, None)
@@ -246,6 +247,8 @@ def _runner_without_handle() -> GoalFlowRunner:
             cfg=AgenthiccConfig(),
             agent_runner=SimpleNamespace(),
             conv_store=None,
+            params=None,
+            approval_svc=None,
         ),
         None,
     )

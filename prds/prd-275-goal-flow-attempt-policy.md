@@ -1,7 +1,7 @@
 ---
 title: "PRD-275: What goal_flow Should Do When a Phase Keeps Ending Without Its Transition"
-status: Proposed
-version: 0.1.0
+status: Implemented
+version: 1.0.0
 created: 2026-11-29
 scope: "the attempt budget of goal_flow's phases: its size, whether it is configurable, what a retry tells the model, and what happens at exhaustion"
 related_prds:
@@ -147,3 +147,50 @@ active, which are pending.
   count and are not in the table.
 - The resume behaviour in section 1.
 - No prototype was built.
+
+## 7. Implementation record
+
+Shipped as 1.0.0, on top of PRD-274. The owner accepted the recommendations of
+section 4 (2026-11-29).
+
+| Piece | Where |
+|---|---|
+| `PhaseAttempts`: two budgets, the reminder, the reason, the transcript lines | `workflows/phase_attempts.py` (new) |
+| `ask_before_giving_up` | `workflows/phase_attempts.py` |
+| `max_phase_attempts` (default 5, bounded to 20) | `GoalFlowParams`, `GoalFlowWorkflow.build_params` |
+| The five phase loops use `PhaseAttempts`; `_give_up` asks, continues, skips or fails | `workflows/goal_flow/runner.py` |
+| `GoalContext.goal_progress_text()` in the question and the stop reason | `workflows/goal_flow/runner.py` |
+
+`goal_flow` was not rewritten: its states, prompts, tools, checkpoints and
+per-phase turn limits are unchanged. The edit replaces the `for attempt in
+range(...)` line of each loop, the fixed reminder string, and the two lines
+that set the failure.
+
+How "worked" is decided: the runtime wrote a `tool_complete` or `file_modified`
+conversation event during the attempt. A failed tool call counts; the working
+budget bounds an agent that makes pointless calls.
+
+Tests: `tests/unit/test_phase_attempts.py` (24) and
+`tests/integration/test_goal_flow_attempt_policy.py` (8, three of them on a
+real session with a scripted model) cover criteria 1 to 5.
+
+Differences from the proposal:
+
+- **The working budget is three times the idle budget** (15 by default, 60 at
+  most). The PRD said "a separate progress ceiling" without a number.
+- **Idle attempts are counted in total, not consecutively.** A run of
+  talk, work, talk, work… stops after five talking attempts.
+- **"Keep trying" is honoured at most three times** for one goal and phase;
+  after that the run stops without asking. This is the hard ceiling of
+  criterion 5: at most 4 × (5 + 15) attempts by default.
+- **The stop reason carries goal counts by status**, not the full goal list;
+  the list is in the checkpoint and on screen.
+
+Not shipped or not verified:
+
+| Item | State |
+|---|---|
+| Criterion 6 (older checkpoints resume) | No checkpoint field changed; the existing `goal_flow` resume tests pass. `nox -s workflow_recovery` was not run locally; CI runs it |
+| The 25-turn limit of the implement phase | Unchanged. The owner was asked and has not decided; with this change reaching it no longer costs an attempt |
+| The same policy in `code_plan` and generated workflows | Not done, as recommended; the helper is ready for them |
+| A timed-out question | Covered by a unit test of `ask_before_giving_up`, not on a real session (the wait is five minutes) |

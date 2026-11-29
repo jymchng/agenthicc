@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — `goal_flow` no longer gives up on an agent that is working (PRD-275)
+
+- **Working attempts have their own budget.** A phase attempt in which the agent ran a tool or
+  changed a file, and then ended without the phase's transition tool, is continued with "Continue
+  the work…" and no longer uses one of the five attempts. It has a separate budget of fifteen. An
+  attempt in which the agent only talked still counts against the five.
+- **`max_phase_attempts`** in `[workflows.goal_flow]` sets the budget (default 5, at most 20).
+- **A question before giving up.** In an interactive session `goal_flow` asks whether to keep
+  trying, skip the goal, or stop. Unattended sessions and unanswered questions pause as before.
+- **The stop reason says how far the run got** (`…; goals: 3 verified, 1 active, 2 pending`).
+
 ### Fixed — a workflow that gives up now says why (PRD-274)
 
 - **A durable stop message.** When a workflow's runner returns a failed state (for example a
