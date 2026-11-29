@@ -7,7 +7,7 @@ gathers the built-in `@tool()` functions every session gets.
 
 | Family | Module | What it does |
 |---|---|---|
-| Filesystem | `tools/fs/` | Read, write, delete, search, grep, patch, behind a `FilesystemBackend` (`linux.py`, `s3.py`, `pyodide.py`) |
+| Filesystem | `tools/fs/` | Read, write, delete, search, grep, patch, behind a `FilesystemBackend`. Sessions use `linux.py`; nothing in the runtime installs the router that would select `s3.py` or `pyodide.py` (see [prds/ARCH-01](prds/ARCH-01-remove-unreachable-code.md)) |
 | Command execution | `tools/exec/` | `run_bash`, `run_command`, `run_python`, `run_tests`, and the terminal tools |
 | Git | `tools/git/` | Structured git operations |
 | MCP | `tools/mcp.py`, `tools/mcp_manager.py`, `tools/mcp_content.py`, `tools/mcp_server_config.py` | Bridge to MCP servers, session-scoped lifecycle and catalog |

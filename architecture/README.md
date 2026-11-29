@@ -32,6 +32,7 @@ Start with the overview, then read the file for the component you are changing.
 | [14-configuration-and-modes.md](14-configuration-and-modes.md) | Configuration merge, provider selection, effort, Safe/Plan/Yolo |
 | [15-persistence.md](15-persistence.md) | Every durable store, its owner and what reads it back |
 | [16-dependency-map.md](16-dependency-map.md) | The measured import graph between packages, and how to regenerate it |
+| [prds/](prds/README.md) | The architecture review: what to remove, merge and separate, with evidence and a regression plan |
 
 ## The component map
 
