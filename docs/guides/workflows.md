@@ -740,9 +740,9 @@ unknown extension error. Checkpoint/storage failures are the only exception to
 the resumable outcome, because there is no durable state from which to resume.
 
 `describe_transition_tool_pattern()` returns the canonical handoff-tool
-import/decorator contract, while `show_example_workflow()` returns a complete
-working runner to adapt (pass
-`"declarative"` for the runner-less fallback). The generated runner subclasses
+import/decorator contract, while `show_workflow_template()` returns a complete
+working runner to adapt. `show_example_workflow()` returns only the runner-less
+declarative fallback. The generated runner subclasses
 `CodePlanRunner` for the session wiring and its public
 `run_phase(intent=, text=, system_prompt=, mode=, max_turns=, shared_memory=, tools=)`
 helper — `tools` is how a custom phase injects its own transition tools — and never
@@ -781,9 +781,10 @@ shared `build_workflow_prompt_contract()` helper), must not insert messages into
 shared history, and must declare a literal `CACHE_CONTRACT`. The contract also
 instructs agents to use the existing `ask_user` tool for missing or ambiguous
 requirements and to wait for answers instead of guessing. The
-`describe_prompt_cache_contract`, `show_workflow_template`, and
-`validate_workflow_cache_contract` inspection tools expose these rules during
-authoring; strict validation rejects a generated custom runner that omits them.
+`describe_prompt_cache_contract` and `show_workflow_template` inspection tools
+expose these rules during authoring, and the generation phase's
+`validate_workflow_cache_contract()` checks the written package against them;
+strict validation rejects a generated custom runner that omits them.
 The built-in `create_tools` runner also passes one immutable contract to
 every analyze, generate, validate, and finalize turn, keeping its tool plan,
 generated source path, validation report, and retry state in dynamic context.
@@ -820,6 +821,31 @@ the generator can inspect and edit the rejected candidate in place; they still
 reject symlinks, traversal, undeclared files, stale siblings, and manifest
 changes.
 
+The generation phase's file tools all address the package by relative path:
+
+| Tool | Does |
+| --- | --- |
+| `make_directory(path)` | creates a subdirectory |
+| `write_file(path, content)` | writes a whole file atomically |
+| `append_file(path, content)` | appends to an existing file |
+| `read_file(path)` | reads a file |
+| `list_files()` | lists every authored file with its size in bytes |
+| `replace_in_file(path, old, new, replace_all=false)` | replaces exact text in a file; the text must occur once unless `replace_all` is true |
+| `delete_file(path)` | deletes a file that is no longer needed; `runner.py`, the entry point, cannot be deleted |
+
+A repair therefore changes the part of a file that is wrong instead of
+rewriting the file, and a module made obsolete by a redesign is deleted rather
+than published. Every tool that takes a path refuses an absolute path, a `..`
+component, a symlink and the runner's own marker, and the file tools also
+refuse a suffix outside the package's allowed set. All of them, `list_files()`
+included, are refused once the run stops owning the package.
+
+`validate_workflow_cache_contract()` is the generation phase's self-check. It
+takes no argument, because the runner owns the target, and runs the
+deterministic package validation described below on the pending package, in
+the same sandbox. It imports the candidate, so it is execute-gated: Safe asks
+for approval.
+
 Before exposing any writer, the runner claims the canonical package with a
 run-owned pending marker. The normal workflow registry checks for that marker
 before trust checks or imports, so even an existing trusted workflow being
@@ -844,13 +870,13 @@ discards the candidate.
 
 A workflow with its own runner is a few hundred lines, which does not fit in one
 tool call under a small completion ceiling — the truncated call is discarded and
-nothing reaches disk. The generate prompt therefore instructs a chunked write:
+nothing reaches disk. The generate prompt currently instructs a chunked write:
 `write_file` for the first `runner.py` chunk, `append_file` for each following
 chunk of roughly 60–80 lines split between top-level definitions, sibling writes
 for local tools, and then `read_file` to
-confirm the whole file landed. The retry reminder tells the agent to resume from
-what is already on disk rather than start over. See
-`[execution].max_output_tokens` in the
+confirm the whole file landed. The retry reminder tells the agent to call
+`list_files()`, read what is already on disk, and resume from there rather than
+start over. See `[execution].max_output_tokens` in the
 [configuration guide](configuration.md#execution) for the ceiling itself.
 
 ### Validation is deterministic first, agent second
@@ -913,42 +939,58 @@ approval and sends the updated candidate through validation again.
 The session's `ShortTermMemory` is shared by all four phases, so the generating
 agent already has the design in context and can also see prior direct or
 workflow conversation subject to compaction. Each phase has an explicit
-tool set. Generation and repair expose the package-scoped file tools,
-read-only inspection and the generation handoff. Validation reads the
-candidate through a scoped reader and records its decision.
+tool set, and a phase's agent can call only the tools in it:
 
-The authoring workflow receives read-only inspection tools whose content is read
-live from the running code, so the guidance cannot drift from the API. Each
-authoring turn also receives a bounded, redacted effective-session snapshot:
-the available tool schemas and capabilities, phase/mode decisions, workspace,
-cache, checkpoint, browser, and MCP status. The snapshot is fingerprinted and
-cached; secrets, headers, prompt contents, and tool arguments are excluded.
-`describe_authoring_session()` returns the snapshot and
-`explain_authoring_tool_access(name)` explains an individual availability
-decision.
+| Phase | Its agent can call |
+| --- | --- |
+| design | the reference tools below, the five agenthicc documentation and source tools, the two session tools, `finalize_design` and `exit_create_workflow`, the session's project and MCP tools that the mode allows, and the memory tools |
+| generate | the reference tools, the documentation and source tools, the two session tools, the package-scoped file tools, `validate_workflow_cache_contract` and `mark_generation_complete` |
+| validate | `read_file` on the pending package, `approve_workflow` and `reject_workflow` |
+| summarize | nothing |
+
+Each phase's prompt names the tools in its row and no others. The prompt and
+the tool list each have one definition
+(`create_workflow/prompts.py` and `create_workflow/toolsets.py`), the plugin's
+declared `system_prompt_override` is the string the runner sends, and a test
+compares the two for every phase.
+
+The reference tools are read-only and their content is read live from the
+running code, so the guidance cannot drift from the API. No two of them return
+the same payload.
 
 | Tool | Returns |
 | --- | --- |
 | `describe_phasespec()` | every `PhaseSpec` field with its type, default, and purpose |
 | `list_tool_capabilities()` | every `ToolCapability` value with a description |
-| `list_agent_roles()` | every `PhaseRole` usable as `agent_type` |
+| `list_agent_roles()` | every `PhaseRole` usable as `agent_type`, with its default capabilities |
 | `describe_cloakbrowser_tools()` | the optional CloakBrowser backend, live tool names, defaults, and security boundary |
 | `describe_playwright_tools()` | the optional Playwright backend, live tool names, defaults, and security boundary |
 | `describe_runner_pattern()` | the custom-runner checklist and when a runner is required |
+| `describe_phase_lifecycle()` | the phase annotation fields and the entry, boundary, failure and resume ordering |
+| `show_phase_lifecycle_template()` | a minimal publish-and-checkpoint implementation for a custom runner |
 | `describe_transition_tool_pattern()` | the canonical import/decorator contract for phase handoff tools |
-| `show_example_workflow(style)` | a complete `runner.py` package entry point to adapt — `"runner"` (default) or `"declarative"` |
 | `describe_prompt_cache_contract()` | stable/dynamic prompt regions, cache policy, and invalidation ownership |
-| `show_workflow_template()` | the cache-stable custom-runner template and required `run_phase()` call |
-| `validate_workflow_cache_contract(path)` | execute-gated validation of a generated runner's cache, question, and tool contracts |
+| `show_workflow_template()` | the complete, cache-stable custom-runner workflow to adapt, and the required `run_phase()` call |
+| `show_example_workflow()` | the declarative fallback: a known-valid workflow that ships no runner |
 
-The static inspection tools are available in Plan mode. The validator tool uses
-the same sandbox as the runner's validation phase. Generated workflows that
-need a human gate declare `interactive=True` in their invocation metadata.
-Optional browser and MCP health is reported as unavailable or unprobed when a
-declared fallback applies. Every phase can additionally read the installed
-agenthicc source and documentation with the session-wide
-`inspect_agenthicc_source`, `search_agenthicc_source`, `read_agenthicc_doc`, and
-`search_agenthicc_docs` tools — see the [tools guide](tools.md).
+Each authoring turn also receives a bounded, redacted effective-session
+snapshot: the available tool schemas and capabilities, phase/mode decisions,
+workspace, cache, checkpoint, browser, and MCP status. The snapshot is
+fingerprinted and cached; secrets, headers, prompt contents, and tool
+arguments are excluded. In the design and generation phases,
+`describe_authoring_session()` returns the snapshot and
+`explain_authoring_tool_access(name)` explains an individual availability
+decision.
+
+The reference and session tools are available in Plan mode. Generated
+workflows that need a human gate declare `interactive=True` in their
+invocation metadata. Optional browser and MCP health is reported as
+unavailable or unprobed when a declared fallback applies. The design and
+generation phases can also read the installed agenthicc source and
+documentation with `list_agenthicc_docs`, `read_agenthicc_doc`,
+`search_agenthicc_docs`, `inspect_agenthicc_source` and
+`search_agenthicc_source` — see the [tools guide](tools.md). The validation and
+summary phases cannot.
 
 ### Activate the generated workflow
 

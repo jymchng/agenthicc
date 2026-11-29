@@ -20,10 +20,14 @@ my-project/
 │   ├── agenthicc.toml
 │   └── workflows/
 │       └── release_review/
-│           ├── runner.py
-│           └── tools.py        # optional workflow-local tools
+│           ├── runner.py       # required entry point
+│           └── tools.py        # optional: any modules or subpackages runner.py imports
 └── ...
 ```
+
+Only `runner.py` is required. The directory is loaded as one package, so
+`runner.py` can import sibling modules and subpackages with relative imports,
+and each of them is validated and trusted with it.
 
 Workflows can also be installed globally in `~/.agenthicc/workflows/`. The
 discovery order is built-ins, user-global plugins, then project-local plugins;
@@ -207,6 +211,14 @@ target, and a deterministic manifest records their relative paths, sizes, line
 counts, and hashes. The agent cannot choose a different destination. Normal
 workflow discovery skips a pending package before trust checks or imports, so
 partial source cannot become runnable accidentally.
+
+The same tools revise the package in place. `list_files()` shows what is on
+disk, `replace_in_file(path, old, new)` changes exact text inside a file, and
+`delete_file(path)` removes a module that is no longer needed (never
+`runner.py`). `validate_workflow_cache_contract()` runs the deterministic
+package check before the agent hands over. The
+[workflow guide](workflows.md#generation-writes-directly-to-the-canonical-package-under-a-pending-marker)
+lists every generation tool.
 
 An authored update must match the installed digest. Replacing an unrecorded
 workflow requires explicit approval. The runner backs up the original package

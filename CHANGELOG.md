@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — create_workflow's prompts and tools agree (PRD-273)
+
+- **One definition of each phase prompt.** `create_workflow/prompts.py` holds every phase prompt.
+  The plugin declares each one as its phase's `system_prompt_override` and the runner sends the
+  same string. The plugin used to carry a second copy that had drifted: it told the author to call
+  `mark_generation_complete(summary, path)`, a signature the tool does not have.
+- **A prompt names the tools its phase carries, and no others.** `create_workflow/toolsets.py`
+  builds each phase's tool list, and a test compares it with the prompt for every phase.
+- **The package self-check is offered where files exist.** `validate_workflow_cache_contract()`
+  moved from the design phase, where no file exists, to the generation phase, which did not have
+  it. It takes no path now: it checks the run's own pending package, with the settings the
+  validation phase uses.
+- **Generation can revise.** New package-scoped tools `list_files()`,
+  `replace_in_file(path, old, new, replace_all=false)` and `delete_file(path)`. A repair changes the
+  part of a file that is wrong instead of rewriting the file, and an obsolete module is deleted
+  rather than published. `runner.py` cannot be deleted. Each tool is refused outside the run's
+  own package and after the run stops owning it.
+- **One runner template.** `show_workflow_template()` returns the custom-runner workflow.
+  `show_example_workflow()` returned the same 27,000 characters by default; it now returns only
+  the declarative fallback and takes no `style` argument.
+- **agenthicc's documentation and source tools can be called while authoring.** The design and
+  generation prompts named `inspect_agenthicc_source()` and its four siblings, but an authoring
+  turn offers only the tools in its list and they were not in it. They are now.
+- **The session tools are selected by name.** `make_session_tools(snapshot)` replaces a
+  `[-2:]` slice of the inspection list; `make_inspection_tools()` takes no argument.
+
 ### Removed — code no session could reach (ARCH-01)
 
 - **Unreachable modules.** `tools/tui_screenshot.py` (a tool no tool list offered), the S3 and

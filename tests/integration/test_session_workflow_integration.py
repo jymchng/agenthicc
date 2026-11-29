@@ -232,7 +232,7 @@ async def test_generated_runner_example_is_checkpointable_after_reload(
     """The public authoring template survives validation and process-style restore."""
     inspection = make_inspection_tools()
     show_example = next(
-        tool for tool in inspection if getattr(tool, "__name__", "") == "show_example_workflow"
+        tool for tool in inspection if getattr(tool, "__name__", "") == "show_workflow_template"
     )
     assert callable(show_example)
     result = await show_example()

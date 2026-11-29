@@ -1245,7 +1245,7 @@ def _read_workflow_sources(
         return _fail(
             "",
             "No workflow package path was recorded, so there is nothing to validate. "
-            "Write the package and call mark_generation_complete(summary, path).",
+            "Write the package and call mark_generation_complete(summary).",
         )
 
     candidate = Path(raw).expanduser()

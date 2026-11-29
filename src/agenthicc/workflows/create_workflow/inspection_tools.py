@@ -3,22 +3,29 @@
 These give the authoring agent *ground truth* about the workflow-plugin API —
 the ``PhaseSpec`` field list is read live from the dataclass and the capability
 and role lists are read live from their enums, so the guidance can never drift
-from the real contract.  A canonical, known-valid example workflow is included
-so the agent has a correct template to adapt rather than one it hallucinates.
+from the real contract.  A canonical, known-valid workflow template is included
+so the agent has a correct package to adapt rather than one it hallucinates.
 
-Most tools here are read-only and take no session state. The cache-contract
-validator has an execute capability and inspects generated workflow code in
-the authoring sandbox.
+Three factories, each returning its tools by name (PRD-273):
+
+* :func:`make_inspection_tools` — the stateless reference tools. Every one is
+  read-only and takes no session state.
+* :func:`make_session_tools` — the two tools that report one turn's effective
+  :class:`~agenthicc.workflows.create_workflow.catalog.AuthoringSnapshot`.
+* :func:`make_package_check_tools` — the generation phase's self-check, bound
+  to the run's own pending package. It imports the candidate in the authoring
+  sandbox, so it carries the execute capability as well as read.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from agenthicc.tools.base import ToolLike
+    from agenthicc.workflows.create_workflow.authoring import AuthoringLease
     from agenthicc.workflows.create_workflow.catalog import AuthoringSnapshot
 
 # Curated one-line purposes for PhaseSpec fields.  The field *names* come from
@@ -739,29 +746,17 @@ class DocReviewWorkflow(WorkflowPlugin):
 '''
 
 
-def make_inspection_tools(
-    snapshot: "AuthoringSnapshot | None" = None,
-) -> list[Callable[..., object]]:
-    """Return the authoring-surface inspection tools.
+def make_inspection_tools() -> list[Callable[..., object]]:
+    """Return the stateless, read-only authoring reference tools.
 
-    The returned callables are the complete inspection surface used by the
-    design phase.  Keep this list in one place so the authoring prompt and its
-    tests cannot accidentally describe a stale subset of the tools.
+    The design and generation phases both carry every tool returned here. No
+    two of them return the same payload: ``show_workflow_template`` is the one
+    custom-runner template and ``show_example_workflow`` is the declarative
+    fallback. Keep this list in one place so the authoring prompts and their
+    tests cannot describe a stale subset of the tools.
     """
-    from lauren_ai._tools import set_metadata, tool as _tool
-    from agenthicc.tools.capabilities import (
-        CAPABILITIES_KEY,
-        ToolCapability,
-        tool_read,
-    )
-
-    # Validation reads a report but imports trusted Python and therefore also
-    # remains EXECUTE-gated. Keeping both labels preserves the read-only
-    # inspection contract without weakening the mode gate.
-    tool_read_execute = set_metadata(
-        CAPABILITIES_KEY,
-        frozenset({ToolCapability.READ, ToolCapability.EXECUTE}),
-    )
+    from lauren_ai._tools import tool as _tool
+    from agenthicc.tools.capabilities import tool_read
 
     def live_browser_schemas(
         factory: Callable[..., Iterable[object]],
@@ -910,7 +905,6 @@ def make_inspection_tools(
                 "operation_id": "optional bounded id; reuse it for safe mutation retries",
                 "artifacts": "screenshots are written below the session workspace artifact directory",
             },
-            "effective_session": dict(snapshot.browser) if snapshot is not None else {},
             "availability": (
                 "The integration flag and allow-all policy are enabled by default for the "
                 "local VPS/sandbox profile: localhost, private addresses, arbitrary HTTP(S) "
@@ -975,7 +969,6 @@ def make_inspection_tools(
                 "operation_id": "optional bounded id; reuse it for safe mutation retries",
                 "artifacts": "screenshots are written below the session workspace artifact directory",
             },
-            "effective_session": dict(snapshot.browser) if snapshot is not None else {},
             "browser_types": ["chromium", "firefox", "webkit"],
             "availability": (
                 "The backend setting and allow-all policy are enabled by default but the backend "
@@ -1006,49 +999,23 @@ def make_inspection_tools(
 
     @tool_read
     @_tool()
-    async def show_example_workflow(style: str = "runner") -> dict[str, object]:
-        """Return a complete, known-valid workflow package entry point to adapt.
+    async def show_example_workflow() -> dict[str, object]:
+        """Return the declarative fallback: a known-valid workflow with no runner.
 
-        Default style="runner" returns the shape you should almost always copy: a
-        workflow that ships its OWN state-machine runner — typed state enum, typed
-        dataclass context, one bounded async method per state, an explicit
-        `while not state.is_terminal` / `match` driver, `resume()`, per-phase
-        transition tools passed to `run_phase(..., tools=...)`, checkpoint codec
-        hooks, and `build_runner()` returning it. That is how `code_plan` and
-        `create_workflow` themselves are built.
-
-        style="declarative" returns the fallback: a bare PhaseSpec graph with no
-        runner. Only correct when every phase is one unconditional agent turn.
-
-        Read the real implementations for more depth with
-        inspect_agenthicc_source('agenthicc.workflows.code_plan.runner:CodePlanRunner').
-
-        Args:
-            style: "runner" (recommended, default) or "declarative".
+        A bare PhaseSpec graph is only correct when every phase is one
+        unconditional agent turn. A workflow whose phases retry, branch, loop,
+        or use their own transition tools ships its own state-machine runner:
+        copy `show_workflow_template()` for that shape instead.
         """
-        if style.strip().lower() == "declarative":
-            return {
-                "style": "declarative",
-                "path": ".agenthicc/workflows/doc_review",
-                "entry_point": ".agenthicc/workflows/doc_review/runner.py",
-                "source": _DECLARATIVE_EXAMPLE,
-                "note": (
-                    "No runner: every phase is one unconditional agent turn. If any phase "
-                    "needs a retry, a branch, a loop, or its own transition tool, use "
-                    "show_example_workflow('runner') instead."
-                ),
-            }
         return {
-            "style": "runner",
-            "path": ".agenthicc/workflows/release_check",
-            "entry_point": ".agenthicc/workflows/release_check/runner.py",
-            "source": _RUNNER_EXAMPLE,
+            "style": "declarative",
+            "path": ".agenthicc/workflows/doc_review",
+            "entry_point": ".agenthicc/workflows/doc_review/runner.py",
+            "source": _DECLARATIVE_EXAMPLE,
             "note": (
-                "Recommended. The runner owns the control flow and every transition is a "
-                "summary-only, record-only tool call with a fixed outcome; verification "
-                "belongs to phase work or a separate runner-owned gate. Subclassing "
-                "CodePlanRunner provides the session wiring and the public run_phase() "
-                "helper; super().run() is never called, so none of code_plan's phases execute."
+                "No runner: every phase is one unconditional agent turn. If any phase "
+                "needs a retry, a branch, a loop, or its own transition tool, use "
+                "show_workflow_template() instead."
             ),
         }
 
@@ -1140,7 +1107,7 @@ def make_inspection_tools(
                 "agenthicc.workflows.code_plan.runner:CodePlanRunner",
                 "agenthicc.workflows.create_workflow.runner:CreateWorkflowRunner",
             ],
-            "example": "show_example_workflow('runner')",
+            "example": "show_workflow_template()",
         }
 
     @tool_read
@@ -1424,36 +1391,164 @@ def make_inspection_tools(
     @tool_read
     @_tool()
     async def show_workflow_template() -> dict[str, object]:
-        """Return the cache-stable custom-runner template."""
+        """Return the complete, known-valid custom-runner workflow to adapt.
+
+        This is the shape to copy for almost every workflow: it ships its OWN
+        state-machine runner — typed state enum, typed dataclass context, one
+        bounded async method per state, an explicit
+        `while not state.is_terminal` / `match` driver, `resume()`, per-phase
+        transition tools passed to `run_phase(..., tools=...)`, checkpoint codec
+        hooks, a literal cache-stable `CACHE_CONTRACT`, and `build_runner()`
+        returning it. That is how `code_plan` and `create_workflow` themselves
+        are built.
+
+        Read the real implementations for more depth with
+        inspect_agenthicc_source('agenthicc.workflows.code_plan.runner:CodePlanRunner').
+        """
 
         return {
             "style": "cache-stable-runner",
-            "path": ".agenthicc/workflows/release_check/runner.py",
+            "path": ".agenthicc/workflows/release_check",
             "entry_point": ".agenthicc/workflows/release_check/runner.py",
             "source": _RUNNER_EXAMPLE,
             "required_call": "run_phase(..., stable_system_prompt=CACHE_CONTRACT, system_prompt=phase_prompt)",
             "note": (
-                "Copy the stable CACHE_CONTRACT literally, keep phase-specific data dynamic, "
-                "use the existing ask_user tool for missing or ambiguous requirements; handle "
-                "timed_out=true with a best-effort decision and explicit assumption, and "
-                "inherit WorkflowConfig.workspace_scope/workspace_access instead of creating "
-                "a second scope or bypassing authorization."
+                "Recommended. The runner owns the control flow and every transition is a "
+                "summary-only, record-only tool call with a fixed outcome; verification "
+                "belongs to phase work or a separate runner-owned gate. Subclassing "
+                "CodePlanRunner provides the session wiring and the public run_phase() "
+                "helper; super().run() is never called, so none of code_plan's phases "
+                "execute. Copy the stable CACHE_CONTRACT literally, keep phase-specific "
+                "data dynamic, use the existing ask_user tool for missing or ambiguous "
+                "requirements; handle timed_out=true with a best-effort decision and "
+                "explicit assumption, and inherit "
+                "WorkflowConfig.workspace_scope/workspace_access instead of creating a "
+                "second scope or bypassing authorization."
             ),
         }
 
+    return [
+        describe_phasespec,
+        list_tool_capabilities,
+        list_agent_roles,
+        describe_cloakbrowser_tools,
+        describe_playwright_tools,
+        describe_runner_pattern,
+        describe_phase_lifecycle,
+        show_phase_lifecycle_template,
+        describe_transition_tool_pattern,
+        show_example_workflow,
+        describe_prompt_cache_contract,
+        show_workflow_template,
+    ]
+
+
+def make_session_tools(snapshot: AuthoringSnapshot) -> list[Callable[..., object]]:
+    """Return the two tools that report one turn's effective authoring snapshot.
+
+    They are a factory of their own because their closures need the immutable
+    snapshot that is built from the phase's other tools.
+    """
+    from lauren_ai._tools import tool as _tool
+    from agenthicc.tools.capabilities import tool_read
+    from agenthicc.workflows.create_workflow.catalog import explain_tool_access as _explain
+
+    @tool_read
+    @_tool()
+    async def describe_authoring_session() -> dict[str, object]:
+        """Describe the bounded effective tool/session contract for this run."""
+        return snapshot.to_dict()
+
+    @tool_read
+    @_tool()
+    async def explain_authoring_tool_access(tool_name: str) -> dict[str, object]:
+        """Explain the mode/phase decision for one tool without executing it."""
+        entry = next((item for item in snapshot.tools if item.name == tool_name), None)
+        if entry is None:
+            return {
+                "ok": False,
+                "error": f"tool {tool_name!r} is not in this authoring snapshot",
+                "available": False,
+            }
+        policy_constraints = [
+            f"workspace policy: {snapshot.workspace.get('policy', 'unknown')}",
+            "network/browser/MCP policy is session-owned and cannot be widened by the workflow",
+        ]
+        if entry.source == "browser":
+            policy_constraints.append(
+                f"browser status: {snapshot.browser.get('dependency_status', 'unknown')}"
+            )
+        elif entry.source == "mcp":
+            policy_constraints.append("MCP server availability is session-owned")
+        decision = _explain(
+            entry,
+            active_mode=snapshot,
+            phase_capabilities=snapshot.phase_capabilities,
+            policy_constraints=policy_constraints,
+        )
+        return {"ok": True, **decision.to_dict()}
+
+    return [describe_authoring_session, explain_authoring_tool_access]
+
+
+def make_package_check_tools(
+    lease: AuthoringLease,
+    available_integrations: Callable[[], Mapping[str, object]],
+) -> list[Callable[..., object]]:
+    """Return the generation phase's self-check for the run's own pending package.
+
+    The tool takes no path: the runner owns the canonical target, as it does
+    for ``mark_generation_complete``. *available_integrations* is read on each
+    call, because the session's dependency summary is recorded per turn.
+    """
+    from lauren_ai._tools import set_metadata, tool as _tool
+    from agenthicc.tools.capabilities import CAPABILITIES_KEY, ToolCapability
+
+    # The check reads a report but imports the candidate's Python, so it stays
+    # EXECUTE-gated as well: Safe asks for approval and Plan blocks it.
+    tool_read_execute = set_metadata(
+        CAPABILITIES_KEY,
+        frozenset({ToolCapability.READ, ToolCapability.EXECUTE}),
+    )
+
     @tool_read_execute
     @_tool()
-    async def validate_workflow_cache_contract(path: str) -> dict[str, object]:
-        """Validate a generated workflow's cache contract in the sandbox."""
+    async def validate_workflow_cache_contract() -> dict[str, object]:
+        """Check the package written so far, exactly as the validation phase will.
 
+        Runs the deterministic package validation (import, plugin and phase
+        graph, checkpoint, lifecycle, transition-tool and prompt-cache
+        contracts) on this run's pending package in the authoring sandbox.
+        Call it after writing or revising files and before
+        mark_generation_complete(summary); fix every error it reports.
+        """
         from pathlib import Path
+
+        from agenthicc.workflows.create_workflow.authoring import (
+            AuthoringError,
+            verify_authoring,
+        )
         from agenthicc.workflows.create_workflow.validation import validate_workflow_file
 
+        try:
+            await asyncio.to_thread(verify_authoring, lease)
+        except (AuthoringError, OSError) as exc:
+            return {
+                "ok": False,
+                "path": lease.target_path,
+                "errors": [
+                    "The pending package is no longer owned by this run: "
+                    f"{type(exc).__name__}: {exc}"
+                ],
+            }
         report = await asyncio.to_thread(
             validate_workflow_file,
-            path,
-            root=Path.cwd(),
+            lease.target_path,
+            expected_name=lease.workflow_name,
+            root=Path(lease.workspace_root),
             strict_cache_contract=True,
+            available_integrations=available_integrations(),
+            authored=True,
         )
         return {
             "ok": report.ok,
@@ -1468,60 +1563,4 @@ def make_inspection_tools(
             "validation": report.validation,
         }
 
-    tools: list[Callable[..., object]] = [
-        describe_phasespec,
-        list_tool_capabilities,
-        list_agent_roles,
-        describe_cloakbrowser_tools,
-        describe_playwright_tools,
-        describe_runner_pattern,
-        describe_phase_lifecycle,
-        show_phase_lifecycle_template,
-        describe_transition_tool_pattern,
-        show_example_workflow,
-        describe_prompt_cache_contract,
-        show_workflow_template,
-        validate_workflow_cache_contract,
-    ]
-
-    if snapshot is not None:
-        from agenthicc.workflows.create_workflow.catalog import explain_tool_access as _explain
-
-        @tool_read
-        @_tool()
-        async def describe_authoring_session() -> dict[str, object]:
-            """Describe the bounded effective tool/session contract for this run."""
-            return snapshot.to_dict()
-
-        @tool_read
-        @_tool()
-        async def explain_authoring_tool_access(tool_name: str) -> dict[str, object]:
-            """Explain the mode/phase decision for one tool without executing it."""
-            entry = next((item for item in snapshot.tools if item.name == tool_name), None)
-            if entry is None:
-                return {
-                    "ok": False,
-                    "error": f"tool {tool_name!r} is not in this authoring snapshot",
-                    "available": False,
-                }
-            policy_constraints = [
-                f"workspace policy: {snapshot.workspace.get('policy', 'unknown')}",
-                "network/browser/MCP policy is session-owned and cannot be widened by the workflow",
-            ]
-            if entry.source == "browser":
-                policy_constraints.append(
-                    f"browser status: {snapshot.browser.get('dependency_status', 'unknown')}"
-                )
-            elif entry.source == "mcp":
-                policy_constraints.append("MCP server availability is session-owned")
-            decision = _explain(
-                entry,
-                active_mode=snapshot,
-                phase_capabilities=snapshot.phase_capabilities,
-                policy_constraints=policy_constraints,
-            )
-            return {"ok": True, **decision.to_dict()}
-
-        tools.extend([describe_authoring_session, explain_authoring_tool_access])
-
-    return tools
+    return [validate_workflow_cache_contract]

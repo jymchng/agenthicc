@@ -175,7 +175,7 @@ async def test_generated_workflow_checkpoint_survives_session_restart(
     """A generated custom workflow restores its typed state after reopening the journal."""
     inspection = make_inspection_tools()
     show_example = next(
-        tool for tool in inspection if getattr(tool, "__name__", "") == "show_example_workflow"
+        tool for tool in inspection if getattr(tool, "__name__", "") == "show_workflow_template"
     )
     result = await show_example()
     source = result["source"]

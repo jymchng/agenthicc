@@ -318,10 +318,12 @@ are skipped after insertion, and completion is rejected while work remains.
 | CreateWorkflowContext | agenthicc.workflows.create_workflow.state | Typed intent, approved design, canonical package/validation/publication evidence, per-phase `PhaseArtifact`s, shared memory, and checkpoint provenance |
 | make_*_tools | agenthicc.workflows.create_workflow.phase_tools | Phase transition handoffs; rejected transitions return actionable `error`, `fix`, and `message` fields |
 | validate_workflow_file | agenthicc.workflows.create_workflow.validation | Imports the exact pending canonical package and checks workflow structure; import statements are unrestricted, and failures still override agent approval |
-| make_inspection_tools | agenthicc.workflows.create_workflow.inspection_tools | Read-only authoring-surface inspection read live from `PhaseSpec`, `ToolCapability`, `PhaseRole`; with a snapshot, also exposes effective catalog/decision tools |
+| make_inspection_tools / make_session_tools / make_package_check_tools | agenthicc.workflows.create_workflow.inspection_tools | Read-only authoring reference tools read live from `PhaseSpec`, `ToolCapability`, `PhaseRole`; the two effective-snapshot tools; the generation self-check bound to the pending package |
+| PHASE_PROMPTS / PHASE_REMINDERS | agenthicc.workflows.create_workflow.prompts | The one definition of each phase prompt, declared by the plugin and sent by the runner |
+| design_toolset / generation_toolset / validation_toolset / summary_toolset | agenthicc.workflows.create_workflow.toolsets | The one definition of each phase's authoring tool list |
 | build_authoring_snapshot | agenthicc.workflows.create_workflow.catalog | Bounded, redacted live tool/dependency/policy snapshot used by authoring turns and checkpoint provenance |
 | AuthoringLease / PackageManifest / begin_authoring / prepare_authoring / scan_package / finalize_authoring / restore_authoring | agenthicc.workflows.create_workflow.authoring | Run-owned canonical package lease, exact manifest, pending lifecycle, fingerprint-bound finalization, and replacement recovery |
-| make_scoped_writer_tools / make_scoped_reader_tools | agenthicc.workflows.authoring.scoped_tools | Bounded tools scoped to a runner-selected candidate root |
+| make_scoped_writer_tools / make_scoped_reader_tools / make_scoped_editor_tools | agenthicc.workflows.authoring.scoped_tools | Bounded tools scoped to a runner-selected candidate root; the editor set adds list, replace and delete |
 | RepairBudget / RepairBudgetExhausted | agenthicc.workflows.authoring.budget | Checkpointed repair allowance and usage |
 | Finding / ValidationReport / decide | agenthicc.workflows.authoring.verdict | Runner-owned and digest-bound authoring approval |
 | run_generated_workflow_smoke | agenthicc.workflows.create_workflow.smoke | Bounded fake-provider contract smoke for generated custom runners; not a sandbox for generated imports |

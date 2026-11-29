@@ -32,7 +32,10 @@ from agenthicc.workflows.config import WorkflowConfig
 from agenthicc.workflows.authoring.budget import RepairBudget
 from agenthicc.workflows.create_workflow.authoring import AuthoringLease, PackageManifest
 from agenthicc.workflows.create_workflow.definition import CreateWorkflow, CreateWorkflowParams
-from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
+from agenthicc.workflows.create_workflow.inspection_tools import (
+    make_inspection_tools,
+    make_package_check_tools,
+)
 from agenthicc.workflows.create_workflow.phase_tools import (
     _transition_failure,
     make_design_tools,
@@ -40,6 +43,7 @@ from agenthicc.workflows.create_workflow.phase_tools import (
     make_validation_tools,
     validate_workflow_name,
 )
+from agenthicc.workflows.create_workflow.prompts import PHASE_PROMPTS
 from agenthicc.workflows.create_workflow.runner import (
     CACHE_CONTRACT,
     _PHASE_INDEX,
@@ -590,7 +594,6 @@ def test_inspection_tools_are_the_documented_set() -> None:
         "show_example_workflow",
         "describe_prompt_cache_contract",
         "show_workflow_template",
-        "validate_workflow_cache_contract",
     ]
 
 
@@ -669,16 +672,24 @@ async def test_browser_inspection_matches_live_backend_contracts() -> None:
     assert "except *_status" in str(playwright["operation_id"])
     assert any("loopback" in item for item in cloak["security"])  # type: ignore[union-attr]
     assert any("loopback" in item for item in playwright["security"])  # type: ignore[union-attr]
-    validator = next(tool for tool in tools if tool.__name__ == "validate_workflow_cache_contract")
-    assert ToolCapability.EXECUTE in get_tool_capabilities(validator)
 
 
-async def test_show_example_workflow_defaults_to_the_custom_runner_shape(
+def test_package_check_is_execute_gated_and_takes_no_path(tmp_path: Path) -> None:
+    import inspect
+
+    lease = _prepare_authoring_lease(tmp_path)
+    (validator,) = make_package_check_tools(lease, lambda: {})
+    assert getattr(validator, "__name__", "") == "validate_workflow_cache_contract"
+    assert get_tool_capabilities(validator) == {ToolCapability.READ, ToolCapability.EXECUTE}
+    assert not inspect.signature(validator).parameters  # type: ignore[arg-type]
+
+
+async def test_show_workflow_template_is_the_custom_runner_shape(
     tmp_path: Path,
 ) -> None:
-    result = await _call(make_inspection_tools(), "show_example_workflow")
+    result = await _call(make_inspection_tools(), "show_workflow_template")
     assert isinstance(result, dict)
-    assert result["style"] == "runner"
+    assert result["style"] == "cache-stable-runner"
     assert result["path"] == ".agenthicc/workflows/release_check"
     assert result["entry_point"] == ".agenthicc/workflows/release_check/runner.py"
     source = result["source"]
@@ -755,13 +766,17 @@ async def test_show_example_workflow_defaults_to_the_custom_runner_shape(
     assert "shared_memory" not in payload
 
 
-async def test_show_example_workflow_declarative_style_is_opt_in(tmp_path: Path) -> None:
-    result = await _call(make_inspection_tools(), "show_example_workflow", "declarative")
+async def test_show_example_workflow_is_the_declarative_fallback(tmp_path: Path) -> None:
+    import inspect
+
+    tool = _by_name(make_inspection_tools())["show_example_workflow"]
+    assert not inspect.signature(tool).parameters  # type: ignore[arg-type]
+    result = await _call(make_inspection_tools(), "show_example_workflow")
     assert isinstance(result, dict)
     assert result["style"] == "declarative"
     assert result["path"] == ".agenthicc/workflows/doc_review"
     assert result["entry_point"] == ".agenthicc/workflows/doc_review/runner.py"
-    assert "show_example_workflow('runner')" in str(result["note"])
+    assert "show_workflow_template()" in str(result["note"])
     source = result["source"]
     assert isinstance(source, str)
     assert "BaseWorkflowRunner" not in source
@@ -779,7 +794,7 @@ async def test_show_example_workflow_declarative_style_is_opt_in(tmp_path: Path)
 async def test_strict_validation_catches_factory_local_tool_control_mistakes(
     tmp_path: Path,
 ) -> None:
-    result = await _call(make_inspection_tools(), "show_example_workflow")
+    result = await _call(make_inspection_tools(), "show_workflow_template")
     assert isinstance(result, dict)
     source = result["source"]
     assert isinstance(source, str)
@@ -850,7 +865,7 @@ async def test_strict_validation_enforces_summary_only_recording_transitions(
     new: str,
     expected: str,
 ) -> None:
-    example = await _call(make_inspection_tools(), "show_example_workflow")
+    example = await _call(make_inspection_tools(), "show_workflow_template")
     assert isinstance(example, dict)
     source = example["source"]
     assert isinstance(source, str)
@@ -1815,7 +1830,7 @@ async def test_design_propagates_cancellation() -> None:
         await runner._design(_ctx())
 
 
-async def test_design_injects_inspection_and_question_tools() -> None:
+async def test_design_injects_the_reference_and_transition_tools() -> None:
     runner = _runner()
     captured: list[str] = []
 
@@ -1836,10 +1851,18 @@ async def test_design_injects_inspection_and_question_tools() -> None:
         "show_example_workflow",
         "describe_prompt_cache_contract",
         "show_workflow_template",
-        "validate_workflow_cache_contract",
+        "list_agenthicc_docs",
+        "read_agenthicc_doc",
+        "search_agenthicc_docs",
+        "inspect_agenthicc_source",
+        "search_agenthicc_source",
+        "describe_authoring_session",
+        "explain_authoring_tool_access",
         "finalize_design",
         "exit_create_workflow",
     } <= set(captured)
+    # No file exists in the design phase, so nothing there can be validated.
+    assert "validate_workflow_cache_contract" not in captured
 
 
 @pytest.mark.asyncio
@@ -1937,7 +1960,7 @@ async def test_generate_prompt_requires_writing_the_runner_not_a_stub(tmp_path: 
     assert "checkpoint_context_from_payload" in prompt
     assert "session_memory" in prompt
     assert "stub" in prompt
-    assert "show_example_workflow()" in prompt
+    assert "show_workflow_template()" in prompt
     assert "@tool_control" in prompt
     assert "only a successful transition-tool call changes phase" in prompt
 
@@ -1985,14 +2008,10 @@ async def test_generate_reminder_tells_the_agent_to_resume_not_restart(tmp_path:
     assert "Do not start the file over" in reminder
 
 
-def test_definition_phase_prompts_name_the_runner_requirement() -> None:
-    phases = {phase.name: phase for phase in CreateWorkflow.phases}
-    assert "state-machine runner" in phases["design"].system_prompt_override
-    assert "describe_runner_pattern()" in phases["design"].system_prompt_override
-    assert "describe_prompt_cache_contract()" in phases["design"].system_prompt_override
-    assert "validate_workflow_cache_contract(path)" in phases["design"].system_prompt_override
-    assert "build_runner()" in phases["generate"].system_prompt_override
-    assert "No stubs" in phases["generate"].system_prompt_override
+def test_definition_phase_prompts_are_the_prompts_the_runner_sends() -> None:
+    assert tuple(PHASE_PROMPTS) == _PHASE_NAMES
+    for phase in CreateWorkflow.phases:
+        assert phase.system_prompt_override is PHASE_PROMPTS[phase.name], phase.name
 
 
 async def test_design_prompt_carries_the_intent_and_authoring_guide() -> None:
@@ -2013,7 +2032,7 @@ async def test_design_prompt_carries_the_intent_and_authoring_guide() -> None:
     assert "describe_phasespec()" in prompts[0]
     assert "describe_prompt_cache_contract()" in prompts[0]
     assert "show_workflow_template()" in prompts[0]
-    assert "validate_workflow_cache_contract(path)" in prompts[0]
+    assert "validate_workflow_cache_contract" not in prompts[0]
 
 
 # ── runner: generate phase ────────────────────────────────────────────────────
@@ -2064,9 +2083,9 @@ async def test_generate_injects_the_current_inspection_surface(tmp_path: Path) -
         "describe_prompt_cache_contract",
         "show_example_workflow",
         "show_workflow_template",
+        "inspect_agenthicc_source",
+        "validate_workflow_cache_contract",
     } <= captured
-
-    assert "validate_workflow_cache_contract" not in captured
 
 
 async def test_generate_runs_in_yolo_mode_with_the_design_in_the_prompt(tmp_path: Path) -> None:
@@ -2135,8 +2154,17 @@ async def test_generate_keeps_package_writes_scoped_under_its_declared_mode(
     assert seen["mode"] is generate_spec.mode_override is None
     names = seen["names"]
     assert isinstance(names, set)
-    assert {"writer", "validate_workflow_cache_contract", "ask_user"}.isdisjoint(names)
-    assert {"make_directory", "read_file", "write_file", "append_file"} <= names
+    assert {"writer", "ask_user"}.isdisjoint(names)
+    assert {
+        "make_directory",
+        "list_files",
+        "read_file",
+        "write_file",
+        "append_file",
+        "replace_in_file",
+        "delete_file",
+        "validate_workflow_cache_contract",
+    } <= names
     session = seen["session"]
     assert isinstance(session, dict) and session["active_mode"] == "Safe"
     assert published == []

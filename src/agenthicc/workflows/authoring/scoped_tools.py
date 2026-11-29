@@ -18,12 +18,16 @@ from agenthicc.tools.capabilities import ToolCapability, tool_read, tool_write
 from agenthicc.tools.sandbox import WorkspaceView
 from agenthicc.tools.workspace_access import current_workspace_access
 
-__all__ = ["make_scoped_reader_tools", "make_scoped_writer_tools"]
+__all__ = ["make_scoped_editor_tools", "make_scoped_reader_tools", "make_scoped_writer_tools"]
 
 _RESERVED_NAMES = frozenset(
     {".agenthicc-pending.json", ".agenthicc-manifest.json", "manifest.json"}
 )
 _NOFOLLOW: int = getattr(os, "O_NOFOLLOW", 0)
+_BYTECODE_SUFFIXES = (".pyc", ".pyo")
+
+#: The access a scoped tool requests from the session's workspace policy.
+_Operation = Literal["read", "list", "write", "delete"]
 
 
 class _ScopedFileError(ValueError):
@@ -66,6 +70,7 @@ class _ScopedFiles:
         max_file_bytes: int,
         max_files: int,
         verify_owner: Callable[[], object] | None,
+        protected: frozenset[str] = frozenset(),
     ) -> None:
         self.root = root.absolute()
         self.view = WorkspaceView(self.root)
@@ -73,6 +78,8 @@ class _ScopedFiles:
         self.max_file_bytes = max_file_bytes
         self.max_files = max_files
         self.verify_owner = verify_owner
+        # Relative paths this scope refuses to delete (a package's entry point).
+        self.protected = tuple(_relative_parts(item) for item in sorted(protected))
         self.write_lock = Lock()
 
     def parts(self, value: str, *, directory: bool = False) -> tuple[str, ...]:
@@ -86,13 +93,15 @@ class _ScopedFiles:
     async def authorize(
         self,
         parts: tuple[str, ...],
-        operation: Literal["read", "write"],
+        operation: _Operation,
         tool_name: str,
     ) -> None:
         policy = current_workspace_access()
         if policy is not None:
             path = self.root.joinpath(*parts)
-            capability = ToolCapability.WRITE if operation == "write" else ToolCapability.READ
+            capability = (
+                ToolCapability.WRITE if operation in {"write", "delete"} else ToolCapability.READ
+            )
             await policy.authorize(
                 path,
                 operation=operation,
@@ -185,33 +194,142 @@ class _ScopedFiles:
                 self._size(len(data))
             elif info is None:
                 self._check_count()
-            descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-            temporary_path = Path(temporary)
-            try:
-                with os.fdopen(descriptor, "wb") as output:
-                    output.write(data)
-                    output.flush()
-                    os.fsync(output.fileno())
-                _, latest = self._target(parts, create=False)
-                if (
-                    not os.path.samestat(parent_before, path.parent.lstat())
-                    or (latest is None) != (info is None)
-                    or (
-                        latest is not None
-                        and info is not None
-                        and (
-                            not os.path.samestat(latest, info)
-                            or latest.st_mtime_ns != info.st_mtime_ns
-                            or latest.st_size != info.st_size
-                        )
-                    )
-                ):
-                    raise _ScopedFileError("stale_path", "Candidate changed while writing")
-                os.replace(temporary_path, path)
-                directory_fsync(path.parent)
-            finally:
-                temporary_path.unlink(missing_ok=True)
+            self._install(parts, path, info, parent_before, data)
         return written
+
+    def _unchanged(
+        self,
+        parts: tuple[str, ...],
+        path: Path,
+        info: os.stat_result | None,
+        parent_before: os.stat_result,
+    ) -> bool:
+        """Return whether the candidate is still the one this operation inspected."""
+        _, latest = self._target(parts, create=False)
+        if not os.path.samestat(parent_before, path.parent.lstat()):
+            return False
+        if latest is None or info is None:
+            return latest is None and info is None
+        return (
+            os.path.samestat(latest, info)
+            and latest.st_mtime_ns == info.st_mtime_ns
+            and latest.st_size == info.st_size
+        )
+
+    def _install(
+        self,
+        parts: tuple[str, ...],
+        path: Path,
+        info: os.stat_result | None,
+        parent_before: os.stat_result,
+        data: bytes,
+    ) -> None:
+        """Atomically install *data* at *path* unless the candidate changed meanwhile."""
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            if not self._unchanged(parts, path, info, parent_before):
+                raise _ScopedFileError("stale_path", "Candidate changed while writing")
+            os.replace(temporary_path, path)
+            directory_fsync(path.parent)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+    def replace(
+        self, parts: tuple[str, ...], old: str, new: str, *, replace_all: bool
+    ) -> tuple[int, int]:
+        """Replace *old* with *new* in one file; return (replacements, file bytes)."""
+        if not old:
+            raise _ScopedFileError("invalid_edit", "The text to replace must not be empty")
+        if old == new:
+            raise _ScopedFileError("invalid_edit", "The replacement is identical to the text")
+        with self.write_lock:
+            path, info = self._target(parts, create=False)
+            if info is None:
+                raise _ScopedFileError("missing_file", "The candidate file does not exist")
+            parent_before = path.parent.lstat()
+            text = self._read_bytes(path, info).decode("utf-8")
+            found = text.count(old)
+            if found == 0:
+                raise _ScopedFileError(
+                    "text_not_found",
+                    "The text to replace does not occur in the file; read the file and "
+                    "copy the exact text, including whitespace",
+                )
+            if found > 1 and not replace_all:
+                raise _ScopedFileError(
+                    "ambiguous_text",
+                    f"The text occurs {found} times; include more surrounding text so it "
+                    "occurs once, or pass replace_all=true",
+                )
+            data = text.replace(old, new, -1 if replace_all else 1).encode("utf-8")
+            self._size(len(data))
+            self._install(parts, path, info, parent_before, data)
+        return (found if replace_all else 1), len(data)
+
+    def _is_protected(self, info: os.stat_result) -> bool:
+        """Return whether *info* is one of this scope's undeletable files."""
+        for protected in self.protected:
+            try:
+                candidate = self.root.joinpath(*protected).lstat()
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(candidate, info):
+                return True
+        return False
+
+    def delete(self, parts: tuple[str, ...]) -> str:
+        """Remove one regular file; return its relative path."""
+        with self.write_lock:
+            path, info = self._target(parts, create=False)
+            if info is None:
+                raise _ScopedFileError("missing_file", "The candidate file does not exist")
+            if self._is_protected(info):
+                raise _ScopedFileError(
+                    "protected_file",
+                    f"{'/'.join(parts)} is required here and cannot be deleted; replace "
+                    "its content with write_file or replace_in_file",
+                )
+            path.unlink()
+            directory_fsync(path.parent)
+        return path.relative_to(self.root).as_posix()
+
+    def inventory(self) -> tuple[list[dict[str, object]], bool]:
+        """Return the sorted authored files and whether the listing was cut short.
+
+        Runner-owned metadata and interpreter bytecode are not authored files
+        and are left out. A symlink or special file is an error, as it is for
+        every other operation in this scope.
+        """
+        entries: list[dict[str, object]] = []
+        with self.write_lock:
+            self.check_root()
+            for current, directories, names in os.walk(self.root, followlinks=False):
+                folder = Path(current)
+                directories[:] = sorted(name for name in directories if name != "__pycache__")
+                for name in directories:
+                    if stat.S_ISLNK((folder / name).lstat().st_mode):
+                        raise _ScopedFileError("symlink", f"Directory is a symlink: {name}")
+                for name in names:
+                    if name.casefold() in _RESERVED_NAMES or name.endswith(_BYTECODE_SUFFIXES):
+                        continue
+                    info = (folder / name).lstat()
+                    if stat.S_ISLNK(info.st_mode):
+                        raise _ScopedFileError("symlink", f"File is a symlink: {name}")
+                    if not stat.S_ISREG(info.st_mode):
+                        raise _ScopedFileError("invalid_path", f"Not a regular file: {name}")
+                    entries.append(
+                        {
+                            "path": (folder / name).relative_to(self.root).as_posix(),
+                            "bytes": info.st_size,
+                        }
+                    )
+        entries.sort(key=lambda entry: str(entry["path"]))
+        return entries[: self.max_files], len(entries) > self.max_files
 
     def make_directory(self, parts: tuple[str, ...]) -> str:
         with self.write_lock:
@@ -255,23 +373,7 @@ def make_scoped_reader_tools(
     ]
 
 
-def make_scoped_writer_tools(
-    root: Path,
-    *,
-    suffixes: frozenset[str],
-    max_file_bytes: int,
-    max_files: int,
-    verify_owner: Callable[[], object] | None = None,
-) -> list[Callable[..., object]]:
-    """Build bounded read and write tools inside the runner's authoring root."""
-    scope = _ScopedFiles(
-        root,
-        suffixes=suffixes,
-        max_file_bytes=max_file_bytes,
-        max_files=max_files,
-        verify_owner=verify_owner,
-    )
-
+def _writer_tools(scope: _ScopedFiles) -> list[Callable[..., object]]:
     @tool()
     @tool_write
     async def write_file(path: str, content: str) -> dict[str, object]:
@@ -309,3 +411,107 @@ def make_scoped_writer_tools(
             return _error(exc)
 
     return [make_directory, _read_tool(scope), write_file, append_file]
+
+
+def _revision_tools(scope: _ScopedFiles) -> list[Callable[..., object]]:
+    @tool()
+    @tool_read
+    async def list_files() -> dict[str, object]:
+        """List every authored file inside this authoring root with its size in bytes."""
+        try:
+            await scope.authorize((), "list", "list_files")
+            files, truncated = await asyncio.to_thread(scope.inventory)
+            return {
+                "ok": True,
+                "files": files,
+                "count": len(files),
+                "truncated": truncated,
+            }
+        except (OSError, ValueError) as exc:
+            return _error(exc)
+
+    @tool()
+    @tool_write
+    async def replace_in_file(
+        path: str, old: str, new: str, replace_all: bool = False
+    ) -> dict[str, object]:
+        """Replace exact text in a file inside this authoring root; it must occur once.
+
+        Nothing is written when the text is missing, or occurs more than once
+        without replace_all.
+
+        Args:
+            path: Relative path of the file to edit.
+            old: The exact text to replace, including whitespace. It must occur exactly once.
+            new: The text that takes its place.
+            replace_all: Replace every occurrence instead of requiring exactly one.
+        """
+        try:
+            parts = scope.parts(path)
+            await scope.authorize(parts, "write", "replace_in_file")
+            replaced, size = await asyncio.to_thread(
+                scope.replace, parts, old, new, replace_all=replace_all is True
+            )
+            return {"ok": True, "replacements": replaced, "bytes": size}
+        except (OSError, ValueError) as exc:
+            return _error(exc)
+
+    @tool()
+    @tool_write
+    async def delete_file(path: str) -> dict[str, object]:
+        """Delete one file inside this authoring root that is no longer needed."""
+        try:
+            parts = scope.parts(path)
+            await scope.authorize(parts, "delete", "delete_file")
+            deleted = await asyncio.to_thread(scope.delete, parts)
+            return {"ok": True, "path": deleted}
+        except (OSError, ValueError) as exc:
+            return _error(exc)
+
+    return [list_files, replace_in_file, delete_file]
+
+
+def make_scoped_writer_tools(
+    root: Path,
+    *,
+    suffixes: frozenset[str],
+    max_file_bytes: int,
+    max_files: int,
+    verify_owner: Callable[[], object] | None = None,
+) -> list[Callable[..., object]]:
+    """Build bounded read and write tools inside the runner's authoring root."""
+    return _writer_tools(
+        _ScopedFiles(
+            root,
+            suffixes=suffixes,
+            max_file_bytes=max_file_bytes,
+            max_files=max_files,
+            verify_owner=verify_owner,
+        )
+    )
+
+
+def make_scoped_editor_tools(
+    root: Path,
+    *,
+    suffixes: frozenset[str],
+    max_file_bytes: int,
+    max_files: int,
+    protected: frozenset[str] = frozenset(),
+    verify_owner: Callable[[], object] | None = None,
+) -> list[Callable[..., object]]:
+    """Build the writer tools plus list, replace and delete over one shared root.
+
+    *protected* names relative paths ``delete_file`` refuses, such as a
+    package's entry point. Every tool applies the same path, suffix, symlink,
+    size and ownership checks, and they serialize on one lock.
+    """
+    scope = _ScopedFiles(
+        root,
+        suffixes=suffixes,
+        max_file_bytes=max_file_bytes,
+        max_files=max_files,
+        verify_owner=verify_owner,
+        protected=protected,
+    )
+    return [*_writer_tools(scope), *_revision_tools(scope)]
