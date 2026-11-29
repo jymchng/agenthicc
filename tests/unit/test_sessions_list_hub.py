@@ -73,6 +73,7 @@ def test_a_saved_session_opened_from_the_hub_resumes_in_its_directory(
         flags=CLIFlags(dangerously_skip_permissions=True),
         set_overrides=("execution.model=test",),
         set_secret_overrides=("execution.api_key=TEST_KEY",),
+        effort="high",
     )
     asyncio.run(sessions.open_saved_session(ctx, "session-1"))
 
@@ -85,4 +86,5 @@ def test_a_saved_session_opened_from_the_hub_resumes_in_its_directory(
         "cli_secret_overrides": ["execution.api_key=TEST_KEY"],
         "cwd": str(tmp_path),
         "config": None,
+        "effort": "high",
     }

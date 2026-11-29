@@ -234,6 +234,8 @@ class DispatchDefaults:
     set_secret_overrides: tuple[str, ...] = ()
     dangerously_skip_permissions: bool = False
     mode_name: str | None = None
+    #: The invocation's ``--effort`` in its stored form (PRD-267).
+    effort: str = ""
 
 
 @dataclass(frozen=True)
@@ -3683,6 +3685,7 @@ class AgentsHub:
             set_overrides=tuple(overrides),
             set_secret_overrides=defaults.set_secret_overrides,
             dangerously_skip_permissions=defaults.dangerously_skip_permissions,
+            effort=defaults.effort,
         )
 
     # ── worktree environment actions (PRD-229) ───────────────────────────────

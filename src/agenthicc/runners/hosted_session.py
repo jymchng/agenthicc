@@ -339,6 +339,7 @@ def _cli_wire(config: CLIContext) -> dict[str, object]:
         "mode_name": config.mode_name,
         "workflow_name": config.workflow_name,
         "agent_name": config.agent_name,
+        "effort": config.effort,
         "size": _terminal_size(),
     }
 
@@ -464,6 +465,7 @@ async def _serve(bootstrap: Path) -> None:
             mode_name=optional_text("mode_name"),
             workflow_name=optional_text("workflow_name"),
             agent_name=optional_text("agent_name"),
+            effort=optional_text("effort"),
             owner_lease=lease,
             hosted_view=view,
         )

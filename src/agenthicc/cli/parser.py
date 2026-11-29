@@ -44,6 +44,21 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+def _effort_argument(text: str) -> str:
+    """Validate ``--effort`` while parsing and return its canonical stored form.
+
+    The effort module is imported only when the flag is used, so ``--help`` and
+    every command without it keep their module counts (both are zero-tolerance
+    performance budgets).
+    """
+    from agenthicc.effort import EffortError, parse_effort
+
+    try:
+        return parse_effort(text)
+    except EffortError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def _add_global_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--goal",
@@ -100,6 +115,18 @@ def _add_global_flags(parser: argparse.ArgumentParser) -> None:
         default=None,
         dest="agent_name",
         help="Talk to the primary agent NAME (see: agenthicc agents definitions list).",
+    )
+    parser.add_argument(
+        "--effort",
+        metavar="LEVEL",
+        default=None,
+        type=_effort_argument,
+        dest="effort",
+        help=(
+            "Reasoning effort for top-level turns in this process: a level from none up to "
+            "max, or custom:<string> sent to the provider as written. Wins over /effort and "
+            "[execution] effort; never written to the configuration."
+        ),
     )
     parser.add_argument(
         "--config",
@@ -273,6 +300,7 @@ def _build_ctx(
         workflow_name=getattr(ns, "workflow_name", None),
         mode_name=getattr(ns, "mode_name", None),
         agent_name=vars(ns).get("agent_name"),
+        effort=vars(ns).get("effort"),
         goal=vars(ns).get("goal"),
         goal_priority=goal_priority if isinstance(goal_priority, str) else "normal",
         detach=bool(vars(ns).get("detach", False)),

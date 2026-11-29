@@ -53,6 +53,13 @@ if TYPE_CHECKING:
     from agenthicc.runners.workflow_stack import WorkflowStack
     from agenthicc.runners.tui_session import WorkflowStackBridge
     from asyncio import Task
+    from agenthicc.effort import EffortState
+
+
+def _new_effort_state() -> "EffortState":
+    from agenthicc.effort import EffortState
+
+    return EffortState()
 
 
 @dataclass
@@ -134,6 +141,12 @@ class SessionContext:
     #: is no other session to message. ``session_messenger`` is built from these.
     background_enabled: bool = False
     background_store_root: "Path | None" = None
+
+    # ── reasoning effort (PRD-267) ──────────────────────────────────────────
+    #: ``--effort``, ``/effort`` and ``[execution] effort`` for this session.
+    #: ``cfg.execution.effort`` always holds the resolved value; this keeps the
+    #: three inputs apart so ``/effort`` can report where the value came from.
+    effort: "EffortState" = field(default_factory=_new_effort_state)
 
     # ── invocation configuration ────────────────────────────────────────────
     cfg_overrides: tuple[str, ...] = ()

@@ -107,6 +107,7 @@ def run_goal_cli(ctx: CLIContext) -> None:
                 dangerously_skip_permissions=ctx.flags.dangerously_skip_permissions,
                 mode_name=ctx.mode_name,
                 priority=ctx.goal_priority,
+                effort=ctx.effort or "",
             )
             _json_or_text(run, json_output=ctx.json_output, detached=True)
             return
@@ -242,6 +243,7 @@ async def _run_attached_goal(ctx: CLIContext, manager: GoalRunService, run: Goal
             workflow_name=run.workflow_name,
             config=ctx.config,
             cwd=run.repository_root,
+            effort=ctx.effort,
         )
     finally:
         tui_module.TUISession.run = original_run  # type: ignore[method-assign]

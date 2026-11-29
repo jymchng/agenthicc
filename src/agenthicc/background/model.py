@@ -380,6 +380,9 @@ class LaunchSpec:
     set_overrides: tuple[str, ...] = ()
     set_secret_overrides: tuple[str, ...] = ()
     dangerously_skip_permissions: bool = False
+    #: ``--effort`` in its stored form; empty when the flag was not given (PRD-267).
+    #: A record written before the field existed loads with the empty default.
+    effort: str = ""
 
     def secret_variables(self) -> tuple[tuple[str, str], ...]:
         """``(ENV_VAR, override)`` for each secret reference, in order."""
@@ -396,6 +399,7 @@ class LaunchSpec:
             "set_overrides": list(self.set_overrides),
             "set_secret_overrides": list(self.set_secret_overrides),
             "dangerously_skip_permissions": self.dangerously_skip_permissions,
+            "effort": self.effort,
         }
 
     @classmethod
@@ -407,11 +411,13 @@ class LaunchSpec:
             return tuple(item for item in raw if isinstance(item, str))
 
         config_path = value.get("config_path")
+        effort = value.get("effort")
         return cls(
             config_path=config_path if isinstance(config_path, str) and config_path else None,
             set_overrides=strings("set_overrides"),
             set_secret_overrides=strings("set_secret_overrides"),
             dangerously_skip_permissions=value.get("dangerously_skip_permissions") is True,
+            effort=effort if isinstance(effort, str) else "",
         )
 
 

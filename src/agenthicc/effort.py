@@ -30,6 +30,7 @@ __all__ = [
     "EffortError",
     "EffortResolution",
     "EffortSource",
+    "EffortState",
     "parse_effort",
     "provider_effort",
     "rank",
@@ -153,3 +154,20 @@ def resolve_effort(*, flag: str, session: str, config: str) -> EffortResolution:
     if config:
         return EffortResolution(config, "config")
     return EffortResolution("", "none")
+
+
+@dataclass
+class EffortState:
+    """One session's three effort inputs; :meth:`resolution` is what its turns use.
+
+    ``flag`` is the process's ``--effort`` (empty when not given), ``session``
+    the value ``/effort`` set, and ``config`` the ``[execution] effort`` the
+    session started with (or last saved).  All are stored forms.
+    """
+
+    flag: str = ""
+    session: str = ""
+    config: str = ""
+
+    def resolution(self) -> EffortResolution:
+        return resolve_effort(flag=self.flag, session=self.session, config=self.config)
