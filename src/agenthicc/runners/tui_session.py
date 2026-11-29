@@ -4356,6 +4356,17 @@ class TUISession:
             return f"Could not save the model: {exc}"
         return f"Saved {choice.profile or choice.label} as the default in {path}"
 
+    def set_effort(self, value: str) -> None:
+        """Use *value* (already validated) as this session's effort from the next turn.
+
+        ``--effort`` still wins while it is set: the value is recorded, and the
+        effective effort the turns read from ``cfg.execution`` is re-resolved.
+        ``/effort`` is queued while a turn runs, so this only runs between turns.
+        """
+        ctx = self._ctx
+        ctx.effort.session = value
+        ctx.cfg.execution = replace(ctx.cfg.execution, effort=ctx.effort.resolution().value)
+
     def _apply_pending_model(self) -> None:
         """A model chosen during the turn applies once the turn has ended."""
         choice = self._pending_model
@@ -4737,6 +4748,8 @@ class TUISession:
             open_agent_picker=self.open_agent_picker,
             switch_model=self.switch_model,
             save_model=self.save_model,
+            effort=ctx.effort,
+            set_effort=self.set_effort,
             app_state=ctx.app_state,
             transient_notify=ctx.app_state.conversation.notify,
             open_transcript=self.open_transcript,

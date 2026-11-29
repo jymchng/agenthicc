@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Mapping
     from rich.console import Console
     from agenthicc.config import AgenthiccConfig
+    from agenthicc.effort import EffortState
     from agenthicc.commands.registry import UnifiedCommandRegistry
     from agenthicc.skills.loader import SkillDef
     from agenthicc.runners.reload import ReloadReport, ReloadSurface
@@ -168,6 +169,10 @@ class CommandContext:
     switch_model: "Callable[[ModelChoice], str] | None" = None
     #: Saves a provider/model as the default in the user configuration (TUX-05).
     save_model: "Callable[[ModelChoice], str] | None" = None
+    #: The session's ``--effort``, ``/effort`` and configured effort, for reporting (PRD-267).
+    effort: "EffortState | None" = None
+    #: Uses a validated effort from the next turn (PRD-267); TUI only.
+    set_effort: "Callable[[str], None] | None" = None
     #: The TUI's presentation state, for ``/status`` (TUX-02); TUI only.
     app_state: "AppState | None" = None
     #: Opens the transcript view: ``history``, ``logs`` or ``rewind`` (TUX-09); TUI only.

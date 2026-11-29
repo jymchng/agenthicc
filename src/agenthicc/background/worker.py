@@ -1385,6 +1385,7 @@ def _dispatch_background_command(
         mode_manager=session.mode_manager,
         terminal_manager=session.terminal_manager,
         set_pending_skill=skill_bodies.append,
+        effort=session.effort,
     )
     try:
         handled = CommandDispatcher(registry).dispatch(normalized, context)
