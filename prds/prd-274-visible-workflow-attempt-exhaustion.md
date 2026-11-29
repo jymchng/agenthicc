@@ -43,6 +43,22 @@ prose and never calls the phase's transition tool.
 
 So from the user's side: the agent says it is done, and the session goes idle.
 
+### 2.1 The same thing in real sessions
+
+From the owner's saved sessions (read only, 2026-11-29):
+
+| Observed | Value |
+|---|---|
+| Checkpoints recording a "never called" or "never reported" reason | 42 in `goal_flow`, and 22 more across `reconstruct_site`, `repo_builder`, `site_imitate`, `make_book`, `make_pdf_book`, `make_youtube_short` and `make_pdf_novel` |
+| Reminder turns sent to the model, in the five sessions that can be counted | 1,673 |
+| Of those, shown in the transcript as a message | 0 |
+| Conversation events of kind `error` or `system` that mention the reason, in the 14 `goal_flow` sessions | 0 |
+| How a paused run's stored transcript ends (one run inspected) | The agent's text, "Everything is confirmed green and the goal-5 (F7) work stands complete…", then `turn_complete` |
+
+That session had 187 turns and 30 user-message events. So the silent stop, the
+hidden reminders and the generic reach of the problem are all visible in real
+use, not only in the reproduction.
+
 ## 3. Why
 
 ### 3.1 Five attempts, then a silent return

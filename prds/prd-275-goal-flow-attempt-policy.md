@@ -41,6 +41,39 @@ Two things follow.
   interrupted halfway: it tells an agent with unfinished work to declare
   completion.
 
+## 1a. Evidence from real sessions
+
+Measured on 2026-11-29 from the owner's saved sessions (`/root/.agenthicc/sessions`,
+read only). 42 `goal_flow` runs in 14 sessions recorded a "phase never called
+its tool" reason: 30 in implement, 8 in verify, 2 each in clarify and
+decide_goals. Five of those sessions have journals new enough to tell a workflow
+turn from a reminder turn; the figures below are from those five.
+
+| Measure | Value |
+|---|---|
+| `goal_flow` turns | 3,448 |
+| Turns that were reminder turns ("Call `<tool>` now.") | 1,673, which is 49% |
+| Reminder turns in which the agent went on calling tools | 1,667 of 1,673 |
+| Runs of consecutive reminders: one, two, three, four | 742, 209, 87, 63 |
+| Runs of four (the budget used up) | 63 |
+| Of those, runs in which the agent was calling tools throughout | 63 of 63 |
+| Tool calls made inside those 63 exhausted runs | 6,033: about 24 per turn |
+
+What this shows:
+
+- **Half of all `goal_flow` turns begin with a reminder.** Ending a turn without
+  the transition tool is the normal case, not a rare lapse.
+- **The agent was working every time the budget ran out.** In none of the 63
+  exhaustions was it idle or only talking.
+- **About 24 tool calls per turn is the turn limit.** The implement phase allows
+  25 turns per attempt. This fits "the attempt ended because it hit its turn
+  limit mid-task", which is the case section 1 called possible. It is an
+  inference from the average, not a per-turn check.
+- So the reminder "Call goal_implemented(summary, files) now." is being sent,
+  again and again, to an agent that is in the middle of the work.
+
+This replaces the first item under "Not verified" below.
+
 ## 2. Proposal
 
 ### 2.1 Distinguish "forgot the tool" from "still working"
@@ -108,7 +141,9 @@ active, which are pending.
 
 ## 6. Not verified
 
-- That attempts are in practice being lost to turn limits during real work. The
-  mechanism allows it; no saved session was examined to count how often.
+- That each of those turns ended at its turn limit. The average of about 24
+  tool calls per turn fits a 25-turn limit; individual turns were not checked.
+- Nine of the 14 sessions have older journals without the field needed for this
+  count and are not in the table.
 - The resume behaviour in section 1.
 - No prototype was built.
