@@ -1053,6 +1053,11 @@ when it explains queued workers:
   ✓ Reviewer 1  3 findings in the scheduler                            0:31
 ```
 
+A worker whose provider request is being retried says so on its own row
+(`Rate limited (HTTP 429) · attempt 1 of 2`) until its next tool call or
+message; a worker's retries never add rows to the parent's transcript
+([Retries](tui.md#retries)).
+
 Each row has one normalized worker identity and a readable activity. At 64
 columns and wider, elapsed time and compact token counts are shown when they fit;
 otherwise metrics yield before identity and activity. At 40–63 columns, rows keep

@@ -140,6 +140,8 @@ class Glyphs:
     progress_half: str = "-"
     progress_track: str = "."
     """An empty cell of a progress bar."""
+    retry: str = "~"
+    """The mark of a retry episode: its live line and its summary row (PRD-277)."""
 
 
 UNICODE_GLYPHS = Glyphs(
@@ -175,6 +177,7 @@ UNICODE_GLYPHS = Glyphs(
     progress_fill="━",
     progress_half="╸",
     progress_track="─",
+    retry="⟳",
 )
 
 ASCII_GLYPHS = Glyphs(
@@ -207,6 +210,7 @@ ASCII_GLYPHS = Glyphs(
     progress_fill="=",
     progress_half="-",
     progress_track=".",
+    retry="~",
 )
 
 

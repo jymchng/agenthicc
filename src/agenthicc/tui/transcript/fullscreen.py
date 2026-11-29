@@ -32,6 +32,7 @@ from rich.segment import Segments
 from rich.text import Text
 
 from agenthicc.tui.conversation_store import AppState, ConversationEvent
+from agenthicc.tui.retry_episode import RETRY_EPISODE_KIND, closing_outcome
 from agenthicc.tui.theme import glyphs, key_arrows, style
 from agenthicc.tui.transcript.log import SearchJob
 from agenthicc.tui.transcript.sources import SessionLogSource
@@ -50,6 +51,8 @@ PaneAction = Literal[
 _WHEEL_ROWS = 3
 #: Events read per chunk when the exit transcript is printed.
 _DUMP_CHUNK = 256
+#: Items looked back over for a retry episode that was running when the pane began.
+_EPISODE_SCAN = 32
 #: Console prints kept (the oldest are dropped from the pane, not from the log).
 _MAX_NOTES = 500
 
@@ -119,6 +122,9 @@ class NotedSource:
 
     def refresh(self) -> int:
         return self.inner.refresh()
+
+    def revision(self) -> int:
+        return self.inner.revision()
 
     def rows(self, item: int, width: int, expanded: bool) -> list[Text]:
         self._sync()
@@ -289,9 +295,15 @@ class FullscreenLayout:
         *,
         ui: UISettings | None = None,
         on_scrolled: Callable[[bool], None] = lambda scrolled: None,
+        episode_running: bool = False,
     ) -> None:
         self.session_id = session_id
-        self.source = SessionLogSource(session_id, ui=ui)
+        #: A retry episode was collecting in the scrollback when the pane took
+        #: the screen, so its row has not been printed there.
+        self._episode_running = episode_running
+        # A retry episode that is still running is the live region's one line
+        # (PRD-277); the pane shows its row when it ends.
+        self.source = SessionLogSource(session_id, ui=ui, show_open_retries=False)
         self.noted = NotedSource(self.source)
         self.pane = PaneView(self.noted, keymap(), on_scrolled=on_scrolled)
         self.capture = ConsoleCapture(self.noted.note)
@@ -326,6 +338,17 @@ class FullscreenLayout:
                 events.append(event)
         return events
 
+    def _episode_running_before(self, first: int) -> int:
+        """The retry episode no event had closed before item *first*, or -1."""
+        index = self.source.index
+        for item in range(first - 1, max(-1, first - 1 - _EPISODE_SCAN), -1):
+            kind = index.kind(item)
+            if kind == RETRY_EPISODE_KIND:
+                return item
+            if closing_outcome(kind, {}) is not None:
+                return -1
+        return -1
+
     def print_exit_transcript(self, console: Console) -> int:
         """Print the pane's conversation to *console* in compact form; return the events printed.
 
@@ -342,6 +365,15 @@ class FullscreenLayout:
         )
         printed = 0
         cursor = first
+        # A retry episode that was running when the pane took the screen had
+        # printed no row yet (PRD-277). It is printed here when it has ended;
+        # one still running is the live region's line, and the scrollback
+        # prints its row when it ends.
+        running = self._episode_running_before(first) if self._episode_running else -1
+        straddling = self.source.event(running) if running >= 0 else None
+        if straddling is not None:
+            appender.print_events([straddling])
+            printed += 1
 
         def events_until(end: int) -> None:
             nonlocal cursor, printed

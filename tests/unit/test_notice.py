@@ -114,8 +114,6 @@ _NOTICE_EVENTS: dict[str, dict[str, object]] = {
     "announcement": {"text": "The approval request is ready."},
     "tool_recovery": {},
     "mcp_server_failure": {"text": "MCP server is unavailable; continuing.", "required": False},
-    "network_retry": {"attempt": 1, "max_retries": 5, "delay_s": 1.0, "status_code": 503},
-    "provider_recovery_retry": {"attempt": 2, "max_retries": 5, "delay_s": 1.0},
 }
 
 
@@ -158,7 +156,8 @@ def test_an_old_error_without_a_kind_renders_its_stored_message() -> None:
     assert console.export_text().splitlines() == [" ✗ Agent turn failed (TypeError)"]
 
 
-def test_retry_notices_keep_attempt_reason_and_detail_in_order() -> None:
+def test_a_retry_event_prints_no_notice_of_its_own() -> None:
+    """One retry is not a row (PRD-277): its episode's row is in ``test_retry_episode.py``."""
     console = _RecordingConsole()
     appender = ScrollBufferAppender(AppState.create(), console)
     appender._render_one(
@@ -176,15 +175,7 @@ def test_retry_notices_keep_attempt_reason_and_detail_in_order() -> None:
         )
     )
     appender._render_one(ConversationEvent("p", "provider_recovery_retry", {"attempt": 1}))
-    assert console.export_text().splitlines() == [
-        " ! Network issue · retry 2/5 in 1.0s",
-        "   Temporary network problem · HTTP 503",
-        "   The connection was interrupted.",
-        "",
-        " ! Provider request rejected · retry 1/1 in 0.0s",
-        "   provider rejected request",
-        "",
-    ]
+    assert console.printed == []
 
 
 def test_a_required_mcp_failure_is_an_error_and_an_optional_one_a_warning() -> None:

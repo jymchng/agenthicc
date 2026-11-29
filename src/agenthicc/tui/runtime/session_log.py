@@ -501,6 +501,41 @@ def load_older_transcript_page(
     )
 
 
+def load_transcript_span(
+    session_id: str,
+    start: int,
+    end: int,
+    *,
+    wanted: Callable[[bytes], bool],
+    max_bytes: int = 8 * MAX_TRANSCRIPT_PREVIEW_BYTES,
+) -> list[ConversationEvent]:
+    """Decode the *wanted* event lines between two line starts of a session's log.
+
+    The transcript view folds the retry events of one episode into one item
+    (PRD-277), so it reads a run of lines by its offsets. Only lines *wanted*
+    accepts are decoded, at most *max_bytes* are read, and a line the limit
+    cut is dropped.
+    """
+    try:
+        path = _checked_session_log_path(session_id)
+        with path.open("rb") as handle:
+            handle.seek(max(0, start))
+            raw = handle.read(max(0, min(end - start, max_bytes)))
+    except (OSError, RuntimeError, ValueError):
+        return []
+    lines = raw.split(b"\n")
+    if not raw.endswith(b"\n"):
+        lines = lines[:-1]
+    events: list[ConversationEvent] = []
+    for line in lines:
+        if not line.strip() or not wanted(line):
+            continue
+        event = _decode_event(line, rendered=False)
+        if event is not None:
+            events.append(event)
+    return events
+
+
 def load_transcript_entry(entry: TranscriptEntry) -> ConversationEvent | None:
     """Load one selected event's complete payload for explicit inspection.
 

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 
 from agenthicc.tui.tool_summary import ToolFamily, ToolPresentation, tool_presentation
 
-__all__ = ["activity_text", "retry_text", "tool_verb", "waiting_reason"]
+__all__ = ["activity_text", "tool_verb", "waiting_reason"]
 
 #: A tool's operation word → the verb of what it is doing now.
 _BY_OPERATION: Mapping[str, str] = {
@@ -79,8 +79,3 @@ def waiting_reason(kind: str, tool_name: str, *, workspace_access: bool = False)
         ToolFamily.WRITE: "approve a change",
         ToolFamily.WEB: "approve a web request",
     }.get(family, "approve a tool call")
-
-
-def retry_text(attempt: int, max_retries: int, seconds_left: int) -> str:
-    """``Retrying (2/5) in 8s``: the provider call failed and is scheduled again."""
-    return f"Retrying ({attempt}/{max_retries}) in {max(0, seconds_left)}s"

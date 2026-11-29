@@ -50,7 +50,14 @@ from agenthicc.tui.tool_summary import (
     summarize_call,
     tool_presentation,
 )
-from agenthicc.tui.conversation_store import RunningTool
+from agenthicc.tui.conversation_store import ConversationEvent, RunningTool
+from agenthicc.tui.retry_episode import (
+    RETRY_SETTLED_KIND,
+    RetryFolder,
+    gave_up_phrase,
+    retry_cause,
+    step_retry_text,
+)
 from agenthicc.tools.hooks import (
     AfterToolHookDecision,
     ErrorToolHookDecision,
@@ -375,9 +382,12 @@ def _network_retry_detail(exc: BaseException) -> str:
     if not raw:
         return ""
 
-    match = re.search(r"[\"']message[\"']\s*:\s*[\"']([^\"']+)[\"']", raw)
+    # The value ends at the quote that opened it: a repr quotes ``You've`` with
+    # double quotes, and stopping at the apostrophe kept only ``You`` (PRD-277).
+    match = re.search(r"[\"']message[\"']\s*:\s*([\"'])(.+?)(?<!\\)\1", raw)
     if match:
-        return match.group(1).strip()[:240]
+        message = match.group(2).strip()
+        return message if len(message) <= 240 else message[:239].rstrip() + "…"
 
     if len(raw) <= 160 and not any(
         marker in raw.casefold() for marker in ("provider=", "caused by:", "status_code=")
@@ -857,11 +867,13 @@ class _TurnRecoveryEventSink:
         conv_store: object | None,
         on_step_committed: Callable[[str], None],
         on_step_started: Callable[[str], None] | None = None,
+        on_step_retry: Callable[[float], None] | None = None,
     ) -> None:
         self._journal = journal
         self._conv_store = conv_store
         self._on_step_committed = on_step_committed
         self._on_step_started = on_step_started
+        self._on_step_retry = on_step_retry
 
     async def on_signal(self, signal: object) -> None:
         name = type(signal).__name__
@@ -880,15 +892,18 @@ class _TurnRecoveryEventSink:
             if self._on_step_started is not None:
                 self._on_step_started(step_id)
         elif name == "AgentStepRetryScheduled":
+            # The live retry line counts this retry; the event is the record, and
+            # the transcript folds it into the episode's one row (PRD-277).
+            if self._on_step_retry is not None:
+                self._on_step_retry(float(_optional_attribute(signal, "delay_s", 0.0) or 0.0))
             append_event = _optional_attribute(self._conv_store, "append_event", None)
             if callable(append_event):
                 append_event(
                     "system",
                     {
-                        "text": (
-                            "⟳ Provider step failed; retrying "
-                            f"({int(_optional_attribute(signal, 'retry_number', 0) or 0)}/"
-                            f"{int(_optional_attribute(signal, 'max_retries', 0) or 0)})…"
+                        "text": step_retry_text(
+                            int(_optional_attribute(signal, "retry_number", 0) or 0),
+                            int(_optional_attribute(signal, "max_retries", 0) or 0),
                         )
                     },
                 )
@@ -959,9 +974,9 @@ class AgentTurnRunner:
 
     _FILE_EDIT_TOOLS = frozenset({"write_file", "patch_file", "append_file"})
 
-    #: Transport retries the current turn scheduled, for the failure copy
-    #: ("retried 3 times", TUX-08); reset per turn by the retry boundary.
-    _transport_retries: int = 0
+    #: Folds the turn's own retry events, so the final failure states the
+    #: attempts and requests of the episode it ended (PRD-277); set per turn.
+    _retry_tally: RetryFolder | None = None
 
     def __init__(self, ctx: AgentTurnContext) -> None:
         self._ctx = ctx
@@ -1181,24 +1196,31 @@ class AgentTurnRunner:
         provider = _provider_attribute(self._transport_config(), "provider")
         return provider if isinstance(provider, str) and provider else "unknown"
 
-    def _failure_copy(self, exc: BaseException, metadata: Mapping[str, str | int]) -> FailureCopy:
-        """The TUX-08 kind and copy for a turn failure, from agenthicc's own values."""
+    def _failure_copy(
+        self, exc: BaseException, metadata: Mapping[str, str | int], *, now: float
+    ) -> FailureCopy:
+        """The TUX-08 kind and copy for a turn failure, from agenthicc's own values.
+
+        *now* is the time the failure is recorded at: a failure that was retried
+        first says how long the retry episode lasted up to it.
+        """
         provider = str(metadata.get("provider", "unknown"))
         if provider == "unknown":
-            configured = _provider_attribute(self._ctx.exec_cfg, "provider")
-            provider = _safe_provider_identifier(configured) or ""
+            provider = self._configured_provider()
         from agenthicc.runners.retry import _retry_after_seconds
         from agenthicc.tui.diagnostics import diagnostics_log_path
 
         timeout = _provider_attribute(self._transport_config(), "timeout")
         session_id = self._ctx.conversation_id
+        tally = self._retry_tally
+        episode = tally.pending("gave_up", ended_at=now) if tally is not None else None
         return failure_copy(
             classify_turn_failure(exc, provider),
             provider=provider,
             model=_safe_provider_identifier(self._model_id) or "",
             profile=str(metadata.get("profile", "")),
             exception_type=str(metadata.get("exception_type", "")),
-            retries=self._transport_retries,
+            gave_up=gave_up_phrase(episode) if episode is not None else "",
             retry_after_s=_retry_after_seconds(exc) or None,
             timeout_s=(
                 float(timeout)
@@ -3080,6 +3102,10 @@ class AgentTurnRunner:
         ]
         _step_sink: object | None = None
         _latest_safe_snapshot: object | None = None
+        # The turn's retry events, folded as the transcript folds them, so its
+        # final failure counts the episode it ended (PRD-277).
+        retry_tally = RetryFolder()
+        self._retry_tally = retry_tally
 
         async def _stream_once() -> None:
             local_turn: list[str] = []
@@ -3202,6 +3228,16 @@ class AgentTurnRunner:
                 # rather than append the message again.
                 _safe_snapshot_includes_user[0] = True
             async for chunk in stream:
+                if ctx.conv_store and ctx.conv_store.retry() is not None:
+                    # A chunk means the provider answered: a retry episode's
+                    # live line comes down and its row is settled (PRD-277).
+                    ctx.conv_store.end_retry()
+                if retry_tally.open:
+                    # The turn's own count settles with it, so a later failure
+                    # of this turn states its own episode and not this one too.
+                    retry_tally.feed(
+                        ConversationEvent(event_id="", kind=RETRY_SETTLED_KIND, payload={})
+                    )
                 if chunk.delta:
                     local_turn.append(chunk.delta)
                     _partial_stream_text.append(chunk.delta)
@@ -3286,6 +3322,7 @@ class AgentTurnRunner:
                 ctx.conv_store,
                 _advance_safe_step,
                 _begin_step,
+                self._note_step_retry,
             )
 
         def _reset_attempt_output() -> None:
@@ -3321,6 +3358,11 @@ class AgentTurnRunner:
 
         self._safe_snapshot_provider = lambda: _latest_safe_snapshot
         self._reset_attempt_output = _reset_attempt_output
+
+        def _tally_retry(event: ConversationEvent) -> None:
+            retry_tally.feed(event)
+
+        stop_retry_tally = ctx.conv_store.on_event(_tally_retry) if ctx.conv_store else None
 
         try:
             # A second preflight is needed only for old lauren-ai runtimes that
@@ -3448,8 +3490,11 @@ class AgentTurnRunner:
                     turn_id=self._intent_id,
                 )
                 # TUX-08: a fixed kind and agenthicc-written copy replace the
-                # exception; the redacted metadata stays alongside it.
-                failure = failure_payload(self._failure_copy(exc, metadata))
+                # exception; the redacted metadata stays alongside it. The copy
+                # and the event share one time, so the retry episode this
+                # failure ends lasts as long in both (PRD-277).
+                failed_at = time.time()
+                failure = failure_payload(self._failure_copy(exc, metadata, now=failed_at))
                 if missing_session_diagnostic is not None:
                     failure["message"] = "Provider session identity is missing"
                 if error_event_id is not None:
@@ -3458,7 +3503,9 @@ class AgentTurnRunner:
                 payload: dict[str, object] = {**metadata, **failure}
                 if missing_session_diagnostic is not None:
                     payload["detail"] = missing_session_diagnostic
-                ctx.conv_store.append_event("error", payload, event_id=error_event_id)
+                ctx.conv_store.append_event(
+                    "error", payload, event_id=error_event_id, timestamp=failed_at
+                )
             # Every exception that survives the provider-step retry policy must
             # cross the agent-turn boundary.  Workflow owners need the original
             # exception to finalize one durable pause for the already-attached
@@ -3480,6 +3527,8 @@ class AgentTurnRunner:
                 # close_turn() is idempotent — safe even when CancelledError path
                 # already called it above.
                 ctx.conv_store.close_turn()
+            if stop_retry_tally is not None:
+                stop_retry_tally()
             # PRD-129/156: only a natural provider run is completed.  Explicit
             # cancellation closes with an abort marker after rolling back the
             # incomplete message tail, while a hard process death leaves the
@@ -3536,7 +3585,6 @@ class AgentTurnRunner:
         from agenthicc.runners.retry import RetryConfig, run_with_transport_retry
 
         ctx = self._ctx
-        self._transport_retries = 0
         exec_cfg = _execution(ctx.exec_cfg)
         # agenthicc owns this boundary because lauren-ai releases without
         # provider-step retries still need to recover transient stream errors.
@@ -3590,26 +3638,71 @@ class AgentTurnRunner:
             checkpoint_provider=checkpoint_provider,
         )
 
+    def _configured_provider(self) -> str:
+        """The provider the execution settings name, for a transport that does not say."""
+        configured = _provider_attribute(self._ctx.exec_cfg, "provider")
+        return _safe_provider_identifier(configured) or ""
+
+    def _retry_provider(self) -> str:
+        """The provider a retry line names, as the final failure names it."""
+        label = _safe_provider_identifier(self._provider_label()) or "unknown"
+        return self._configured_provider() if label == "unknown" else label
+
+    def _begin_live_retry(
+        self,
+        kind: str,
+        payload: Mapping[str, object],
+        attempt: int,
+        max_retries: int,
+        delay: float,
+    ) -> None:
+        """Start or update the live retry line from the event that records the attempt.
+
+        The line and the transcript's row read the cause from the same payload,
+        so the two cannot name different failures.
+        """
+        store = self._ctx.conv_store
+        if store is None:
+            return
+        status = payload.get("status_code")
+        store.begin_retry(
+            attempt,
+            max_retries,
+            delay,
+            cause=retry_cause(kind, payload),
+            provider=self._retry_provider(),
+            status_code=status
+            if isinstance(status, int) and not isinstance(status, bool)
+            else None,
+        )
+
+    def _note_step_retry(self, delay: float) -> None:
+        """A provider-step retry was scheduled: count it on the live retry line."""
+        store = self._ctx.conv_store
+        if store is not None:
+            store.begin_step_retry(delay, provider=self._retry_provider())
+
     async def _emit_retry(
         self, attempt: int, max_retries: int, delay: float, exc: BaseException
     ) -> None:
-        """Observability + user notification for a scheduled transport retry."""
+        """Observability + user notification for a scheduled transport retry.
+
+        The event is the durable record of the attempt. The live region shows
+        the episode as one updating line, and the transcript folds the events
+        into one row when it ends (PRD-277).
+        """
         ctx = self._ctx
-        # Counted for the final failure's copy ("retried 3 times", TUX-08).
-        self._transport_retries = attempt
         if ctx.conv_store is not None:
-            ctx.conv_store.begin_retry(attempt, max_retries, delay)
-            ctx.conv_store.append_event(
-                "network_retry",
-                {
-                    "attempt": attempt,
-                    "max_retries": max_retries,
-                    "delay_s": delay,
-                    "reason": _network_retry_reason(exc),
-                    "detail": _network_retry_detail(exc),
-                    "status_code": _http_status_code(exc),
-                },
-            )
+            payload: dict[str, object] = {
+                "attempt": attempt,
+                "max_retries": max_retries,
+                "delay_s": delay,
+                "reason": _network_retry_reason(exc),
+                "detail": _network_retry_detail(exc),
+                "status_code": _http_status_code(exc),
+            }
+            self._begin_live_retry("network_retry", payload, attempt, max_retries, delay)
+            ctx.conv_store.append_event("network_retry", payload)
         import logging as _logging
 
         # The scroll appender is the user-facing notification surface. Keep
@@ -3657,7 +3750,7 @@ class AgentTurnRunner:
             "category": "irrecoverable_provider",
         }
         if ctx.conv_store is not None:
-            ctx.conv_store.begin_retry(attempt, max_retries, delay)
+            self._begin_live_retry("provider_recovery_retry", payload, attempt, max_retries, delay)
             ctx.conv_store.append_event(
                 "provider_recovery_retry",
                 payload,

@@ -9,6 +9,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — the retries of a provider request are one live line and one row (PRD-277)
+
+- **One line while it lasts.** A turn that hit a rate limit used to print a three-line
+  `Network issue · retry 7/10` notice for each transport retry and a `Provider step failed;
+  retrying (k/N)` row for each provider-step retry inside it: about 240 lines for ten attempts.
+  The episode is now one row under the transcript that updates in place,
+  `⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s`. The wait counts
+  down, a ring turns while the request is out, and `4 quick retries` counts the provider-step
+  retries of the attempt. The status line's state segment reads `Retrying`; it no longer carries
+  `Retrying (2/5) in 8s`.
+- **One row after.** `⟳ Rate limited by openai · recovered after 3 retries (2m 41s)`,
+  `· gave up after 10 attempts (17m 15s, 121 requests)` or `· stopped by you after 4 retries`.
+  One retry that worked in under five seconds leaves no row. `/details verbose`, and Enter on the
+  episode in the transcript view, list each attempt with its time, HTTP status, wait and quick
+  retries, and the provider's message once.
+- **It says what it is.** The heading comes from the HTTP status and the failure kinds: a 429 is
+  `Rate limited`, a 5xx `overloaded`, a timeout `did not answer in time`. `Network issue` heads a
+  connection error and nothing else.
+- **The final count is the episode's.** `Rate limited by openai; retried 10 times.` counted only
+  the transport retries. A failure that was retried first now reads `Rate limited by openai; gave
+  up after 10 attempts over 17m 15s (121 requests).`, for any failure kind, counted from the same
+  events as the row above it. The action line is unchanged.
+- **No fragment of the provider's message.** The message stored on a retry event was cut at the
+  first quote character, so `"You've exceeded your quota"` was stored as `You`. It is now taken
+  whole (240 characters, then an ellipsis), and a one-word message is never shown.
+- **Every transcript folds the same way.** A resumed session's replay, the transcript view, the
+  fullscreen pane and the agents hub's transcript show the episode's row; the hub's peek panel
+  adds a `retry` line and its Activity column shows where a running session's episode stands. A
+  subagent worker's retry shows on its own panel row. A log written by an older release folds
+  too, because folding happens when a transcript is drawn; its stored failure message keeps the
+  old count, and the row above it states the attempts and requests.
+- **Without animation.** With `reduced_motion` or `screen_reader` the line has no ring, no
+  countdown and no quick-retry count. It ends in `next try at 10:21:13 AM` and changes only when
+  the attempt does; a screen reader hears each attempt once.
+- **The events are unchanged.** `network_retry`, `provider_recovery_retry` and the provider-step
+  `system` text are still written one per retry, with the payloads they had, and the kernel still
+  receives `TransportRetryScheduled` and `ProviderRecoveryRetryScheduled`. Headless and background
+  output emit what they emitted; the failure message they carry is the corrected one.
+- **For extension authors.** `ConversationStore.begin_retry` now takes `cause=` (a
+  `tui.retry_episode.RetryCause`), `provider=` and `status_code=`, `RetryNotice` carries them with
+  `quick_retries` and `next_try_at`, and the notice lasts until `end_retry()` instead of ending
+  with its countdown. `tui.activity.retry_text` is removed. `failure_copy(retries=)` is replaced
+  by `failure_copy(gave_up=)`. `network_retry` and `provider_recovery_retry` no longer have
+  scrollback renderers; `retry_episode` does.
+
 ### Removed — code no session could reach (ARCH-01)
 
 - **Unreachable modules.** `tools/tui_screenshot.py` (a tool no tool list offered), the S3 and

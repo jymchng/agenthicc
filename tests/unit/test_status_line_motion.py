@@ -16,8 +16,9 @@ from rich.text import Text
 from agenthicc.config import UISettings
 from agenthicc.subagents.pool import SubagentPoolState, WorkerState
 from agenthicc.tools.approval import ApprovalRequest
-from agenthicc.tui.activity import retry_text, tool_verb, waiting_reason
+from agenthicc.tui.activity import tool_verb, waiting_reason
 from agenthicc.tui.conversation_store import AppState, RunningTool
+from agenthicc.tui.retry_episode import RetryCause
 from agenthicc.tui.theme import glyphs
 from agenthicc.tui.tool_summary import tool_presentation
 from agenthicc.tui.workspace.components import StatusLine
@@ -121,31 +122,16 @@ def test_subagent_workers_read_as_working_with_n_agents() -> None:
     assert "npm test" not in _line(state)
 
 
-def test_a_scheduled_provider_retry_counts_down() -> None:
+def test_a_running_retry_reads_retrying_and_no_more() -> None:
+    """The live retry line carries the attempt and the countdown (PRD-277)."""
     state = _state()
     conv = state.conversation
     conv.begin_turn("agent", "t1")
-    conv.begin_retry(2, 5, 8.0)
-    assert retry_text(2, 5, 8) == "Retrying (2/5) in 8s"
-    assert "Retrying (2/5) in" in _line(state)
+    conv.begin_retry(2, 5, 8.0, cause=RetryCause.RATE_LIMITED, provider="openai")
+    line = Text.from_markup(_line(state)).plain
+    assert "Retrying" in line and "(2/5)" not in line and "8s" not in line
     conv.close_turn()
     assert "Retrying" not in _line(state)
-    assert conv.retry() is None
-
-
-def test_the_retry_countdown_ends_with_its_delay(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = [100.0]
-    monkeypatch.setattr("agenthicc.tui.conversation_store.time.monotonic", lambda: clock[0])
-    state = _state()
-    conv = state.conversation
-    conv.begin_turn("agent", "t1")
-    conv.begin_retry(1, 3, 2.0)
-    assert conv.retry() is not None and conv.retry().seconds_left == 2
-    clock[0] = 101.2
-    conv.tick()
-    assert conv.retry() is not None and conv.retry().seconds_left == 1
-    clock[0] = 102.5
-    conv.tick()
     assert conv.retry() is None
 
 

@@ -26,12 +26,19 @@ from rich.console import Console
 from rich.text import Text
 
 from agenthicc.tui.conversation_store import ConversationEvent
+from agenthicc.tui.retry_episode import (
+    RETRY_EPISODE_KIND,
+    RetryEpisode,
+    closing_outcome,
+    fold_retry_events,
+)
 from agenthicc.tui.runtime.session_log import (
     TranscriptCursor,
     TranscriptEntry,
     get_session_log_path,
     load_older_transcript_page,
     load_transcript_entry,
+    load_transcript_span,
 )
 from agenthicc.tui.theme import palette
 from agenthicc.tui.transcript.log import (
@@ -41,9 +48,10 @@ from agenthicc.tui.transcript.log import (
     LogFormat,
     LogIndex,
     SearchJob,
+    is_retry_line,
 )
 from agenthicc.tui.transcript.render import EventRenderer
-from agenthicc.tui.transcript.text import plain_text
+from agenthicc.tui.transcript.text import matches, plain_text
 from agenthicc.tui.workspace.appender import USER_BAND_LINES
 
 if TYPE_CHECKING:
@@ -71,6 +79,8 @@ _WORKER_PAUSE_S = 0.0005
 _LINE_BYTES = 64 * 1024
 
 _EXPANDABLE = frozenset({"tool_complete", "file_modified"})
+#: Items looked at after a retry episode for the event that says how it ended.
+_CLOSING_SCAN = 32
 
 
 class TranscriptSource(Protocol):
@@ -93,6 +103,10 @@ class TranscriptSource(Protocol):
 
     def refresh(self) -> int:
         """Pick up items appended since; return how many."""
+        ...
+
+    def revision(self) -> int:
+        """A number that changes when an item already counted reads differently."""
         ...
 
     def rows(self, item: int, width: int, expanded: bool) -> list[Text]: ...
@@ -128,6 +142,10 @@ class TranscriptSource(Protocol):
 
 def _noop() -> None:
     return None
+
+
+def _any_line(line: bytes) -> bool:
+    return True
 
 
 class _IndexedSource:
@@ -171,6 +189,9 @@ class _IndexedSource:
             return 0
         return self.index.scan(limit=FOLLOW_BYTES)
 
+    def revision(self) -> int:
+        return self.index.revision
+
     def turn_items(self) -> Sequence[int]:
         return self.index.turn_items
 
@@ -202,12 +223,16 @@ class _IndexedSource:
 
         def run() -> None:
             self._ready.wait()
-            job.hits = self.index.search(query, job.cancel, pause_s=_WORKER_PAUSE_S)
+            job.hits = self._hits(query, job.cancel)
             job.done = not job.cancel.is_set()
             self.on_change()
 
         threading.Thread(target=run, name="transcript-search", daemon=True).start()
         return job
+
+    def _hits(self, query: str, cancel: threading.Event) -> list[int]:
+        """The items that match *query* (on the search's worker thread)."""
+        return self.index.search(query, cancel, pause_s=_WORKER_PAUSE_S)
 
     def cancel_search(self) -> None:
         job, self._job = self._job, None
@@ -225,10 +250,22 @@ class SessionLogSource(_IndexedSource):
 
     has_turns = True
 
-    def __init__(self, session_id: str, *, ui: UISettings | None = None, title: str = "") -> None:
+    def __init__(
+        self,
+        session_id: str,
+        *,
+        ui: UISettings | None = None,
+        title: str = "",
+        show_open_retries: bool = True,
+    ) -> None:
         self.session_id = session_id
         self._renderer = EventRenderer(ui)
         self._windows: OrderedDict[int, TranscriptEntry] = OrderedDict()
+        #: Whether a retry episode nothing has closed yet is an item with a row.
+        #: The fullscreen pane says no: the live region under it shows that one.
+        self._show_open_retries = show_open_retries
+        #: A retry-episode item → the index revision it was folded at, and its event.
+        self._episodes: dict[int, tuple[int, ConversationEvent | None]] = {}
         super().__init__(get_session_log_path(session_id), EVENT_FORMAT, title)
 
     # ── windows ──────────────────────────────────────────────────────────────
@@ -267,7 +304,13 @@ class SessionLogSource(_IndexedSource):
         return None
 
     def event(self, item: int, *, full: bool = False) -> ConversationEvent | None:
-        """The event of *item*; with *full* a record too large for a window is read whole."""
+        """The event of *item*; with *full* a record too large for a window is read whole.
+
+        A retry episode's item is the presentation-only ``retry_episode`` event
+        its retry lines fold into (PRD-277), or ``None`` when it leaves no row.
+        """
+        if self._is_episode(item):
+            return self._episode_event(item)
         entry = self.entry(item)
         if entry is None:
             return None
@@ -275,16 +318,87 @@ class SessionLogSource(_IndexedSource):
             return load_transcript_entry(entry) or entry.event
         return entry.event
 
+    # ── retry episodes (PRD-277) ─────────────────────────────────────────────
+
+    def _is_episode(self, item: int) -> bool:
+        return 0 <= item < self.index.count and self.index.kind(item) == RETRY_EPISODE_KIND
+
+    def _episode_event(self, item: int) -> ConversationEvent | None:
+        """The episode of *item*, folded from its retry lines and the event that closed it."""
+        index = self.index
+        revision = index.revision
+        cached = self._episodes.get(item)
+        if cached is not None and cached[0] == revision:
+            return cached[1]
+        retries = load_transcript_span(
+            self.session_id,
+            index.starts[item],
+            index.episode_ends.get(item, index.ends[item]),
+            wanted=is_retry_line,
+        )
+        closing = self._closing_event(item)
+        folded = fold_retry_events([*retries, *([closing] if closing is not None else [])])
+        event = next((found for found in folded if found.kind == RETRY_EPISODE_KIND), None)
+        if event is not None and not self._show_open_retries:
+            episode = event.payload.get("episode")
+            if isinstance(episode, RetryEpisode) and episode.outcome == "open":
+                event = None
+        if len(self._episodes) > _WINDOWS_KEPT:
+            self._episodes.clear()
+        self._episodes[item] = (revision, event)
+        return event
+
+    def _closing_event(self, item: int) -> ConversationEvent | None:
+        """The first event after the episode of *item* that says how it ended.
+
+        Read straight from the log, without the windows the view keeps, so a
+        search can fold an episode on its worker thread. Only a failure and a
+        turn's end say more than their kind; any other event stands as its kind.
+        """
+        index = self.index
+        for later in range(item + 1, min(index.count, item + 1 + _CLOSING_SCAN)):
+            kind = index.kind(later)
+            if closing_outcome(kind, {}) is None:
+                continue
+            if kind in ("error", "turn_complete"):
+                stored = load_transcript_span(
+                    self.session_id, index.starts[later], index.ends[later], wanted=_any_line
+                )
+                if stored:
+                    return stored[0]
+            return ConversationEvent(event_id="", kind=kind, payload={}, timestamp=0.0)
+        return None
+
+    def _hits(self, query: str, cancel: threading.Event) -> list[int]:
+        """Search finds an episode by what its row and its attempts say, as copy does."""
+        hits = super()._hits(query, cancel)
+        episodes = list(self.index.episode_ends)
+        if not episodes:
+            return hits
+        shown = {
+            item
+            for item in episodes
+            if not cancel.is_set() and matches(query, self.plain_text(item))
+        }
+        folded = set(episodes)
+        return sorted({hit for hit in hits if hit not in folded} | shown)
+
     # ── what the view asks ───────────────────────────────────────────────────
 
     def rows(self, item: int, width: int, expanded: bool) -> list[Text]:
         event = self.event(item, full=expanded)
         if event is None:
+            if self._is_episode(item):
+                # An episode that leaves no row (one instant retry) is an empty item.
+                return []
             return [Text("(this event could not be read)", style=palette().muted)]
         return self._renderer.rows(event, width, expanded=expanded)
 
     def can_expand(self, item: int) -> bool:
         kind = self.index.kind(item)
+        if kind == RETRY_EPISODE_KIND:
+            # Enter lists each attempt: its time, status and wait.
+            return self._episode_event(item) is not None
         if kind == "user_message":
             # A long paste is condensed to a few lines in the row; Enter shows it whole.
             text = self.user_text(item)
@@ -380,6 +494,9 @@ class DocumentSource:
     def refresh(self) -> int:
         return 0
 
+    def revision(self) -> int:
+        return 0
+
     def rows(self, item: int, width: int, expanded: bool) -> list[Text]:
         return [self._rows[item].copy()] if 0 <= item < len(self._rows) else []
 
@@ -409,8 +526,6 @@ class DocumentSource:
         return -1
 
     def start_search(self, query: str) -> SearchJob:
-        from agenthicc.tui.transcript.text import matches
-
         job = SearchJob(query)
         job.hits = [i for i, row in enumerate(self._rows) if matches(query, row.plain)]
         job.done = True

@@ -1493,13 +1493,16 @@ async def test_hosted_pool_keeps_the_retry_budget_during_handoff(
         run_with_retry = retry.run_with_transport_retry
 
         async def observe_attempt(turn, **options):
-            if options.get("on_retry") is not None:
+            if "checkpoint_provider" in options:  # the main agent's own turn
                 return await run_with_retry(turn, **options)
+            # The worker's call: its retry goes to its panel row (PRD-277).
+            panel_row = options.pop("on_retry")
 
             async def on_retry(
                 attempt: int, limit: int, delay: float, error: BaseException
             ) -> None:
                 assert limit == 2 and delay >= 0 and isinstance(error, TransientTransportError)
+                panel_row(attempt, limit, delay, error)
                 observed_retries.append(attempt)
                 at_backoff.set()
                 await continue_backoff.wait()
