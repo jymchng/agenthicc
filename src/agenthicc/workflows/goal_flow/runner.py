@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Awaitable, Literal, cast
 
 from agenthicc.tools.base import ToolLike
 from agenthicc.workflows.code_plan.runner import CodePlanRunner
+from agenthicc.workflows.phase_lifecycle import announce_phase_retry, phase_exhausted_reason
 from agenthicc.workflows.plugin import PhaseSpec, WorkflowParams, WorkflowPlugin
 
 # Cache-contract boundary: the inherited ``run_phase`` calls
@@ -1823,11 +1824,22 @@ class GoalFlowRunner(CodePlanRunner):
                 f"completing goal {index + 1}"
             )
 
+    def _announce_retry(self, phase: str, attempt: int, expected_tool: str) -> None:
+        """Show a retried attempt of *phase* in the transcript (PRD-274)."""
+        announce_phase_retry(
+            self._cfg.conv_store,
+            phase=phase,
+            attempt=attempt,
+            max_attempts=_MAX_ATTEMPTS,
+            expected_tool=expected_tool,
+        )
+
     # ------------------------------------------------------------- state steps
     async def _clarify(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
         """Loop until complete_clarification fires; return DECIDE_GOALS or FAILED."""
         self._active_phase_name = "clarify"
         for attempt in range(1, _MAX_ATTEMPTS + 1):
+            self._announce_retry("clarify", attempt, "complete_clarification")
             event: asyncio.Event = asyncio.Event()
             data: dict[str, str] = {}
             await self.run_phase(
@@ -1851,13 +1863,14 @@ class GoalFlowRunner(CodePlanRunner):
                 ctx.clarification_notes = data["notes"]
                 return GoalState.DECIDE_GOALS
 
-        ctx.fail_reason = "clarify phase never called complete_clarification()"
+        ctx.fail_reason = phase_exhausted_reason("clarify", "complete_clarification", _MAX_ATTEMPTS)
         return GoalState.FAILED
 
     async def _decide_goals(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
         """Loop until finalize_goals fires; return IMPLEMENT_GOAL or FAILED."""
         self._active_phase_name = "decide_goals"
         for attempt in range(1, _MAX_ATTEMPTS + 1):
+            self._announce_retry("decide-goals", attempt, "finalize_goals")
             event: asyncio.Event = asyncio.Event()
             data: dict[str, list[str]] = {}
             await self.run_phase(
@@ -1883,7 +1896,7 @@ class GoalFlowRunner(CodePlanRunner):
                 ctx.initialize_goals(data["goals"])
                 return GoalState.IMPLEMENT_GOAL
 
-        ctx.fail_reason = "decide-goals phase never called finalize_goals()"
+        ctx.fail_reason = phase_exhausted_reason("decide-goals", "finalize_goals", _MAX_ATTEMPTS)
         return GoalState.FAILED
 
     async def _implement_goal(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
@@ -1900,6 +1913,7 @@ class GoalFlowRunner(CodePlanRunner):
         ctx._sync_legacy_views()
         idx = ctx.goal_records.index(record)
         for attempt in range(1, _MAX_ATTEMPTS + 1):
+            self._announce_retry("implement", attempt, "goal_implemented")
             event: asyncio.Event = asyncio.Event()
             data: dict[str, object] = {}
             current_goal = record.text
@@ -1966,7 +1980,7 @@ class GoalFlowRunner(CodePlanRunner):
                 ctx._sync_legacy_views()
                 return GoalState.VERIFY_GOAL
 
-        ctx.fail_reason = "implement phase never called goal_implemented()"
+        ctx.fail_reason = phase_exhausted_reason("implement", "goal_implemented", _MAX_ATTEMPTS)
         return GoalState.FAILED
 
     async def _verify_goal(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
@@ -1981,6 +1995,7 @@ class GoalFlowRunner(CodePlanRunner):
             return GoalState.FAILED
         idx = ctx.goal_records.index(record)
         for attempt in range(1, _MAX_ATTEMPTS + 1):
+            self._announce_retry("verify", attempt, "verify_goal")
             event: asyncio.Event = asyncio.Event()
             data: dict[str, object] = {}
             current_goal = record.text
@@ -2054,7 +2069,7 @@ class GoalFlowRunner(CodePlanRunner):
                 self._checkpoint_completed_goal(ctx, record.goal_id, next_state)
                 return next_state
 
-        ctx.fail_reason = "verify phase never called verify_goal()"
+        ctx.fail_reason = phase_exhausted_reason("verify", "verify_goal", _MAX_ATTEMPTS)
         return GoalState.FAILED
 
     async def _summarize(
@@ -2068,6 +2083,7 @@ class GoalFlowRunner(CodePlanRunner):
             ctx.fail_reason = "summarize phase reached with pending, postponed, or active goals"
             return GoalState.FAILED
         for attempt in range(1, _MAX_ATTEMPTS + 1):
+            self._announce_retry("summarize", attempt, "complete_workflow")
             event: asyncio.Event = asyncio.Event()
             data: dict[str, object] = {}
             goals_block = "\n".join(
@@ -2109,7 +2125,7 @@ class GoalFlowRunner(CodePlanRunner):
                     ctx.files_affected = [str(f) for f in files]
                 return GoalState.COMPLETE
 
-        ctx.fail_reason = "summarize phase never called complete_workflow()"
+        ctx.fail_reason = phase_exhausted_reason("summarize", "complete_workflow", _MAX_ATTEMPTS)
         return GoalState.FAILED
 
 
