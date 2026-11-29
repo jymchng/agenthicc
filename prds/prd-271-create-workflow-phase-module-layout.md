@@ -1,9 +1,9 @@
 ---
 title: "PRD-271: create_workflow Authors One Module per Phase, Not One Large runner.py"
 status: Proposed
-version: 0.1.0
+version: 0.2.0
 created: 2026-11-29
-scope: "the package layout create_workflow instructs, templates, and validates for a generated workflow: where phase prompts, transition tools, gates and phase methods live, and how large one file may be"
+scope: "the package layout create_workflow instructs for a generated workflow: where phase prompts, transition tools, gates and phase methods live. A change to prompts and the example only; no validator rule"
 related_prds:
   - PRD-262 # Canonical package authoring
   - PRD-263 # Patch-oriented repair (proposed; depends on small files)
@@ -76,7 +76,7 @@ Nothing mentions a per-phase module. The only sibling file named is `tools.py`.
 ### 2.3 What already works (measured)
 
 The shipped template was written to a package and validated with the settings
-`create_workflow` itself uses (`strict_cache_contract=True`, `authored=True`).
+`create_workflow` itself already uses today.
 Then it was split mechanically: the tool factories to `tools.py`, each phase
 method's body to `phases/<name>.py` as a function the method delegates to.
 
@@ -91,8 +91,8 @@ plugin as a temporary package so relative imports work, and
 over all of them joined together. No rule requires a symbol to be in
 `runner.py` except the entry point itself.
 
-So no engine change is needed. The change is to instructions, the template and
-one new validator rule.
+So no engine change and no validator change is needed. The change is to the
+instructions and the example the author copies.
 
 ### 2.4 Why the size matters in practice
 
@@ -109,6 +109,9 @@ one new validator rule.
   context.
 - **Review.** A validation error names a file; in a monolith that locates
   nothing.
+
+These are reasons to ask for the split. They are not reasons to enforce it
+(section 3.4).
 
 ## 3. Design
 
@@ -152,27 +155,23 @@ a time, then `runner.py` last. Each file fits in one or two `write_file` calls.
 Order matters for recovery: after an interrupted generation the files on disk
 are whole modules, not a prefix of one.
 
-### 3.3 Template and example
+### 3.3 The example the author copies
 
-`show_workflow_template` returns the package: a mapping of path to source for
-the split layout, validated in CI exactly as the single file is today. The
-existing test that validates the template keeps running against it.
+`show_workflow_template` returns the split package (a mapping of path to source)
+instead of one 627-line file. An author copies what it is shown, so the example
+matters as much as the prose.
 
-### 3.4 A size budget in the validator
+### 3.4 No enforcement
 
-A new check in `validation.py`, reported under its own category so it can never
-be confused with a correctness failure:
+The owner's decision (2026-11-29): the prompts are sufficient.
 
-| Condition | Result |
-|---|---|
-| Any authored `.py` file over 800 lines | Warning naming the file and its largest definitions |
-| `runner.py` over 600 lines | Warning |
-| Any authored `.py` file over 1,500 lines | Error in strict (authored) mode |
-| A phase in the plugin's `phases` with no `phases/<name>.py` | Warning in strict mode |
+- No size limit, no layout rule and no new strict mode in `validation.py`.
+- Generated workflows do not go through CI and are not expected to.
+- `runner.py` must still be present. That is already required by the loader and
+  by the existing validator, and does not change.
 
-The numbers are proposals; section 6 asks for a decision. They are limits on
-what `create_workflow` will publish, not on what the loader will load: an
-existing or hand-written workflow of any size keeps working.
+A package that ignores the layout and puts everything in `runner.py` still
+validates and publishes, as it does today.
 
 ### 3.5 Documentation
 
@@ -189,36 +188,42 @@ describe the layout, and the chunked-append paragraph is removed.
 
 ## 5. Acceptance criteria
 
-1. No prompt, guide, template or tool output in `create_workflow` tells the
-   author to put phases, tools or prompts in `runner.py`.
-2. The template package validates in strict authored mode, in CI.
-3. A generated package whose `runner.py` exceeds the error threshold is rejected
-   with a message naming the file and the definitions to move.
-4. A package with one module per phase and a `runner.py` under the warning
-   threshold produces no layout warning.
-5. A resumed generation after an interruption continues from whole files.
-6. `make_youtube_short` and every built-in workflow still load and validate
-   outside strict authored mode.
-7. An end-to-end authoring run with a scripted model produces the split layout
-   and publishes.
+1. No prompt, guide, example or tool output in `create_workflow` tells the
+   author to put phases, tools or prompts in `runner.py`. They tell it to write
+   each phase in its own module that `runner.py` imports.
+2. The generation prompt no longer prescribes chunked appends to `runner.py`.
+3. `show_workflow_template` returns the multi-file package, and that package
+   still passes the existing validation, unchanged.
+4. `runner.py` remains the required entry point.
+5. `validation.py` gains no size, layout or strictness rule.
+6. `make_youtube_short` and every built-in workflow load and validate exactly as
+   before.
 
-## 6. Decisions for the owner
+## 6. Decisions
+
+Decided by the owner on 2026-11-29:
+
+| Question | Decision |
+|---|---|
+| Enforce the layout in the validator? | No. Prompts only |
+| A strict mode or size budget? | No |
+| Do generated workflows run in CI? | No, and they are not expected to |
+| Is `runner.py` still required? | Yes |
+
+Still open:
 
 | Decision | Options | Recommendation |
 |---|---|---|
-| Thresholds | The numbers in 3.4, or others | Start with warnings only for one release, then turn on the error |
-| Is the per-phase module mandatory? | Required; or recommended with the size budget as the only hard rule | Recommended plus size budget. A three-phase workflow with tiny phases does not need five files |
 | Prompts in the phase module or in `contract.py`? | With the phase; or all together | With the phase: a prompt changes with its tools |
-| Migrate `make_youtube_short`? | Leave; or a follow-up authoring run | Leave. It is the owner's workflow; offer it as the first real test of repair once PRD-263 lands |
+| Migrate `make_youtube_short`? | Leave; or a follow-up authoring run | Leave. It is the owner's workflow |
 
 ## 7. Risks
 
 | Risk | Mitigation |
 |---|---|
-| A stricter validator rejects packages that pass today | Warnings first; errors only in strict authored mode |
+| The model ignores the instruction and still writes one large file | Accepted. The example shows the split layout, which is the strongest signal an author gets; nothing rejects the package |
 | More files means more `write_file` calls | Fewer in total than the chunked appends they replace, and each is independent |
-| Circular imports between `runner.py` and phase modules | Phase modules receive the runner as an argument and import `state.py`, never `runner.py`; the template shows it |
-| The model ignores the layout | The size budget is the enforcement; PRD-272's phase plan makes the expected file list explicit |
+| Circular imports between `runner.py` and phase modules | Phase modules receive the runner as an argument and import `state.py`, never `runner.py`; the example shows it |
 
 ## 8. Not verified
 
@@ -227,4 +232,4 @@ describe the layout, and the chunked-append paragraph is removed.
 - The split experiment used the three-phase template. A workflow with
   cross-phase gates may need shared helpers in a `gates.py`; the contract allows
   it but no example was built.
-- That `make_youtube_short` would validate in strict mode today, in any layout.
+- Whether `make_youtube_short` passes today's validation, in any layout.

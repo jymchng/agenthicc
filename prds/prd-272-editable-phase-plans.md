@@ -122,6 +122,8 @@ This is why Part A is worth doing, and why it belongs with PRD-271:
 2. **Mechanical conformance.** The validator compares the generated plugin's
    `PhaseSpec` list and edges with the plan. "Matches the design" stops being a
    model's reading of prose.
+   This compares phases and edges, which the validator already inspects. It is
+   not a file-layout rule: PRD-271 leaves layout to the prompts.
 3. **Targeted repair.** A validation failure is attributed to a phase record, so
    repair rewrites one module.
 4. **Editing an existing workflow.** The same tools let an author open a
