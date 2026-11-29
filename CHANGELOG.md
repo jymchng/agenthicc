@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed — code no session could reach (ARCH-01)
+
+- **Unreachable modules.** `tools/tui_screenshot.py` (a tool no tool list offered), the S3 and
+  Pyodide filesystem backends with the router that would have selected them (nothing installed
+  it; filesystem tools always use the local backend built from the workspace policy), and the
+  unused `tui/menu.py` and `tui/reactive.py`. No tool, command, workflow, event or configuration
+  key changed.
+- **Unreferenced functions.** Twenty-three functions and methods with no caller, test or
+  documentation.
+- **`coverage.json`** is no longer tracked.
+
 ### Changed — a backgrounded command tells the agent it will be notified (PRD-270)
 
 - **The receipt states the contract.** The result of a `background: true` call and the receipt of a
