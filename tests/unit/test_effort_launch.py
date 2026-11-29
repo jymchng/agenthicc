@@ -365,3 +365,60 @@ async def test_prd267_a_damaged_flag_fails_the_session_with_one_bounded_line(
     with pytest.raises(ValueError, match=r"^--effort: ") as caught:
         await _session("custom:a b")
     assert "\n" not in str(caught.value)
+
+
+# ── the hosted terminal ───────────────────────────────────────────────────────
+
+
+def test_prd267_the_hosted_terminal_wire_carries_the_flag() -> None:
+    from agenthicc.runners.hosted_session import _cli_wire
+
+    assert _cli_wire(CLIContext(effort="custom:Ultra"))["effort"] == "custom:Ultra"
+    assert _cli_wire(CLIContext())["effort"] is None
+
+
+async def test_prd267_a_hosted_live_handoff_carries_the_flag_not_the_session_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agenthicc.cli.context import CLIFlags
+    from agenthicc.effort import EffortState
+    from agenthicc.runners.hosted_view import HostedView, _View
+
+    monkeypatch.setattr("agenthicc.background.integration._last_user_text", lambda _s: "carry on")
+    seen: list[LaunchSpec] = []
+
+    class _Supervisor:
+        def prepare_live_handoff(self, lease: object, record: object, **kwargs: object) -> None:
+            launch = kwargs["launch"]
+            assert isinstance(launch, LaunchSpec)
+            seen.append(launch)
+            raise OSError("stop after the launch is built")
+
+        def reconcile_live_handoff(self, lease: object, **kwargs: object) -> None:
+            return None  # nothing to reconcile: the OSError propagates and ends the detach
+
+    ctx = SimpleNamespace(
+        owner_lease=SimpleNamespace(path=tmp_path / "lease" / "owner"),
+        session_id="hosted-session",
+        config_path=None,
+        cfg_overrides=("a=b",),
+        cfg_secret_overrides=(),
+        goal_run_id="",
+        workflow_stack=SimpleNamespace(base_dispatch_name="goal_flow"),
+        effort=EffortState(flag="max", session="low", config="medium"),
+        app_state=SimpleNamespace(
+            cli_flags=CLIFlags(),
+            active_mode=lambda: SimpleNamespace(name="Safe"),
+            conversation=SimpleNamespace(
+                notify_transient=lambda _text: None,
+                handoff_pending=SimpleNamespace(set=lambda _value: None),
+            ),
+        ),
+    )
+    session = SimpleNamespace(_ctx=ctx, _workflow_handle=None)
+    view = HostedView(_Supervisor(), 80, 24)  # type: ignore[arg-type]
+
+    await view._detach(session, _View(stream=None, generation=1))  # type: ignore[arg-type]
+
+    assert [launch.effort for launch in seen] == ["max"]
+    assert seen[0].set_overrides == ("a=b",)

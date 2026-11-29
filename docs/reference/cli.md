@@ -23,6 +23,7 @@ own (`agenthicc --version`).
 | `--workflow NAME` | Start the TUI with `NAME` selected, or run `NAME` for each stdin line in headless mode; cannot be combined with `--goal` |
 | `--mode MODE` | Start with `MODE` selected (for example `Safe`, `Plan`, or `Yolo`); an explicit CLI mode overrides a persisted session mode |
 | `--agent NAME` | Start with primary agent `NAME` selected; see `agenthicc agents definitions list` |
+| `--effort LEVEL` | Reasoning effort for this process's top-level turns: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (in that order), or `custom:<string>` to send `<string>` to the provider as written. It wins over `/effort` and `[execution] effort` for the life of the process and is never written to the configuration; see [Reasoning effort](#reasoning-effort) |
 | `--config PATH` | Path to `agenthicc.toml` |
 | `--version` | Print the package CLI version string (currently `agenthicc 0.1.0`) |
 | `--continue` | Continue the most recent session for this directory; a busy latest session fails with `session_already_active` |
@@ -223,6 +224,40 @@ repository's performance-budget policy.
     Earlier revisions of this page documented `session send SESSION_ID --text
     TEXT`. No such flag exists in the parser; `argparse` rejects it.
 
+## Reasoning effort
+
+Top-level turns can ask the provider for a reasoning effort. The ladder, least to most
+deliberate, is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. A value outside
+it can be sent as `custom:<string>` (`/effort custom <string>` in the TUI): the string is
+forwarded as `reasoning_effort` exactly as written, so case is kept. It must be 1 to 64
+characters from `A-Z a-z 0-9 . _ : -`; anything else is refused with one line, before any
+request, and a value that fails the check is never echoed.
+
+```bash
+agenthicc --effort high                 # the ladder
+agenthicc --effort custom:ultra         # a provider-specific string, sent as written
+```
+
+The value in use is, in order:
+
+1. `--effort`, for the life of the process. `/effort` can still record a session value, and
+   says that the flag wins until restart.
+2. the value `/effort LEVEL` set in this session;
+3. `[execution] effort` in the configuration (`--set execution.effort=high` sets it too);
+4. otherwise nothing: no `reasoning_effort` is sent, which is how a session behaved before.
+
+Only `/effort save` writes a configuration file. `--effort` and `/effort LEVEL` never do, so a
+script that passes `--effort` leaves your `agenthicc.toml` as it was. A detached session
+(`--goal ... --detach` or `agenthicc run --background`) records the flag with its launch and
+keeps it across `agenthicc agents resume` and `agents retry`. Passing `--effort` to one of
+those, like `--config` or `--set`, replaces the whole recorded launch with the flags you gave.
+Handing a foreground session to the background with
+`/background` carries only the `--effort` flag, not a value set with `/effort`.
+
+The effort applies to the session's own turns and their compaction. Subagents keep resolving
+theirs from the call, the agent's `effort:`, `[subagents] default_effort` and the provider's
+own setting, in that order; the session's effort is not a fallback for them.
+
 ## Two session surfaces
 
 The singular `session` group and the plural `sessions` group are deliberately
@@ -299,7 +334,14 @@ TUI commands are a separate registry from CLI subcommands. The built-ins are
 `/help`, `/commands`, `/tools [reload]`, `/workflows [runs|reload]`, `/status`,
 `/history [repair]`, `/mode`, `/workflow`, `/init`, `/model` (alias `/models`),
 `/skills [reload]`, `/mcp`, `/config`, `/compact`, `/replay`, `/cancel`,
-`/loop`, `/loops`, `/clear`, `/expand`, `/logs`, `/rewind`, and `/fullscreen`.
+`/loop`, `/loops`, `/clear`, `/expand`, `/logs`, `/rewind`, `/fullscreen`, and `/effort`.
+
+`/effort` shows the reasoning effort in use, where it came from (`--effort`, session or
+config) and the ladder with that value marked, and it runs even while a turn is busy.
+`/effort LEVEL` changes the live session from the next turn; `/effort custom STRING` sends
+`STRING` as written. Neither writes a file. `/effort save` (or `/effort --save`) saves the
+value in use as `[execution] effort` and says which value and which file. See
+[Reasoning effort](#reasoning-effort).
 
 `/model` completes its argument in the composer: the providers and saved profiles, then
 the model ids a profile's endpoint serves (`GET {base_url}/models`, fetched lazily with

@@ -180,6 +180,45 @@ Render a stable, sorted, indented JSON object.
 
 ---
 
+## Reasoning effort — `agenthicc.effort`
+
+A leaf module (it imports nothing from `agents`, `config`, `subagents` or `cli`) that owns the one ordered
+effort vocabulary and the top-level precedence (PRD-267). `config.py` imports it only when an effort is
+configured, because `cli.help.modules` and `cli.agents_json.modules` are zero-tolerance performance budgets.
+
+```python
+LADDER: tuple[str, ...]   # ("none", "minimal", "low", "medium", "high", "xhigh", "max"), least to most deliberate
+EFFORTS = LADDER          # the name agents/definitions.py and subagents/tool.py import: an alias, never a second literal
+CUSTOM_PREFIX = "custom"; CUSTOM_MAX_LEN = 64; CUSTOM_CHARSET  # custom strings are 1-64 characters of [A-Za-z0-9._:-]
+
+class EffortError(ValueError): ...  # one bounded line; never echoes a value that fails the charset check
+def rank(value: str) -> int | None: ...            # position on the ladder; None for a custom or unknown value
+def parse_effort(text: str) -> str: ...            # "HIGH" -> "high"; "custom:Ultra" or "custom Ultra" -> "custom:Ultra" (verbatim)
+def provider_effort(stored: str) -> str: ...       # the wire string: "custom:ultra" -> "ultra", "high" -> "high", "" -> ""
+def resolve_effort(*, flag: str, session: str, config: str) -> EffortResolution: ...  # --effort > session > config > nothing
+
+@dataclass(frozen=True)
+class EffortResolution:
+    value: str                                     # stored form; "" means send nothing
+    source: Literal["--effort", "session", "config", "none"]
+    overridden: str = ""                           # the session value a --effort flag is currently overriding
+
+@dataclass
+class EffortState:                                 # one session's three inputs; SessionContext.effort
+    flag: str = ""; session: str = ""; config: str = ""
+    def resolution(self) -> EffortResolution: ...
+```
+
+Wiring. `--effort` (validated while parsing) becomes `CLIContext.effort` and reaches
+`_build_session_context(effort=...)`, which keeps the three inputs in `SessionContext.effort` and sets
+`cfg.execution.effort` to the resolved value on its own copy of the configuration. `ExecutionSettings.turn_request_options()`
+returns `request_options` plus exactly one `reasoning_effort` provider key (through
+`config.request_options_with_effort`, the transformation subagents also use) when an effort is set; the turn
+assembly, compaction and `/compact` use it. `ExecutionSettings.subagent_provider_options()` does not, so a
+subagent never inherits the session's effort. `/effort` reads `CommandContext.effort` and changes the session
+through `TUISession.set_effort`; only `/effort save` writes `[execution] effort`. A detached session keeps
+the flag as `LaunchSpec.effort`, `BackgroundRequest.effort` and `WorkerRequest.effort`.
+
 ## Kernel — `agenthicc.kernel`
 
 ### AppState
@@ -8016,6 +8055,7 @@ class ExecutionSettings:
     default_headers: dict[str, str] = field(default_factory=dict)
     session_header: str = ""  # dynamic header name; value is conversation_id at transport build
     irrecoverable_error_max_retries: int = 5  # permanent provider-error retries
+    effort: str = ""  # top-level reasoning effort: none|minimal|low|medium|high|xhigh|max or custom:<string>; empty sends none
     default_query: dict[str, object] = field(default_factory=dict)
     client_options: dict[str, object] = field(default_factory=dict)
     request_options: object | None = None
@@ -8028,6 +8068,8 @@ class ExecutionSettings:
 
     def effective_model(self) -> str: ...    # resolves empty model to default
     def effective_api_key(self) -> str | None: ...  # reads from env if empty
+    def turn_request_options(self) -> object | None: ...  # request_options plus one reasoning_effort key when effort is set
+    def subagent_provider_options(self) -> dict[str, object]: ...  # raw request_options: subagents never inherit the session effort
     def effective_context_window(self) -> int: ...  # PRD-136: explicit entry →
                                      # registry → config "default" → hardcoded
     def effective_usable_budget(self) -> int: ...   # window − max_out − head-room;

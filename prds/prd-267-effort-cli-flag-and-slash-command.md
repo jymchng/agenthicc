@@ -1,6 +1,6 @@
 ---
 title: "PRD-267: An --effort Flag, an /effort Command, and an Ordered Effort Ladder"
-status: Proposed
+status: Implemented
 version: 0.1.0
 created: 2026-11-28
 scope: "top-level reasoning effort: an ordered ladder shared by the three existing vocabulary tuples, custom effort strings, the --effort CLI default, the /effort slash command, [execution] effort persistence, and the precedence chain"
@@ -880,3 +880,96 @@ was verified, and how:
   agree on the `Configuration` command group, on `[execution]` semantics and on
   `save_config_value` as the only config writer; no requirement in one
   contradicts the other. Relative links to PRD-266 and the PRD index resolve.
+
+## 17. Implementation record
+
+Implemented on `feat/prd-267-effort`, in five commits that follow §12.5. Where the code differs
+from this document, or where the document was wrong about the tree, it is recorded here.
+
+### What shipped
+
+| FR | What shipped | Where |
+|---|---|---|
+| FR-1, FR-2 | `LADDER` (seven values), `EFFORTS = LADDER`, `rank()`; `agents/definitions.py` and `subagents/tool.py` import the alias, so `_EFFORTS is LADDER`; the old literals are gone | `effort.py` |
+| FR-3 | `parse_effort` (ladder value, `custom:<string>` or `custom <string>`) and `provider_effort` (`custom:ultra` → `ultra`); one bounded line per rejection, never echoing a value that fails the charset check | `effort.py` |
+| FR-4 | `--effort` in `_add_global_flags` with an argparse `type=` that validates at parse time (exit 2); `CLIContext.effort`; applied once in `_build_session_context` for the TUI, headless runs, attach/resume, the hosted-terminal wire and live handoff, and the agents hub's dispatch defaults | `cli/parser.py`, `cli/context.py`, `runners/tui_session.py`, `runners/headless.py`, `runners/hosted_session.py`, `runners/hosted_view.py` |
+| FR-5 | `LaunchSpec.effort`, `BackgroundRequest.effort`, `WorkerRequest.effort`; `_launch_from_flags`, `--goal --detach`, `run --background`, the hub and `/background` populate it; resume, retry and a new input turn rebuild from the recorded launch; records without the field load as empty | `background/model.py`, `background/supervisor.py`, `background/worker.py`, `runs/`, `cli/commands/background.py` |
+| FR-6 | `ExecutionSettings.effort`, read by the `[execution]` loader and validated in `__post_init__`; `--set execution.effort=...` now takes effect | `config.py` |
+| FR-7 | `config.request_options_with_effort` (the subagent pool's transformation, moved) and `ExecutionSettings.turn_request_options()`, used by the turn assembly and all three compaction paths | `config.py`, `runners/agent_turn.py`, `background/worker.py`, `runners/tui_session.py` |
+| FR-8, FR-9 | `/effort`, `_effort_matches`, `TUISession.set_effort`, `/effort save` and `--save` through `save_config_value` | `commands/builtins.py`, `commands/command.py`, `runners/tui_session.py` |
+| FR-10 | `_worker_effort`, `_request_options_without_effort`, the per-type `effort:` field, `[subagents] default_effort` and the tool argument keep their precedence; `ExecutionSettings.subagent_provider_options()` hands the pool the raw options so the session's effort is never inherited | `subagents/`, `agents/`, `config.py` |
+| FR-11 | `docs/reference/cli.md` (flag row, a "Reasoning effort" section, the slash-command paragraph), `docs/usage/06-commands.md`, `docs/guides/configuration.md`, `docs/guides/subagents.md`, `llms-full.txt`, `CHANGELOG.md` | docs |
+
+Tests: `tests/unit/test_effort.py` (ladder, `custom` table, precedence, import budget),
+`test_effort_requests.py` (loader, request shape, subagent boundary, mutation-checked against the
+turn wiring), `test_effort_launch.py` (flag, `LaunchSpec`, resume/retry, worker request, a real
+`_build_session_context`), `test_effort_command.py` (registration, completion, report, change,
+`save` against real files), `tests/integration/test_effort_session.py` (flag → session → `/effort` →
+provider request → `save` → restart), and one case each in `test_background_edges.py` and
+`test_docs_references.py`. The proposed names in §11 are used where they fit and the file layout is
+different: the PRD named existing files that do not exist (`test_agent_turn.py`,
+`test_cli_parser.py`, `test_background_model.py`).
+
+### Deviations and corrections
+
+1. **`config.py` imports the ladder lazily and has no `_SUBAGENT_EFFORTS` alias.** `cli.help.modules`
+   (115) and `cli.agents_json.modules` (170) are two-way ratcheted at zero tolerance
+   (`docs/reference/performance-budgets.json`), and `agenthicc agents --json` loads `config` but not
+   `agents.definitions` or `subagents.tool`. A module-level `from agenthicc.effort import ...` in
+   `config.py` adds one module to that path and fails the gate; the budgets are baseline-owned and
+   not ours to raise. `SubagentSettings` and `ExecutionSettings` import `effort` only when a value
+   is configured, the parser's `type=` imports it only when `--effort` is given, and the help text is
+   a static string. §11's `_EFFORTS is _SUBAGENT_EFFORTS is LADDER` therefore covers the two modules
+   that alias it; `test_prd267_importing_config_does_not_import_the_effort_module` pins the budget
+   reason, and `test_prd267_ladder_literal_appears_exactly_once_in_source` pins the single literal.
+2. **AC 13 and FR-1 contradict each other for one assertion.** `test_subagent_pool.py` asserts the
+   subagent tool's `effort` schema enum is exactly the six old values; FR-1 and §6.1 say it gains
+   `max`. FR-1 was followed and that one list now ends in `"max"`. Every other §2.7 test passes
+   unmodified. Two tests outside §2.7 pin the exact keyword arguments forwarded to
+   `_run_tui_session` (`test_background_edges.py`, `test_sessions_list_hub.py`); they now set
+   `effort="high"` and expect it forwarded.
+3. **§11's end-to-end sketch contradicts §6.6.** It has `--effort high` followed by `/effort low`
+   making the next turn carry `low`. §6.6 and AC 9 say the flag wins until restart, and that is what
+   is implemented: `/effort low` records the session value, says so, and the turn still sends the
+   flag's value. The integration test pins §6.6.
+4. **Where the effective value lives.** `cfg.execution.effort` always holds the resolved value, so the
+   turn runner, workflows, compaction and the background worker all agree without each knowing the
+   precedence. `SessionContext.effort` (an `EffortState`) keeps `--effort`, the session value and the
+   configured value apart so `/effort` can report the source. The session builds its own copy of the
+   configuration (`dataclasses.replace`), because the CLI's validated snapshot is shared with a later
+   session after an agents-hub hand-over and must not inherit this session's value.
+5. **More request-option consumers than §2.5 lists.** The session "hand-off" at
+   `tui_session.py:5511` is the manual `/compact`, and the background worker is a third compaction
+   path. The turn runner's subagent pool also receives `request_options`. The three compaction
+   paths use the turn options, so a session's effort applies to its compactions; the pool does not,
+   through `subagent_provider_options()`, which also makes D-4 testable.
+6. **FR-6's "same `strip().casefold()` treatment" would break D-2.** Casefolding the whole value
+   would change a custom string's case. The loader strips, and `parse_effort` casefolds only ladder
+   values and the `custom` prefix. For the same reason `parse_effort` trims plain spaces around the
+   text and nothing else: a tab, newline or other control character inside a custom string is
+   refused rather than dropped.
+7. **Recorded-launch semantics.** An explicit `--effort` on `agents resume` or `agents retry`
+   replaces the whole recorded launch, the rule `--config` and `--set` already follow, rather than
+   only the effort. `/background`, the hosted terminal's live handoff and the hub's dispatch carry the
+   process's `--effort`, never a value set with `/effort`, because a worker cannot tell a typed flag
+   from a session preference and would then report `(from --effort)` for something nobody typed. The
+   hosted terminal also carries the flag over its controller wire. Sessions started by schedules and
+   worktrees have no flag to carry.
+8. **No overlay branch for a bare `/effort`.** The command prints the report (the console branch of
+   `_cmd_mode`). A picker could change the effort while the bare command runs immediately during a
+   turn, against "applies from the next turn". Changes (`/effort LEVEL`, `save`) are queued while a
+   turn is busy.
+9. **`save_config_value` rewrites line endings.** It joins lines with `\n`, so a CRLF file comes back
+   with LF endings and a missing trailing newline is added. Every line's text, comment and order is
+   preserved and exactly one line changes. §11 asks for CRLF handling; the shared writer was kept, as
+   §14 requires, and `test_prd267_save_on_a_crlf_file...` records the behaviour.
+10. **Compaction now sends the session's effort.** §7 FR-7 asks for a "consistent value" in
+    compaction; the implementation sends the same `reasoning_effort` as the turn. An operator who
+    wants cheap compactions at a high effort has no separate knob; that would be a new setting.
+
+### Limitations that remain
+
+- Top-level behaviour on a provider that rejects a value is unchanged: only the subagent path retries
+  without it (§15, limitation 1).
+- A saved `custom:<string>` is verbatim, so a value no provider understands can be saved.
+- `/background` does not carry a value set with `/effort` (deviation 7).

@@ -86,7 +86,17 @@ provider = "anthropic" # anthropic | openai | ollama | litellm
 model = ""             # empty uses the provider default
 base_url = ""          # useful for Ollama or compatible endpoints
 api_key = ""           # prefer environment variables
+effort = ""            # reasoning effort for top-level turns; empty sends none
 ```
+
+`effort` is a ladder value (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) or
+`custom:<string>`, which sends `<string>` to the provider as `reasoning_effort` exactly as
+written. It applies to the session's own turns, not to subagents (see
+[`[subagents] default_effort`](#subagents)), and an empty value sends nothing. The command
+line (`--effort`) and the TUI (`/effort`) override it for a process or a session, and
+`/effort save` writes it here; see [Reasoning effort](../reference/cli.md#reasoning-effort).
+`--set execution.effort=high` sets it for one run. Before this setting existed that override was
+accepted and ignored.
 
 For repeatable deployments, use a named profile. Profiles are the portable
 connection boundary for workflows: `code_plan`, `create_workflow`, custom

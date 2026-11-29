@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — reasoning effort for the session: `--effort`, `/effort`, `[execution] effort` (PRD-267)
+
+- **`--effort LEVEL` and `/effort`.** The ladder is `none`, `minimal`, `low`, `medium`, `high`,
+  `xhigh`, `max`; `custom:<string>` (`/effort custom <string>`) sends a provider-specific string as
+  written (1-64 characters of `A-Za-z0-9._:-`, refused with one line otherwise). `--effort` is a
+  per-process default and wins over `/effort`, which wins over `[execution] effort`; with none of
+  them set no `reasoning_effort` is sent, as before. `/effort` shows the value in use, where it
+  came from and the ladder; `/effort LEVEL` applies from the next turn.
+- **Only `/effort save` writes the configuration.** It saves the value in use as `[execution] effort`
+  and says which value and file. `--effort` and `/effort LEVEL` never write.
+- **`--set execution.effort=...` now works.** It used to be accepted and silently dropped.
+- **A detached session keeps `--effort`** across `agents resume` and `agents retry`, for `--goal --detach`
+  and `run --background`. `/background` carries the flag, not a value set with `/effort`.
+- **`max` is now a valid subagent effort** (`effort:` in a definition, `[subagents] default_effort`, the
+  tool's `effort` argument; the tool's schema enum gains it). Subagents still resolve their own effort
+  and never inherit the session's. The three separate six-value lists became one ordered ladder.
+- **Compaction sends the session's effort too** (the turn runner, background workers and `/compact`).
+
 ### Added — `/model` completes the models an endpoint serves (PRD-266)
 
 - **Type `/model ` and the composer completes the model ids your endpoint serves.** For a
