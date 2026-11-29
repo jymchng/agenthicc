@@ -126,6 +126,8 @@ against the current source before implementing them.
 - [PRD-262 — Author `create_workflow` Packages at Their Canonical Project Path](prd-262-create-workflow-canonical-package-authoring.md)
 - [PRD-263 — Patch-Oriented Repair and Lifetime-Correct Smoke Imports for `create_workflow`](prd-263-create-workflow-patch-repair-and-smoke-import-lifetime.md)
 - [PRD-267 — An `--effort` Flag, an `/effort` Command, and an Ordered Effort Ladder (implemented)](prd-267-effort-cli-flag-and-slash-command.md)
+- [PRD-268 — Use a ChatGPT Plan (Including Its Codex Allowance) Through Sign in with ChatGPT (proposed)](prd-268-chatgpt-plan-sign-in-provider.md)
+- [PRD-269 — Run Claude on Anthropic Profile Credentials, and State What a Claude Subscription Can and Cannot Do (proposed)](prd-269-claude-profile-credentials-and-subscription-policy.md)
 
 ### AGX series — Agents experience (in progress)
 
