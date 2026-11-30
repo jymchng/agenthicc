@@ -106,7 +106,9 @@ USER_CONFIG_CANDIDATES = [
 # ── settings dataclasses ─────────────────────────────────────────────────
 
 
-SUPPORTED_PROVIDERS = ("anthropic", "openai", "ollama", "litellm")
+#: ``chatgpt`` is the Sign in with ChatGPT plan route (PRD-268): no API key, no default model
+#: (the list is account-specific, ``/model`` fetches it) and a fixed OpenAI endpoint.
+SUPPORTED_PROVIDERS = ("anthropic", "openai", "ollama", "litellm", "chatgpt")
 
 # PRD-136: live-window budget = context_window − completion reservation − head-room.
 # Mirrors lauren-ai's AgentConfig.usable_context_budget so the live window (what
@@ -408,10 +410,20 @@ def _freeze_mapping(value: Mapping[str, object]) -> Mapping[str, object]:
     return cast(Mapping[str, object], frozen)
 
 
+#: A JWT (an OpenAI access or ID token is one) or a bearer credential written into a value
+#: (PRD-268 FR-12): redacted wherever it appears, whatever its key.
+_TOKEN_SHAPE = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}",
+    re.IGNORECASE,
+)
+
+
 def _redact_value(value: object, *, key: str = "") -> object:
-    """Recursively redact sensitive option keys for diagnostics."""
+    """Recursively redact sensitive option keys and token-shaped values for diagnostics."""
     lowered = key.lower()
     if any(part in lowered for part in _SENSITIVE_KEY_PARTS):
+        return "<redacted>"
+    if isinstance(value, str) and _TOKEN_SHAPE.search(value):
         return "<redacted>"
     if isinstance(value, SecretReference):
         return value.redacted()
@@ -3273,6 +3285,38 @@ def load_config(
 # ── LLM transport builder ─────────────────────────────────────────────────
 
 
+def _chatgpt_llm_config(
+    *,
+    model: str,
+    base_url: str | None,
+    default_headers: Mapping[str, str],
+    common: Mapping[str, object],
+) -> LLMConfig:
+    """The ``chatgpt`` branch of :func:`build_llm_config` (PRD-268).
+
+    The plan token is sent only to OpenAI's public API: an explicit ``base_url`` or an
+    ``Authorization`` header is refused rather than ignored, so a configuration can never
+    redirect the token to another host. A model is required; there is no default.
+    """
+    if base_url:
+        raise ValueError(
+            "provider 'chatgpt' uses OpenAI's fixed endpoint; remove base_url from the configuration"
+        )
+    if any(name.lower() == "authorization" for name in default_headers):
+        raise ValueError(
+            "provider 'chatgpt' authenticates with your sign-in; remove the Authorization header"
+        )
+    if not model:
+        raise ValueError("provider 'chatgpt' needs a model; run /model to choose one")
+    from agenthicc.providers.chatgpt.errors import ChatGPTAuthError
+    from agenthicc.providers.chatgpt.policy import build_llm_config as chatgpt_config
+
+    try:
+        return chatgpt_config(model=model, common=common)
+    except ChatGPTAuthError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 def build_llm_config(
     execution: ExecutionSettings,
     *,
@@ -3280,8 +3324,8 @@ def build_llm_config(
 ) -> LLMConfig:
     """Build a :class:`~lauren_ai._config.LLMConfig` from agenthicc execution settings.
 
-    Supports all providers that lauren-ai knows about:
-    ``anthropic``, ``openai``, ``ollama``, ``litellm``.
+    Supports ``anthropic``, ``openai``, ``ollama``, ``litellm`` and ``chatgpt`` (the ChatGPT
+    plan, through lauren-ai's Responses transport; PRD-268).
 
     :param execution: The resolved execution settings (provider, model, api_key, base_url).
     :param conversation_id: Stable session conversation identity used when the
@@ -3435,6 +3479,14 @@ def build_llm_config(
             common["base_url"] = base_url
         for_ollama = cast(Callable[..., LLMConfig], LLMConfig.for_ollama)
         return _cache(for_ollama(model=model, **common))
+
+    if provider == "chatgpt":
+        return _chatgpt_llm_config(
+            model=model,
+            base_url=base_url,
+            default_headers=default_headers,
+            common=common,
+        )
 
     if provider == "litellm":
         llm_constructor = cast(Callable[..., LLMConfig], LLMConfig)

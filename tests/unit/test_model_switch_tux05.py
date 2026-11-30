@@ -65,9 +65,9 @@ def test_a_provider_without_credentials_names_the_variable_to_set() -> None:
     choices = {c.provider: c for c in model_choices(_cfg(), NO_ENV) if not c.profile}
     for provider in ("anthropic", "openai"):
         variable = PROVIDER_API_KEY_ENVVAR[provider]
-        assert choices[provider].missing_env == variable
+        assert choices[provider].credential.source == variable
         assert not choices[provider].available
-    assert choices["ollama"].available and choices["ollama"].missing_env == ""
+    assert choices["ollama"].available
 
 
 def test_credentials_in_the_environment_make_a_provider_available() -> None:
@@ -97,7 +97,7 @@ def test_saved_profiles_follow_the_providers() -> None:
     choices = model_choices(cfg, NO_ENV)
     profile = next(c for c in choices if c.profile == "work")
     assert (profile.provider, profile.model) == ("openai", "gpt-work")
-    assert profile.missing_env == "WORK_KEY"
+    assert profile.credential.source == "WORK_KEY"
     assert choices.index(profile) > max(i for i, c in enumerate(choices) if not c.profile)
     assert model_choice(
         cfg, "openai", "gpt-work", profile="work", environ={"WORK_KEY": "x"}

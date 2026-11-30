@@ -37,7 +37,12 @@ exclusively owned, and nothing slow runs before the first frame.
    phase waits for it with `startup.wait_for(...)`. The module imports neither
    the TUI nor a provider, so headless runs and tests use it too.
 3. **Pre-flight.** `runners/preflight.py` answers one question before a turn is
-   attempted: can it succeed (is there a credential, is the model known)?
+   attempted: can it succeed (is there a credential, is the model known)? The credential
+   question is `credential_state`, one function that `/model`, `provider status`, the model
+   catalog, subagent provider routes and detached launches ask too: an environment variable, a
+   configured key, or, for `chatgpt` (PRD-268), the local sign-in record only. The same module
+   owns the background-use consent check (`chatgpt_background_refusal`) that detached launches,
+   schedules, `/loop` and `--headless` call.
 4. **Provider conversation.** `runners/session_conversation.py` opens the
    journal with the session but folds it into provider memory only on first
    use, or ahead of time on a worker thread.

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from .command import (
@@ -18,6 +20,7 @@ from .registry import UnifiedCommandRegistry
 
 if TYPE_CHECKING:
     from agenthicc.effort import EffortState
+    from agenthicc.providers.chatgpt.models import ChatGPTModel
     from agenthicc.runners.model_switch import ModelChoice
     from agenthicc.skills.loader import SkillDef
     from agenthicc.runners.reload import ReloadReport, ReloadSurface
@@ -840,17 +843,18 @@ def _model_rows(choices: "list[ModelChoice]") -> "list[PickerRow[ModelChoice]]":
     rows: list[PickerRow[ModelChoice]] = []
     for choice in choices:
         window = f"{choice.context_window // 1000}k context" if choice.context_window else ""
-        state = g.ok if choice.available else f"{g.fail} set {choice.missing_env}"
-        detail = f" {g.sep} ".join(part for part in (window, state) if part)
+        effort = f"effort {', '.join(choice.efforts)}" if choice.efforts else ""
+        state = g.ok if choice.available else f"{g.fail} {choice.credential.fix}"
+        detail = f" {g.sep} ".join(part for part in (window, effort, state) if part)
         if choice.current:
             detail += " (current)"
         rows.append(
             PickerRow(
                 value=choice,
-                label=choice.profile or short_model(choice.model),
+                label=choice.profile or choice.display_name or short_model(choice.model),
                 detail=detail if choice.available else window,
                 group=f"Profile {g.sep} {choice.provider}" if choice.profile else choice.provider,
-                disabled="" if choice.available else f"{g.fail} set {choice.missing_env}",
+                disabled="" if choice.available else f"{g.fail} {choice.credential.fix}",
             )
         )
     return rows
@@ -911,7 +915,9 @@ def _unknown_scope(ctx: CommandContext, token: str) -> None:
 def _switch_to(ctx: CommandContext, choice: ModelChoice, save: bool) -> None:
     """Switch to *choice* from the next turn, saving it as the default when asked."""
     if not choice.available:
-        ctx.notify("warning", f"{choice.missing_env} is not set; set it to use {choice.label}.")
+        detail = choice.credential.detail
+        lead = f"{detail} To" if detail else f"{choice.credential.source} is not set; to"
+        ctx.notify("warning", f"{lead} use {choice.label}, {choice.credential.fix}.")
         return
     if ctx.switch_model is None:
         ctx.notify(
@@ -934,14 +940,14 @@ def _ambiguous_rows(choices: list[ModelChoice], hosts: list[str]) -> list[Picker
     g = glyphs()
     rows: list[PickerRow[ModelChoice]] = []
     for choice, host in zip(choices, hosts, strict=True):
-        state = g.ok if choice.available else f"{g.fail} set {choice.missing_env}"
+        state = g.ok if choice.available else f"{g.fail} {choice.credential.fix}"
         rows.append(
             PickerRow(
                 value=choice,
                 label=choice.profile or choice.provider,
                 detail=f" {g.sep} ".join(part for part in (host, state) if part),
                 group=choice.model,
-                disabled="" if choice.available else f"{g.fail} set {choice.missing_env}",
+                disabled="" if choice.available else f"{g.fail} {choice.credential.fix}",
             )
         )
     return rows
@@ -973,8 +979,12 @@ def _model_by_id(ctx: CommandContext, parts: list[str], save: bool) -> bool:
         if not serving:
             _unknown_scope(ctx, token)
             return
+        from agenthicc.runners.model_catalog import CHATGPT_KEY
+
         choices = [
-            model_choice(ctx.config, ctx.config.execution.provider, token)
+            model_choice(ctx.config, "chatgpt", token)
+            if name == CHATGPT_KEY
+            else model_choice(ctx.config, ctx.config.execution.provider, token)
             if name == EXECUTION_KEY
             else model_choice(ctx.config, ctx.config.providers[name].provider, token, profile=name)
             for name in serving
@@ -1025,7 +1035,12 @@ def _model_subcommand(ctx: CommandContext, name: str, rest: list[str]) -> bool:
             ),
         )
         return True
-    from agenthicc.runners.model_catalog import EXECUTION_KEY, execution_scope, scope_endpoint
+    from agenthicc.runners.model_catalog import (
+        CHATGPT_KEY,
+        EXECUTION_KEY,
+        execution_scope,
+        scope_endpoint,
+    )
 
     target = rest[0] if rest else ""
     if target.lower() == "all":
@@ -1042,7 +1057,11 @@ def _model_subcommand(ctx: CommandContext, name: str, rest: list[str]) -> bool:
         endpoints = [found]
     else:
         active = ctx.config.execution.profile or (
-            EXECUTION_KEY if execution_scope(ctx.config) is not None else ""
+            CHATGPT_KEY
+            if ctx.config.execution.provider == "chatgpt"
+            else EXECUTION_KEY
+            if execution_scope(ctx.config) is not None
+            else ""
         )
         endpoints = [active] if active else []
     if not endpoints:
@@ -1083,44 +1102,84 @@ def _model_subcommand(ctx: CommandContext, name: str, rest: list[str]) -> bool:
     return True
 
 
+def _show_model_picker(ctx: CommandContext, chatgpt_models: "Sequence[ChatGPTModel]") -> None:
+    """The ``/model`` picker (or, without a TUI, a printed list) over the current choices."""
+    from agenthicc.runners.model_switch import model_choices
+
+    choices = model_choices(ctx.config, chatgpt_models=chatgpt_models)
+    if ctx.set_pending_menu is None or ctx.switch_model is None:
+        for choice in choices:
+            mark = "*" if choice.current else " "
+            state = "ok" if choice.available else choice.credential.fix
+            name = f"{choice.profile} ({choice.label})" if choice.profile else choice.label
+            ctx.console.print(f"{mark} {name}  {state}", markup=False)
+        return
+    from agenthicc.tui.workspace.overlays.choice_picker import ChoicePickerOverlay
+
+    switch = ctx.switch_model
+    saver = ctx.save_model
+    overlay: ChoicePickerOverlay[ModelChoice] = ChoicePickerOverlay(
+        "Model",
+        _model_rows(choices),
+        subtitle="applies from the next turn, no restart",
+        choose=switch,
+        close=ctx.close_overlay if ctx.close_overlay is not None else (lambda: None),
+        keep_open=True,
+        extra_keys={"s": ("save as default", saver)} if saver is not None else None,
+    )
+    current = next((choice for choice in choices if choice.current), None)
+    if current is not None:
+        overlay.select_value(current)
+    ctx.set_pending_menu(overlay)
+
+
+def _open_model_picker(ctx: CommandContext) -> bool:
+    """``/model``: the providers' defaults, the saved profiles and, signed in, the account's models.
+
+    The ChatGPT plan's list comes from the account (``GET /v1/models``); when it is not cached
+    yet it is fetched first, so the picker opens with the real list. A failed fetch is noted
+    once by the catalog and the picker opens without it.
+    """
+    from agenthicc.runners.model_catalog import CHATGPT_KEY
+    from agenthicc.runners.preflight import credential_state
+
+    catalog_of, start = ctx.model_catalog, ctx.start_task
+    signed_in = credential_state(ctx.config, "chatgpt", "", os.environ).usable
+    if catalog_of is None or not signed_in:
+        _show_model_picker(ctx, ())
+        return True
+    catalog = catalog_of()
+    if catalog.cached(CHATGPT_KEY) is not None or start is None:
+        _show_model_picker(ctx, catalog.details(CHATGPT_KEY))
+        return True
+
+    async def run() -> None:
+        from agenthicc.runners.model_catalog import ModelCatalogError
+
+        try:
+            await catalog.ensure(CHATGPT_KEY)
+        except ModelCatalogError:
+            pass  # noted once by the catalog; the picker opens without the account's list
+        _show_model_picker(ctx, catalog.details(CHATGPT_KEY))
+
+    ctx.notify("info", "Fetching your ChatGPT models")
+    start(run())
+    return True
+
+
 def _cmd_model(ctx: CommandContext) -> bool:
     """``/model`` opens the picker; ``/model PROVIDER|PROFILE [MODEL] [--save]`` switches (TUX-05).
 
     ``/model MODEL-ID`` switches to the one endpoint serving it, ``/model refresh
     [profile|all]`` fetches the lists again and ``/model cache`` reports them (PRD-266).
     """
-    from agenthicc.runners.model_switch import model_choice, model_choices, resolve_scope
+    from agenthicc.runners.model_switch import model_choice, resolve_scope
 
     parts = ctx.args.split()
     save = "--save" in parts
     parts = [part for part in parts if part != "--save"]
     if not parts:
-        choices = model_choices(ctx.config)
-        if ctx.set_pending_menu is None or ctx.switch_model is None:
-            for choice in choices:
-                mark = "*" if choice.current else " "
-                state = "ok" if choice.available else f"set {choice.missing_env}"
-                name = f"{choice.profile} ({choice.label})" if choice.profile else choice.label
-                ctx.console.print(f"{mark} {name}  {state}", markup=False)
-            return True
-        from agenthicc.tui.workspace.overlays.choice_picker import ChoicePickerOverlay
-
-        switch = ctx.switch_model
-        saver = ctx.save_model
-        overlay: ChoicePickerOverlay[ModelChoice] = ChoicePickerOverlay(
-            "Model",
-            _model_rows(choices),
-            subtitle="applies from the next turn, no restart",
-            choose=switch,
-            close=ctx.close_overlay if ctx.close_overlay is not None else (lambda: None),
-            keep_open=True,
-            extra_keys={"s": ("save as default", saver)} if saver is not None else None,
-        )
-        current = next((choice for choice in choices if choice.current), None)
-        if current is not None:
-            overlay.select_value(current)
-        ctx.set_pending_menu(overlay)
-        return True
+        return _open_model_picker(ctx)
 
     if parts[0].lower() in _MODEL_SUBCOMMANDS:
         return _model_subcommand(ctx, parts[0].lower(), parts[1:])
@@ -1134,6 +1193,9 @@ def _cmd_model(ctx: CommandContext) -> bool:
     requested = parts[1] if len(parts) > 1 else ""
     if profile and not requested:
         requested = ctx.config.providers[profile].model
+    if provider == "chatgpt" and not requested:
+        # The ChatGPT plan has no default model: its list is the account's own (PRD-268).
+        return _open_model_picker(ctx)
     _switch_to(ctx, model_choice(ctx.config, provider, requested, profile=profile), save)
     return True
 
@@ -1313,17 +1375,47 @@ def _cmd_skills(ctx: CommandContext) -> bool:
     return True
 
 
+def _chatgpt_status_rows() -> list[tuple[str, str]]:
+    """``/status`` rows of the ChatGPT plan: the account, background use and the usage page."""
+    from agenthicc.providers.chatgpt.state import chatgpt_status, store_for_home
+
+    status = chatgpt_status(store_for_home(None))
+    rows: list[tuple[str, str]] = []
+    if status.client_id:
+        background = "allowed" if status.background_consent else "off"
+        rows.append(
+            (
+                "ChatGPT account",
+                f"{status.account_label} (client ...{status.client_id[-6:]}), "
+                f"background use {background}",
+            )
+        )
+    rows.append(("Manage usage", "https://chatgpt.com/settings/usage"))
+    return rows
+
+
 def _preflight_rows(ctx: CommandContext) -> list[tuple[str, str]]:
-    """The pre-flight check's findings as ``/status`` rows (TUX-03 §5)."""
+    """The pre-flight check's findings (and the ChatGPT plan's account) as ``/status`` rows (TUX-03 §5)."""
     import os
 
-    from agenthicc.runners.preflight import check_session
+    from agenthicc.runners.preflight import (
+        active_credential_state,
+        check_session,
+        describe_credential,
+    )
 
+    rows: list[tuple[str, str]] = []
+    active = active_credential_state(ctx.config, os.environ)
+    if active is not None and active[0] == "chatgpt":
+        # Only the ChatGPT plan adds rows: other providers' /status is unchanged (PRD-268).
+        provider, state = active
+        rows.append(("Credential", f"{provider}: {describe_credential(state)}"))
+        rows.extend(_chatgpt_status_rows())
     mode = ctx.app_state.active_mode().name if ctx.app_state is not None else ""
     issues = check_session(ctx.config, os.environ, mode=mode)
     if not issues:
-        return [("Pre-flight", "all checks passed")]
-    return [("Pre-flight", issue.text) for issue in issues]
+        return [*rows, ("Pre-flight", "all checks passed")]
+    return [*rows, *(("Pre-flight", issue.text) for issue in issues)]
 
 
 def _cmd_status(ctx: CommandContext) -> bool:
@@ -1890,9 +1982,18 @@ def _report_effort(ctx: CommandContext, state: EffortState) -> bool:
             f"  --effort wins over the session value {resolved.overridden} until restart",
             markup=False,
         )
+    from agenthicc.providers.chatgpt.policy import unsupported_effort
+    from agenthicc.runners.preflight import runs_on_chatgpt
+
+    on_plan = runs_on_chatgpt(ctx.config)
     for level in LADDER:
         mark = "*" if level == resolved.value else " "
-        ctx.console.print(f"{mark} {level}", markup=False)
+        note = (
+            "  (not supported by ChatGPT plan models)"
+            if on_plan and unsupported_effort(level)
+            else ""
+        )
+        ctx.console.print(f"{mark} {level}{note}", markup=False)
     if resolved.value and resolved.value not in LADDER:
         ctx.console.print(f"* {resolved.value}", markup=False)
     ctx.console.print(
@@ -1951,6 +2052,16 @@ def _cmd_effort(ctx: CommandContext) -> bool:
     except EffortError as exc:
         ctx.notify("error", str(exc))
         return True
+    from agenthicc.runners.preflight import runs_on_chatgpt
+
+    if runs_on_chatgpt(ctx.config):
+        from agenthicc.providers.chatgpt.policy import unsupported_effort
+
+        refusal = unsupported_effort(value)
+        if refusal:
+            # Never coerced to another rung: the value in force stays as it was.
+            ctx.notify("error", refusal)
+            return True
     ctx.set_effort(value)
     resolved = state.resolution()
     if resolved.source == "--effort" and resolved.value != value:

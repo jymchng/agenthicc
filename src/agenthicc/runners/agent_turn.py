@@ -29,10 +29,13 @@ from agenthicc.runners.agent_turn_context import AgentTurnContext
 from agenthicc.runners.failure_kinds import (
     FAILURE_ATTRIBUTE,
     FailureCopy,
+    FailureKind,
     classify_turn_failure,
     failure_copy,
     failure_host,
     failure_payload,
+    plan_error,
+    plan_failure_detail,
 )
 from agenthicc.runners.prompt_contract import PromptBlock
 from agenthicc.runners.recovery_projection import ToolRecoveryProjector
@@ -424,6 +427,11 @@ def _is_transient_network_error(exc: BaseException) -> bool:
     :return: ``True`` when the error is a retriable network-level failure.
     :rtype: bool
     """
+    # A ChatGPT plan failure says for itself whether the request may be sent again
+    # (PRD-268 section 6.9): only the 503 rows, a plain rate limit and a connection failure.
+    plan = plan_error(exc)
+    if plan is not None:
+        return plan.retryable
     # Library-specific timeout / connection error type names.  We deliberately
     # do NOT match the bare builtin ``TimeoutError`` because in Python 3.11+
     # ``asyncio.TimeoutError is TimeoutError`` — matching it would retry
@@ -491,6 +499,9 @@ def _is_permanent_error(exc: BaseException) -> bool:
     # AND the hard truncation guard is irreducible — retrying the identical
     # request always fails.  Treat as permanent so the phase surfaces the
     # actionable message and exits instead of looping on the same request.
+    plan = plan_error(exc)
+    if plan is not None:
+        return not plan.retryable
     try:
         from lauren_ai import _exceptions
 
@@ -529,6 +540,10 @@ def _is_irrecoverable_provider_error(exc: BaseException) -> bool:
     provider (except 429), while preserving immediate propagation for local
     invariants and compaction failures.
     """
+    # A ChatGPT plan error never consumes this budget (PRD-268 AC 9): OpenAI's guidance for
+    # each of its 4xx answers is to stop, not to send the same request again.
+    if plan_error(exc) is not None:
+        return False
     status = _http_status_code(exc)
     if status is None or not 400 <= status < 500 or status == 429:
         return False
@@ -1194,6 +1209,9 @@ class AgentTurnRunner:
     def _provider_label(self) -> str:
         """Return the configured provider label for usage diagnostics."""
         provider = _provider_attribute(self._transport_config(), "provider")
+        if provider == "openai_responses":
+            # agenthicc's only user of lauren-ai's Responses transport is the ChatGPT plan.
+            return "chatgpt"
         return provider if isinstance(provider, str) and provider else "unknown"
 
     def _failure_copy(
@@ -1214,8 +1232,9 @@ class AgentTurnRunner:
         session_id = self._ctx.conversation_id
         tally = self._retry_tally
         episode = tally.pending("gave_up", ended_at=now) if tally is not None else None
+        kind = classify_turn_failure(exc, provider)
         return failure_copy(
-            classify_turn_failure(exc, provider),
+            kind,
             provider=provider,
             model=_safe_provider_identifier(self._model_id) or "",
             profile=str(metadata.get("profile", "")),
@@ -1229,6 +1248,9 @@ class AgentTurnRunner:
             ),
             host=failure_host(exc),
             log_path=diagnostics_log_path(session_id) if session_id else None,
+            detail=plan_failure_detail(exc, provider)
+            if kind is FailureKind.PLAN_UNSUPPORTED
+            else "",
         )
 
     # ── step 2: kernel event ──────────────────────────────────────────────────

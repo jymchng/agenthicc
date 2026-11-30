@@ -49,6 +49,8 @@ _SECRET_PATTERNS = (
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{16,}\b"),
+    # A JWT: OpenAI's ChatGPT plan access and ID tokens have this shape (PRD-268 FR-12).
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
 )
 #: ``token=…``, ``API_KEY: …``, ``password = "…"`` in free text: the value is
 #: masked and the name kept, so the text still says what was there.

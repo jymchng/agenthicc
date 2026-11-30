@@ -117,14 +117,14 @@ class ProviderRouter:
                 "cannot use its tools there",
             )
         from agenthicc.runners.model_switch import execution_for, model_choice
-        from agenthicc.runners.preflight import credential_variable
+        from agenthicc.runners.preflight import credential_state
 
         env = os.environ if self._environ is None else self._environ
-        missing = credential_variable(self._config, saved.provider, profile, env)
-        if missing:
+        state = credential_state(self._config, saved.provider, profile, env)
+        if not state.usable:
             return ProviderRefusal(
                 "provider_credentials_missing",
-                f"provider profile {profile!r} has no credential: set {missing}",
+                f"provider profile {profile!r} has no credential: {state.fix}",
             )
         choice = model_choice(self._config, saved.provider, saved.model, profile=profile)
         try:

@@ -190,6 +190,34 @@ def session_control(ctx: CLIContext, session_id: str, kind: str, payload: str = 
     print(json_module.dumps(result.to_dict(), indent=2, sort_keys=True))
 
 
+def _refuse_remote_chatgpt_serve(ctx: CLIContext, host: str) -> None:
+    """A ChatGPT-plan session is never served beyond this machine (PRD-268 section 6.8).
+
+    OpenAI's terms say another user's activity must not trigger requests on the authenticated
+    account, so a non-loopback address is refused when the active provider is the ChatGPT plan.
+    """
+    from agenthicc.session_service.transport import is_loopback
+
+    if is_loopback(host):
+        return
+    from agenthicc.config import load_config
+    from agenthicc.runners.preflight import runs_on_chatgpt
+
+    config = ctx.config
+    if config is None:
+        config = load_config(
+            config_path=ctx.config_path,
+            cli_overrides=list(ctx.set_overrides),
+            cli_secret_overrides=list(ctx.set_secret_overrides),
+        )
+    if runs_on_chatgpt(config):
+        raise SystemExit(
+            "Refusing to serve a ChatGPT plan session on a non-loopback address: OpenAI's terms "
+            "allow plan requests only from your own runtime. Use --host 127.0.0.1, or choose "
+            "another provider with --set execution.provider=..."
+        )
+
+
 async def session_serve(
     ctx: CLIContext,
     host: str = "127.0.0.1",
@@ -197,6 +225,8 @@ async def session_serve(
     auth_token: str = "",
 ) -> None:
     """Run the local attachment transport until interrupted."""
+
+    _refuse_remote_chatgpt_serve(ctx, host)
 
     from agenthicc.background.inbox import BackgroundInteractionInbox
     from agenthicc.background.settings import load_background_settings

@@ -127,7 +127,7 @@ def _request_options(lines: list[str], prefix: str) -> None:
 
 def _provider_profile(lines: list[str], prefix: str) -> None:
     _section(lines, f'{prefix}."profile-name"')
-    _field(lines, "provider", "openai", "anthropic | openai | ollama | litellm")
+    _field(lines, "provider", "openai", "anthropic | openai | ollama | litellm | chatgpt")
     _field(lines, "model", "", "empty uses the provider default")
     _field(lines, "base_url", "", "HTTP(S) endpoint for compatible/self-hosted providers")
     _comment(lines, 'api_key = { env = "OPENAI_API_KEY" }')

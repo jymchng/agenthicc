@@ -323,6 +323,9 @@ class ConversationStore:
         #: The session's resolved reasoning effort in its stored form (PRD-278);
         #: empty when none is set.
         self.effort: Signal[str] = Signal("", name="effort")
+        #: Whether the session runs on the ChatGPT plan (PRD-268): the status line then says
+        #: "Using ChatGPT plan", as OpenAI's UI guidance asks.
+        self.plan_usage: Signal[bool] = Signal(False, name="plan_usage")
         # TUX-02: the composer frame's title and the status line's context meter.
         self.session_title: Signal[str] = Signal("", name="session_title")
         """The session's title: the first prompt, cut as AGX-05 cuts a

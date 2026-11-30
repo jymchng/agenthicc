@@ -82,7 +82,7 @@ projects that use the older active `.agenthicc/agenthicc.toml` path.
 
 ```toml
 [execution]
-provider = "anthropic" # anthropic | openai | ollama | litellm
+provider = "anthropic" # anthropic | openai | ollama | litellm | chatgpt
 model = ""             # empty uses the provider default
 base_url = ""          # useful for Ollama or compatible endpoints
 api_key = ""           # prefer environment variables
@@ -219,6 +219,7 @@ Environment variables are safer for credentials:
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL`, `OPENAI_BASE_URL` |
 | Ollama | none | `OLLAMA_MODEL`, `OLLAMA_HOST` |
 | LiteLLM | provider-specific | `LITELLM_MODEL` |
+| ChatGPT plan | none: `agenthicc provider login chatgpt` (see [the guide](chatgpt-plan.md)) | none; no default model, `/model` lists the account's |
 
 Current provider defaults are defined by `PROVIDER_DEFAULT_MODELS`; consult
 the code rather than hard-coding them in support material.

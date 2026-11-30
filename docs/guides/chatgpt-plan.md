@@ -1,0 +1,206 @@
+# Use your ChatGPT plan (PRD-268)
+
+> **Status: supported, a preview on OpenAI's side.** `agenthicc provider login chatgpt`
+> signs in with ChatGPT, and `chatgpt` is a model provider that runs turns, tools,
+> subagents and compaction on your plan. The live Phase 0 probe (2026-11-30, recorded in
+> PRD-268 section 17.5) proved the request shapes; the full agent loop has been exercised
+> only against a fake server, so see [what is not verified](#what-is-not-verified).
+
+agenthicc reaches OpenAI with an API key (`OPENAI_API_KEY`). OpenAI also offers
+**Sign in with ChatGPT (SIWC) plan usage**: an open-source application runs a loopback
+OAuth flow, then calls the public Responses API with your access token, and the usage is
+charged to your ChatGPT plan (including its Codex allowance). agenthicc adds that as a
+separate `chatgpt` provider. OpenAI marks the feature as a **preview**, gives no stability
+commitment, and may **suspend** an integration; the API-key provider remains the supported
+route and is always your explicit choice.
+
+## Quick start
+
+```bash
+pip install 'agenthicc[chatgpt]'         # the ID-token check needs PyJWT
+agenthicc provider login chatgpt         # browser sign-in, then your models are listed
+agenthicc                                # then /model, and pick one of your models
+```
+
+`login` ends by printing the models your account lists (slug and display name) and the one
+line that selects the provider. It never writes configuration. To select it permanently:
+
+```toml
+[execution]
+provider = "chatgpt"
+model = "gpt-6.1-sol"        # a slug from the list; there is no default model
+```
+
+`chatgpt` has no default model because the list belongs to your account. With no model set,
+pre-flight stops the first prompt and says to run `/model`. `/model` lists the account's
+models (fetched from `GET /v1/models`, cached for 24 hours per account) with their display
+names, context windows and supported reasoning levels; `/model chatgpt` opens that list.
+
+## What agenthicc does not do
+
+- It never reads the Codex CLI's `~/.codex/auth.json`, never uses the Codex OAuth client,
+  and never calls ChatGPT's `backend-api`: requests go to `https://api.openai.com/v1`.
+- It never switches silently between your plan and an API key, never rotates or pools
+  accounts, and never falls back to another provider when the plan runs out. agenthicc has no
+  provider fallback at all, so `chatgpt` can be neither a fallback source nor a target. When a
+  limit is reached the turn stops and you may choose another provider with `/model` yourself.
+- It never sends your plan token anywhere else: a `base_url` or an `Authorization` header in
+  the configuration is refused for this provider rather than ignored.
+- It never stores a token in `agenthicc.toml`, the conversation journal, the kernel event
+  log, a cassette, `config show` or an export; JWT-shaped and bearer values are redacted
+  wherever they appear.
+
+## Commands
+
+`provider` is a separate group; the top-level `login`, `logout` and `whoami` remain the
+agenthicc.ai account commands.
+
+```text
+agenthicc provider login chatgpt [--no-browser] [--new-account] [--allow-background]
+agenthicc provider logout chatgpt [--all]
+agenthicc provider status [PROVIDER]
+```
+
+- `login` runs the loopback PKCE flow with dynamic client registration (no secret, no
+  form). It binds a listener on `127.0.0.1` (never `localhost`) before it opens the browser;
+  the redirect is `http://127.0.0.1:<port>/auth/callback`. `--no-browser` prints the URL and
+  also accepts the final callback address pasted back (an agenthicc addition that OpenAI's
+  pages do not describe, and not yet tried on a real account). `--new-account` registers a
+  new client instead of reauthorizing the saved one. The ID token is verified against
+  OpenAI's published signing keys, which needs the optional extra
+  (`pip install 'agenthicc[chatgpt]'`); without it, login fails closed. A sign-in that did
+  not grant plan usage is reported and leaves plan usage off.
+- `logout` posts the refresh token to the revocation endpoint, retries with bounded
+  backoff, then clears the access, refresh and ID tokens locally whatever the answer. The
+  issued client id and the host id are kept. When OpenAI did not confirm the revocation
+  the command says so and points you to ChatGPT, Settings, Security and login, where you
+  can disconnect the app yourself.
+- `status chatgpt` shows the state (`signed out`, `signed in`, `plan usage disabled` or
+  `reauthentication required`), the account, the background-use answer and
+  `https://chatgpt.com/settings/usage`.
+
+## In the session
+
+- The status line shows **Using ChatGPT plan** beside the model, as OpenAI's UI guidance
+  asks. `/status` shows the account, the issued client id's last characters, whether
+  background use is allowed, and `Manage usage: https://chatgpt.com/settings/usage`.
+- The first successful plan-enabled sign-in prints OpenAI's notice: "You're using your
+  ChatGPT plan. Eligible usage in agenthicc uses your ChatGPT plan. Manage usage in your
+  ChatGPT settings."
+- `/model` shows `chatgpt` as unavailable, with the login command, while you are signed out.
+
+### Reasoning effort
+
+The plan route accepts `low`, `medium`, `high`, `xhigh` and (by its own error text) `max`,
+and **refuses `none` and `minimal`**. agenthicc never coerces a rung it knows the route
+refuses: `/effort none` and `/effort minimal` print the supported list and leave the value
+in force unchanged; `/model` to `chatgpt` is refused while one of them is set; `--effort` or
+`[execution] effort` with the provider is a blocking pre-flight finding; a detached launch
+or resume with one is refused before a worker starts; and a subagent asked for one fails at
+once with the same reason. `custom:<string>` is sent as written and the route decides.
+
+### Sampling settings
+
+The route rejects `temperature` (and OpenAI lists `top_p` and other fields as rejected), so
+agenthicc never sends them; a configured `temperature` or `top_p` gets one non-blocking
+pre-flight note. The output limit **is** sent (`max_output_tokens` was found accepted).
+Reasoning items are not replayed and no `include` is requested: a tool result round-trips
+without them.
+
+### Errors
+
+Each failure has one message and one action, is sent once, and is never retried unless it is
+an infrastructure failure:
+
+| What happened | agenthicc says | Retried |
+|---|---|---|
+| Not signed in, or plan usage off | Run `agenthicc provider login chatgpt` (or enable plan usage at sign-in) | No |
+| `401`, `invalid_user`, a terminal refresh answer, a removed connection | Your session expired or the connection was removed; sign in again | No |
+| `403` before a stream | Plan usage isn't permitted here (region or policy) | No |
+| `user_not_eligible` | The account is not eligible for plan usage in other apps | No |
+| `usage_limit_exceeded` (`429`) | Usage limit reached; Manage usage link; nothing was switched | No |
+| `unsupported_capability`, or a `400` naming a parameter | Names the parameter; the request is not sent again | No |
+| `usage_unavailable`, `user_unavailable`, `503`, a plain rate limit, a dropped connection | Overloaded or unreachable; credentials are kept | Yes, with the existing bounded backoff |
+| `route_not_supported`, `chatpass_*` | A failure to report; log the request id | No |
+
+PRD-198's extra retry budget for permanent `4xx` errors never applies to this provider.
+
+## What is stored
+
+Under `~/.agenthicc/providers/chatgpt/`, never under a workspace root (see
+[storage](../reference/storage.md)):
+
+| File | Contents |
+|---|---|
+| `host.json` | One `ext_agent_host_id` (`urn:uuid:...`) per installation |
+| `accounts/<client_id>.json` | The credential record, mode `0600`, replaced atomically |
+| `accounts/<client_id>.lock` | The inter-process lock that serializes a refresh |
+| `active` | The issued client id this machine uses |
+
+The directories are `0700`. On Windows the files inherit the profile's access controls.
+No keyring is used. A refresh token on disk is a 30-day bearer credential, and a shell
+command you approve can read it: treat approvals accordingly. A deny-list for credential
+files in the exec tool is a separate decision (PRD-268 section 14).
+
+## Refresh
+
+Refresh tokens rotate on every refresh and agenthicc runs many processes against one
+account (the TUI, detached workers, schedules, subagent pools). The session hands lauren-ai
+`ChatGPTCredentials.access_token`, which lauren-ai asks for before **every** request, so a
+token that rotates mid-session is always current. A token within five minutes of expiry
+(and past `earliest_refresh_at`, an integer of epoch seconds) is refreshed under the
+account's lock: the process that gets the lock re-reads the record first, so two processes
+perform one refresh and the loser uses the winner's result. The new access, refresh and ID
+tokens replace the old ones in one atomic write. If that write fails after a successful
+rotation the error is shown, the process refuses to reuse the old refresh token, and you
+sign in again. A terminal refresh answer (`invalid_grant`, `invalid_refresh_token`,
+`token_expired`, `refresh_token_expired`, `refresh_token_invalidated`,
+`refresh_token_reused`) clears the tokens and asks for a new sign-in; a network or `5xx`
+failure keeps your credentials.
+
+## Background use needs your consent
+
+OpenAI's terms require express consent before an application uses your plan for background
+work. `login` asks once whether agenthicc may do that; the default is **no**, and without a
+terminal the answer is no unless you pass `--allow-background`. The answer is recorded in the
+credential record, and these paths read it and refuse, with the command that grants it
+(`agenthicc provider login chatgpt --allow-background`), when it is no:
+
+- detached runs (`--detach`, `/background`, goal runs), `agents resume` and `agents retry`;
+- schedules, when one is created for a `chatgpt` profile and when an occurrence is dispatched;
+- `/loop`, when it is created and each time an iteration is dispatched;
+- `--headless`, which is not the interactive session you are driving.
+
+Foreground subagent pools are part of your own turn and need no consent.
+
+## Local runtime only
+
+OpenAI's terms require that requests come from your own runtime and that another person's
+activity never triggers requests on your account. `agenthicc session serve` therefore refuses
+a non-loopback `--host` while the active provider is `chatgpt`. No agenthicc code path
+exposes the plan as a general-purpose API.
+
+## Pre-flight
+
+`runners.preflight.credential_state` knows `chatgpt`: it is never keyless and needs no
+environment variable. It is usable only while signed in with plan usage enabled; signed
+out, plan usage off and re-authentication required are each a blocking finding with the
+login command as the fix. A missing model and an unsupported effort are blocking too.
+
+## What is not verified
+
+No real account was available to the implementer, so these are unproven on the wire (the
+full list is PRD-268 section 17.7): the **usage-limit body** (built from the documented code,
+never observed), the `strict: false` field lauren-ai puts on each function tool, a tool
+exchange as lauren-ai assembles it (the probe's was hand-built), `max_output_tokens` at
+agenthicc's default size, the shape of each model's `supported_reasoning_levels`, the
+`--no-browser` paste flow, and a long agent loop on the real route. If something fails on a
+real account, `/logs` has the diagnostics and the request id; report it with the failure
+kind.
+
+## The live probe (Phase 0)
+
+`scripts/chatgpt_plan_probe.py` is how the request shapes were measured. Its docstring says
+exactly how to run it (`login`, `models`, `run --model SLUG --out report.json`), and PRD-268
+section 17.5 holds the 2026-11-30 results. Run it again if OpenAI changes the route.
+`providers/chatgpt/gate.PHASE_0_GATE_PASSED` is the one switch that closes `login` again.

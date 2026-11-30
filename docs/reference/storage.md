@@ -663,6 +663,7 @@ clarification/INIT run.
 | Authored versions | `.agenthicc/authored/versions/<name>/<digest>/` | Up to five previous approved versions per artifact |
 | Authored authorization | `~/.agenthicc/authored/<workspace-digest>/` | Operator-owned approval tickets, version identities, and pending-install recovery snapshots |
 | Global memory | `~/.agenthicc/global.db` | User-wide KV values |
+| ChatGPT plan sign-in | `~/.agenthicc/providers/chatgpt/` | `host.json` (one host id per installation), `accounts/<client_id>.json` (credential record: tokens, identity, background-use answer; `0600`, replaced atomically), `accounts/<client_id>.lock` (refresh lock) and `active`; directories `0700`, never under a workspace root, no keyring (PRD-268) |
 
 These locations are fixed; no setting relocates them. An unreadable trust
 store trusts nothing rather than being overwritten.

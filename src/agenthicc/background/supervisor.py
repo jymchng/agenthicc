@@ -508,14 +508,16 @@ class BackgroundSupervisor:
         self._write_launch(session_id, launch)
         return launch
 
-    def preflight_launch(self, launch: LaunchSpec, *, action: str) -> None:
+    def preflight_launch(self, launch: LaunchSpec, *, action: str, cwd: str | None = None) -> None:
         """Refuse a launch that cannot start correctly, before anything changes.
 
         Every secret reference must name a set variable in this process's
         environment, which the worker inherits. A configuration file must
         exist, and every override must parse. The worker loads the project's
-        own configuration itself. ``action`` names the operation
-        in the message, for example ``Resume``.
+        own configuration itself; a launch on the ChatGPT plan (PRD-268) loads the
+        same configuration here (the project's in *cwd*, with the launch's overrides)
+        to ask whether the plan may be used in the background. ``action`` names the
+        operation in the message, for example ``Resume``.
         """
         missing = [
             (name, override)
@@ -539,6 +541,60 @@ class BackgroundSupervisor:
             _apply_cli_secret_overrides({}, list(launch.set_secret_overrides))
         except ValueError as exc:
             raise LaunchPreflightError(f"{action} has an invalid override: {exc}") from exc
+        self._require_chatgpt_use(launch, action=action, cwd=cwd)
+
+    @staticmethod
+    def _require_chatgpt_use(launch: LaunchSpec, *, action: str, cwd: str | None) -> None:
+        """Refuse a ChatGPT-plan launch that is signed out, unsupported or has no consent.
+
+        Background use of the plan needs the consent recorded at sign-in (OpenAI's terms,
+        PRD-268 section 6.8). Every other provider is left exactly as it was: its launch
+        is never refused here, and a configuration that does not load is the worker's to
+        report.
+        """
+        from agenthicc.config import PROJECT_CONFIG_CANDIDATES, load_config
+
+        project_file: Path | None = None
+        if launch.config_path is None and cwd is not None:
+            project_file = next(
+                (
+                    candidate
+                    for candidate in (Path(cwd) / name for name in PROJECT_CONFIG_CANDIDATES)
+                    if candidate.exists()
+                ),
+                None,
+            )
+        try:
+            config = load_config(
+                project_path=project_file,
+                config_path=launch.config_path,
+                cli_overrides=list(launch.set_overrides),
+                cli_secret_overrides=list(launch.set_secret_overrides),
+            )
+        except ValueError:
+            return
+        from agenthicc.runners.preflight import (
+            active_credential_state,
+            background_use_refusal,
+            runs_on_chatgpt,
+        )
+
+        if not runs_on_chatgpt(config):
+            return
+        active = active_credential_state(config, os.environ)
+        if active is not None and not active[1].usable:
+            detail = f" {active[1].detail}" if active[1].detail else ""
+            raise LaunchPreflightError(
+                f"{action} has no credential for chatgpt.{detail} {active[1].fix}, then try again."
+            )
+        from agenthicc.providers.chatgpt.policy import unsupported_effort
+
+        effort_reason = unsupported_effort(launch.effort or config.execution.effort)
+        if effort_reason:
+            raise LaunchPreflightError(f"{action} refused. {effort_reason}")
+        refusal = background_use_refusal(config)
+        if refusal:
+            raise LaunchPreflightError(f"{action} refused. {refusal}")
 
     @staticmethod
     def launch_interactive_runtime(bootstrap: Path) -> subprocess.Popen[bytes]:
@@ -901,6 +957,7 @@ class BackgroundSupervisor:
         if not isinstance(requested_profile_name, str) or len(requested_profile_name) > 128:
             raise ValueError("requested_profile_name must be a string of at most 128 characters")
         owner_id = current_owner_id()
+        self._require_chatgpt_use(launch, action="Start", cwd=project)
         profile_name = requested_profile_name
         if not profile_name:
             for override in reversed(launch.set_overrides):
@@ -1582,7 +1639,7 @@ class BackgroundSupervisor:
         }:
             raise InvalidSessionTransition(f"Cannot resume {session.status.value} session")
         effective = self._launch_for(session_id, launch)
-        self.preflight_launch(effective, action="Resume")
+        self.preflight_launch(effective, action="Resume", cwd=session.cwd)
         return self.handoff(
             session_id=session_id,
             intent=session.intent,
@@ -1610,7 +1667,7 @@ class BackgroundSupervisor:
         if session.status is not SessionStatus.FAILED:
             raise InvalidSessionTransition(f"Cannot retry {session.status.value} session")
         effective = self._launch_for(session_id, launch)
-        self.preflight_launch(effective, action="Retry")
+        self.preflight_launch(effective, action="Retry", cwd=session.cwd)
         retried = self.submit(
             intent=session.intent,
             workflow_name=session.workflow_name,

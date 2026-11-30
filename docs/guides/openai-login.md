@@ -1,16 +1,20 @@
 # Using OpenAI with agenthicc
 
-This page says how agenthicc connects to OpenAI today, and what it cannot do yet.
+This page says how agenthicc connects to OpenAI with an API key. For a ChatGPT plan, see
+[ChatGPT plan sign-in](chatgpt-plan.md).
 
-## ChatGPT and Codex plans: not supported yet
+## ChatGPT and Codex plans: a separate provider
 
-**agenthicc cannot sign in with a ChatGPT or Codex plan.** There is no
-"Sign in with ChatGPT" flow, no Codex login and no plan-usage billing. A ChatGPT
-subscription does not give agenthicc access to OpenAI models.
-[PRD-268](https://github.com/jymchng/agenthicc/blob/main/prds/prd-268-chatgpt-plan-sign-in-provider.md)
-proposes it, but its status is *Proposed* and none of it is built.
+A ChatGPT or Codex plan is **not** used through `provider = "openai"`. It has its own
+`chatgpt` provider and its own sign-in, and it is billed against your plan, not against an
+API account. See [ChatGPT plan sign-in](chatgpt-plan.md) for the setup, the limits OpenAI
+sets and what agenthicc refuses to do with a plan token.
 
-`agenthicc login` is not that flow either. It signs in to agenthicc.ai (see
+```bash
+agenthicc provider login chatgpt
+```
+
+`agenthicc login` is not that flow. It signs in to agenthicc.ai (see
 `agenthicc whoami` and `agenthicc logout`) and does not give access to any model
 provider.
 

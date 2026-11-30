@@ -112,6 +112,14 @@ is how it is kept out of the parent's notices and Ctrl+B offer.
   a transcript is drawn, and the turn folds its own to count the attempts and
   requests its final failure states. The live line is the store's `retry`
   signal (`ConversationStore.begin_retry`, `begin_step_retry`, `end_retry`).
+- A failure of the ChatGPT plan provider (PRD-268) is read first through
+  `providers/chatgpt/errors.plan_error_of`, which turns lauren-ai's transport errors (and a
+  failure of the token source) into a typed `ChatGPTPlanError` carrying OpenAI's code, status,
+  parameter, request id and a `retryable` flag. Both retry classifiers in `runners/agent_turn.py`
+  consult it first: a plan error never consumes the irrecoverable-error budget, and only the
+  infrastructure rows retry. `chatgpt` is built on lauren-ai's `provider="openai_responses"`
+  transport with agenthicc's policy (`providers/chatgpt/policy.py`) as `ResponsesOptions`, and
+  lauren-ai's SDK-level retry is forced to zero for it.
 - `runners/failure_kinds.py` classifies a turn or provider error and supplies
   the copy the user reads.
 - Cancellation is propagated through the whole provider and tool loop

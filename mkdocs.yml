@@ -111,6 +111,7 @@ nav:
       - Startup and readiness: guides/startup.md
       - Exploratory tool-call presentation: guides/exploratory-tool-calls.md
       - Usage accounting: guides/usage-accounting.md
+      - ChatGPT plan sign-in: guides/chatgpt-plan.md
   - Reference:
       - CLI: reference/cli.md
       - Kernel: reference/kernel.md

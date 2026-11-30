@@ -2,8 +2,9 @@
 
 :func:`model_choices` lists what ``/model`` offers: each supported provider's
 default model (and the current model), then the saved ``[providers.*]``
-profiles. Each choice says whether its credentials resolve and, when they do
-not, which environment variable to set.
+profiles. Each choice says whether its credentials resolve (the
+:class:`~agenthicc.runners.preflight.CredentialState` it carries) and, when they
+do not, what to do about it.
 
 :func:`execution_for` derives the :class:`ExecutionSettings` a choice runs
 with; the session forks its runner from them through the same lazy factory it
@@ -16,14 +17,15 @@ from __future__ import annotations
 
 import copy
 import os
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from agenthicc.runners.preflight import credential_variable
+from agenthicc.runners.preflight import CredentialKind, CredentialState, credential_state
 
 if TYPE_CHECKING:
     from agenthicc.config import AgenthiccConfig, ExecutionSettings
+    from agenthicc.providers.chatgpt.models import ChatGPTModel
 
 __all__ = [
     "ModelChoice",
@@ -45,13 +47,17 @@ class ModelChoice:
     #: A saved ``[providers.NAME]`` profile, or ``""`` for a provider default.
     profile: str = ""
     context_window: int = 0
-    #: The variable to set when the credentials do not resolve; ``""`` when they do.
-    missing_env: str = ""
+    #: Where the credential comes from. A choice built without one needs none.
+    credential: CredentialState = field(default=CredentialState(CredentialKind.KEYLESS, "none"))
     current: bool = False
+    #: A name to show instead of the id (the ChatGPT plan's ``display_name``).
+    display_name: str = ""
+    #: The reasoning levels the model lists as supported (ChatGPT plan), for the picker.
+    efforts: tuple[str, ...] = ()
 
     @property
     def available(self) -> bool:
-        return not self.missing_env
+        return self.credential.usable
 
     @property
     def label(self) -> str:
@@ -100,20 +106,66 @@ def model_choice(
         model=resolved_model,
         profile=profile,
         context_window=_context_window(cfg, provider, resolved_model),
-        missing_env=credential_variable(cfg, provider, profile, env),
+        credential=credential_state(cfg, provider, profile, env),
         current=current,
     )
 
 
-def model_choices(
-    cfg: AgenthiccConfig, environ: Mapping[str, str] | None = None
+def _chatgpt_choices(
+    cfg: AgenthiccConfig,
+    environ: Mapping[str, str] | None,
+    listed: Sequence[ChatGPTModel],
 ) -> list[ModelChoice]:
-    """Every choice ``/model`` offers: providers first, then saved profiles."""
+    """The ChatGPT plan's rows: the account's listed models, never a guessed default.
+
+    Signed out, one row carries the sign-in fix (a choice with no model, which cannot be
+    selected). Signed in, one row per listed model, plus the model the session runs when the
+    list does not name it. With no list cached yet there is nothing to offer.
+    """
+    execution = cfg.execution
+    running = (
+        execution.effective_model()
+        if execution.provider == "chatgpt" and not execution.profile
+        else ""
+    )
+    first = model_choice(cfg, "chatgpt", running, environ=environ)
+    if not first.available:
+        return [first]
+    choices: list[ModelChoice] = []
+    names = {model.slug for model in listed}
+    if running and running not in names:
+        choices.append(first)
+    for model in listed:
+        base = model_choice(cfg, "chatgpt", model.slug, environ=environ)
+        choices.append(
+            replace(
+                base,
+                display_name=model.display_name,
+                efforts=model.reasoning_levels,
+                context_window=model.context_window or base.context_window,
+            )
+        )
+    return choices
+
+
+def model_choices(
+    cfg: AgenthiccConfig,
+    environ: Mapping[str, str] | None = None,
+    *,
+    chatgpt_models: Sequence[ChatGPTModel] = (),
+) -> list[ModelChoice]:
+    """Every choice ``/model`` offers: providers first, then saved profiles.
+
+    *chatgpt_models* is the signed-in account's cached model list (empty until fetched).
+    """
     from agenthicc.config import PROVIDER_DEFAULT_MODELS, SUPPORTED_PROVIDERS
 
     execution = cfg.execution
     choices: list[ModelChoice] = []
     for provider in SUPPORTED_PROVIDERS:
+        if provider == "chatgpt":
+            choices.extend(_chatgpt_choices(cfg, environ, chatgpt_models))
+            continue
         models = [PROVIDER_DEFAULT_MODELS.get(provider, "")]
         if execution.provider == provider and not execution.profile:
             current = execution.effective_model()
@@ -197,11 +249,16 @@ def execution_for(cfg: AgenthiccConfig, choice: ModelChoice) -> ExecutionSetting
         candidate.resolve_provider_profile()
         return _with_chosen_model(cfg, choice, candidate.execution)
     same_provider = current.provider == choice.provider and not current.profile
+    windows = current.context_windows
+    if choice.provider == "chatgpt" and choice.context_window:
+        # The account's own list states each model's window; the runtime reads it from here.
+        windows = {**windows, choice.model.lower(): choice.context_window}
     return replace(
         current,
         profile="",
         provider=choice.provider,
         model=choice.model,
+        context_windows=windows,
         _resolved_profile=None,
         api_key=current.api_key if same_provider else "",
         api_key_env=current.api_key_env if same_provider else "",

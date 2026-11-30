@@ -1574,6 +1574,14 @@ class SubagentWorker:
             provider_options=provider_options or {},
             routed=route is not None,
         )
+        # The ChatGPT plan refuses some rungs; a worker asked for one fails at once with the
+        # reason, never retried on another rung (PRD-268; PRD-267's one-shot retry is for a
+        # provider that rejects the option on a guess, and this one is known to).
+        self._effort_error = ""
+        if provider.casefold() == "chatgpt":
+            from agenthicc.providers.chatgpt.policy import unsupported_effort
+
+            self._effort_error = unsupported_effort(self._effective_effort)
         self._has_effort_override = bool(task.effort) or (
             route is None
             and bool(
@@ -2026,14 +2034,14 @@ class SubagentWorker:
         self._result_error = ""
         self._last_completed_text = ""
         self._unexecuted_tool_call = ""
-        if self._model_error:
+        if self._model_error or self._effort_error:
             return SubagentResult(
                 task_id=self._task.task_id,
                 agent_type=self._task.agent_type,
                 label=self.label,
                 ok=False,
                 text="",
-                error=self._model_error,
+                error=self._model_error or self._effort_error,
             )
         refusal = self._route_error
         if not refusal and self._route is not None:

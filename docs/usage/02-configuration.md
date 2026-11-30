@@ -64,7 +64,7 @@ A named connection is a `ProviderProfile` (`src/agenthicc/config.py:723`):
 | Field | Meaning |
 |---|---|
 | `name` | Profile name, used to select it |
-| `provider` | `anthropic` / `openai` / `ollama` / `litellm` |
+| `provider` | `anthropic` / `openai` / `ollama` / `litellm` / `chatgpt` (plan sign-in: no `base_url` or key, see the [guide](../guides/chatgpt-plan.md)) |
 | `model` | Model id |
 | `base_url` | API base URL |
 | `api_key` / `api_key_env` | Inline key, or the name of an env var |

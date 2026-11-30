@@ -34,6 +34,7 @@ Command groups in `cli/commands/`:
 | `background.py` | `agenthicc agents`: the agents hub and its commands | `background` |
 | `config.py` | show, validate, profiles, init | `config`, `project_bootstrap` |
 | `mcp.py` | persistent MCP servers | `cli/mcp_config.py`, `tools` |
+| `provider.py` | `agenthicc provider login/logout/status`: provider sign-in (ChatGPT plan, PRD-268) | `providers/chatgpt` (lazily) |
 | `runs.py` | goal runs | `runs` |
 | `schedules.py` | scheduled workflows | `schedules` |
 | `session_service.py` | client-neutral sessions | `session_service` |
