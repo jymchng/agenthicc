@@ -1246,8 +1246,8 @@ async def test_a3_a4_nested_frame_returns_only_after_its_pool_is_collected(
 
 
 @pytest.mark.parametrize("terminal_handoff", [False, True])
-@pytest.mark.parametrize("governance", ["deadline", "capability-denied", "capability-allowed"])
-async def test_a7_owned_workers_obey_deadline_and_mode_capabilities(
+@pytest.mark.parametrize("governance", ["capability-denied", "capability-allowed"])
+async def test_a7_owned_workers_obey_mode_capabilities(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     governance: str,
@@ -1263,9 +1263,6 @@ async def test_a7_owned_workers_obey_deadline_and_mode_capabilities(
         can_write = governance == "capability-allowed"
 
         async def worker(request: ModelRequest) -> Completion:
-            if governance == "deadline":
-                await asyncio.Event().wait()
-                return reply("Unreachable.")
             # Both modes advertise the same capability. The gate authorizes it at dispatch.
             assert "write_file" in request.tools
             if not request.contains("tool_result"):
@@ -1284,11 +1281,7 @@ async def test_a7_owned_workers_obey_deadline_and_mode_capabilities(
 
         async def main(request: ModelRequest, sequence: int) -> Completion:
             if sequence == 1:
-                spawn = spawn_call(kind="explorer" if governance == "deadline" else "documenter")
-                (call,) = spawn.tool_calls
-                return replace(
-                    spawn, tool_calls=[replace(call, input={**call.input, "timeout_s": 2.0})]
-                )
+                return spawn_call(kind="documenter")
             if sequence == 2:
                 assert request.contains('"status": "running"')
                 return reply("Allow the worker to settle independently.")
@@ -1299,9 +1292,7 @@ async def test_a7_owned_workers_obey_deadline_and_mode_capabilities(
                     use_id="governance-result",
                 )
             if sequence == 4:
-                if governance == "deadline":
-                    assert request.contains("timed out")
-                elif can_write:
+                if can_write:
                     assert request.contains("The worker wrote its document.")
                 else:
                     assert request.contains("The effective mode denied the write.")

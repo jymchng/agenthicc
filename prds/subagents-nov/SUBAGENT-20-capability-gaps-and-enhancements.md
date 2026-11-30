@@ -11,6 +11,13 @@ related_prds:
 
 # SUBAGENT-20 — Capability gaps and proposed enhancements
 
+> **Outcome on time limits (owner decision, 2026-11-30).** Subagents have no time
+> cap and no per-role time cap. Gap G6 and proposal E1 (a role's own timeout as
+> the default), and the `timeout_s` part of G5 and E8 (a per-task timeout), are
+> therefore not pursued. SUBAGENT-21 built E1 and SUBAGENT-31 removed it again
+> together with every other worker time limit. The rows below are kept as the
+> study found them.
+
 ## 1. How this study was done
 
 Three research agents ran in parallel, each read-only:

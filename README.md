@@ -793,8 +793,8 @@ and with peers of the same or a related pool, including clarification requests t
 `answer_subagent` and `collect_subagent_results`. Role prompts and completion
 contracts guide workers through tasks such as research, implementation, and
 verification.
-Timeouts and partial failures are reported in the aggregate and are not reused
-by resume. Each call accepts `timeout_s` in seconds (default `3600`). See the
+Partial failures are reported in the aggregate and are not reused by resume. A
+worker has no time limit: it runs until it finishes, fails, or is stopped. See the
 [subagents guide](./docs/guides/subagents.md) for the exact schema, lifecycle,
 communication protocol, security boundaries, cache semantics, and
 troubleshooting steps.

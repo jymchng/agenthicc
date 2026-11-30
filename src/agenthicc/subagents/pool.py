@@ -121,7 +121,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FINISHED_ROW_S",
-    "STUCK_TIMEOUT_FRACTION",
     "AggregatedResult",
     "SubagentPool",
     "SubagentPoolState",
@@ -229,21 +228,6 @@ def _validate_stop_grace_s(value: object) -> float:
     return float(value)
 
 
-def _validate_timeout_s(value: object) -> float:
-    """Validate a worker timeout expressed in seconds."""
-    if isinstance(value, bool):
-        raise ValueError("timeout_s must be a finite number greater than zero")
-    if not isinstance(value, (int, float, str)):
-        raise ValueError("timeout_s must be a finite number greater than zero")
-    try:
-        timeout_s = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("timeout_s must be a finite number greater than zero") from exc
-    if not math.isfinite(timeout_s) or timeout_s <= 0:
-        raise ValueError("timeout_s must be a finite number greater than zero")
-    return timeout_s
-
-
 class _TransportLike(Protocol):
     """Minimal transport surface used by the usage-normalising proxy."""
 
@@ -345,9 +329,6 @@ FINISHED_ROW_S = 30.0
 
 _LIVE_STATUSES = frozenset({"pending", "running", "waiting"})
 
-#: A ``running`` worker past this share of its time limit counts as stuck.
-STUCK_TIMEOUT_FRACTION = 0.8
-
 
 WorkerStopMode = Literal["abort", "drain"]
 WorkerLifecyclePhase = Literal[
@@ -413,8 +394,6 @@ class WorkerState:
     dismissed: bool = False
     depth: int = 1
     parent_pool_id: str = ""
-    #: The attempt's time limit, when one applies.
-    timeout_s: float | None = None
 
     @property
     def live(self) -> bool:
@@ -427,12 +406,6 @@ class WorkerState:
             return 0.0
         end = self.finished_at if self.finished_at is not None else now
         return max(0.0, end - self.started_at)
-
-    def timeout_ratio(self, now: float) -> float | None:
-        """Elapsed time over the attempt's time limit, or ``None`` without a limit."""
-        if not self.timeout_s:
-            return None
-        return self.elapsed_s(now) / self.timeout_s
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,20 +451,6 @@ class SubagentPoolState:
 
     # ── derived counters (SUBAGENT-09 goal 10): no new meters ────────────────
 
-    def stuck_workers(self, now: float) -> int:
-        """Workers ``running`` past :data:`STUCK_TIMEOUT_FRACTION` of their limit.
-
-        A ``waiting`` worker (an approval or a question) is not stuck: it is
-        blocked on someone else.
-        """
-        return sum(
-            1
-            for worker in self.workers
-            if worker.status == "running"
-            and (ratio := worker.timeout_ratio(now)) is not None
-            and ratio >= STUCK_TIMEOUT_FRACTION
-        )
-
     def wall_clock_s(self, now: float) -> float:
         """Seconds the pool has run, up to its finish."""
         if self.started_at is None:
@@ -518,13 +477,11 @@ class SubagentPoolState:
         """Every derived counter at *now*, for a report or a test."""
         return {
             "wall_clock_s": self.wall_clock_s(now),
-            "stuck_workers": self.stuck_workers(now),
             "success_rate_by_type": self.success_rate_by_type(),
             "transcript_write_failures": self.transcript_write_failures,
             "workers": {
                 worker.worker_id: {
                     "elapsed_s": worker.elapsed_s(now),
-                    "timeout_ratio": worker.timeout_ratio(now),
                 }
                 for worker in self.workers
             },
@@ -1434,7 +1391,6 @@ class SubagentWorker:
         conversation_id: str = "",
         parent_run_id: str = "",
         provider_options: Mapping[str, object] | None = None,
-        timeout_s: float | None = None,
         approval_svc: "ApprovalBroker | None" = None,
         workspace_access: "WorkspaceAccessPolicy | None" = None,
         policy: SubagentExecutionPolicy | None = None,
@@ -1622,7 +1578,6 @@ class SubagentWorker:
         self._conversation_id = conversation_id
         self._parent_run_id = parent_run_id
         self._provider_options = dict(provider_options or {})
-        self._timeout_s = None if timeout_s is None else _validate_timeout_s(timeout_s)
         self._progress = progress
         # Approvals this worker asks for name it and show on its panel row.
         approvals: ApprovalBroker | None = approval_svc
@@ -2030,31 +1985,8 @@ class SubagentWorker:
                 not_started=True,
             )
         try:
-            text = await asyncio.wait_for(
-                self._execute(),
-                timeout=(
-                    self._timeout_s if self._timeout_s is not None else self._spec.max_turn_time_s
-                ),
-            )
+            text = await self._execute()
             return await self._finalise(text, (time.monotonic() - t0) * 1_000)
-        except asyncio.TimeoutError:
-            duration_ms = (time.monotonic() - t0) * 1_000
-            return SubagentResult(
-                task_id=self._task.task_id,
-                agent_type=self._task.agent_type,
-                label=self.label,
-                ok=False,
-                text=self._last_completed_text,
-                error=(
-                    "timed out after "
-                    f"{self._timeout_s if self._timeout_s is not None else self._spec.max_turn_time_s:.0f}s"
-                ),
-                duration_ms=duration_ms,
-                **self._evidence_fields(),
-                partial=bool(self._last_completed_text),
-                stop_reason="timeout",
-                undelivered_messages=await self._undelivered_message_count(),
-            )
         except asyncio.CancelledError:
             duration_ms = (time.monotonic() - t0) * 1_000
             return SubagentResult(
@@ -2908,7 +2840,6 @@ class SubagentPool:
         conversation_id: str = "",
         parent_run_id: str = "",
         provider_options: Mapping[str, object] | None = None,
-        timeout_s: float | None = None,
         approval_svc: "ApprovalBroker | None" = None,
         workspace_access: "WorkspaceAccessPolicy | None" = None,
         conversation_journal: "ConversationJournal | None" = None,
@@ -3024,7 +2955,6 @@ class SubagentPool:
         self._conversation_id = conversation_id
         self._parent_run_id = parent_run_id
         self._provider_options = dict(provider_options or {})
-        self._timeout_s = None if timeout_s is None else _validate_timeout_s(timeout_s)
         self._approval_svc = approval_svc
         self._workspace_access = workspace_access
         self._journal = conversation_journal
@@ -3297,7 +3227,6 @@ class SubagentPool:
             conversation_id=self._conversation_id,
             parent_run_id=self._parent_run_id,
             provider_options=self._provider_options,
-            timeout_s=self._timeout_s,
             approval_svc=self._approval_svc,
             workspace_access=self._workspace_access,
             policy=self._policy,
@@ -3757,9 +3686,6 @@ class SubagentPool:
                     worker_id=task.task_id,
                     depth=self._depth,
                     parent_pool_id=self.pool_id,
-                    timeout_s=(
-                        self._timeout_s if self._timeout_s is not None else spec.max_turn_time_s
-                    ),
                 )
             )
 
@@ -4550,7 +4476,6 @@ class SubagentPool:
                     "worker_id": state.worker_id,
                     "label": state.label,
                     "type": state.agent_type,
-                    "timeout_s": state.timeout_s,
                     **self._display_fields(
                         "task",
                         tasks[state.worker_id].task_description if state.worker_id in tasks else "",
@@ -4677,7 +4602,6 @@ class SubagentPool:
                 "failed": agg.failed,
                 **self._display_fields("text", agg.text, _MAX_EVENT_AGGREGATE_CHARS),
                 "usage": agg.usage.to_dict(),
-                "stuck_workers": self._state.stuck_workers(time.time()),
                 "transcript_write_failures": self._state.transcript_write_failures,
             },
         )
@@ -4827,7 +4751,6 @@ async def run_pool(
     conversation_id: str = "",
     parent_run_id: str = "",
     provider_options: Mapping[str, object] | None = None,
-    timeout_s: float | None = None,
     approval_svc: "ApprovalBroker | None" = None,
     workspace_access: "WorkspaceAccessPolicy | None" = None,
     conversation_journal: "ConversationJournal | None" = None,
@@ -4857,7 +4780,6 @@ async def run_pool(
         conversation_id=conversation_id,
         parent_run_id=parent_run_id,
         provider_options=provider_options,
-        timeout_s=timeout_s,
         approval_svc=approval_svc,
         workspace_access=workspace_access,
         conversation_journal=conversation_journal,

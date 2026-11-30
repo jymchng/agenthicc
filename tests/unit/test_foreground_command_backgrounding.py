@@ -373,7 +373,6 @@ async def test_a_subagent_workers_commands_are_not_offered_for_ctrl_b(
         parent_runner=object(),
         parent_model="model",
         tool_surface=ToolSurface(0, tuple([])),
-        timeout_s=30,
     )
 
     result = await worker.run()

@@ -42,14 +42,14 @@ AgentTurnRunner._build_agent()
     └─ registers it in the parent provider tool schema
            │
            ▼
-parent LLM emits spawn_subagents({tasks, max_concurrent?, timeout_s?})
+parent LLM emits spawn_subagents({tasks, max_concurrent?})
            │
            ▼
 tool.py validates and normalises every task
   - accepts canonical type/task/context keys
   - accepts runtime compatibility aliases agent_type/task_description
   - resolves the registered type name exactly, including custom `research` types
-  - validates type, task text, and timeout
+  - validates type and task text
            │
            ├─ matching pool lifecycle for this parent run + fingerprint?
            │       yes → return exact receipt, terminal result, or in_progress
@@ -153,7 +153,6 @@ The provider-facing signature is:
 spawn_subagents(
     tasks: list[Task],
     max_concurrent: int = 4,
-    timeout_s: float | None = None,  # omitted: each role's own limit
     model: str | None = None,  # operator-gated
     effort: str | None = None,  # operator-gated
 ) -> dict[str, object]
@@ -222,8 +221,7 @@ The canonical model call is therefore:
       "task": "Identify the smallest deterministic regression tests for the resume path."
     }
   ],
-  "max_concurrent": 2,
-  "timeout_s": 900
+  "max_concurrent": 2
 }
 ```
 
@@ -892,7 +890,7 @@ recipient's own `mailbox is full`.
   with `collect_subagent_results`; a worker of an ancestor pool can address it
   directly by `<pool_id>/<worker_id>`.
 
-## Concurrency, timeout, and failure semantics
+## Concurrency and failure semantics
 
 `max_concurrent` controls an asyncio semaphore and defaults to the configured
 `subagents.max_concurrent` (four by default). The tool rejects a requested
@@ -908,7 +906,7 @@ budget, no total-time budget and no cost budget. Each worker may write as much
 in one reply as the main agent (`[execution] max_output_tokens`, not
 lauren-ai's 4,096-token default). The only bounds left are structural:
 `max_workers`, `max_concurrent`, `max_tasks`, `max_active_pools` and
-`max_depth`, plus the per-worker `timeout_s` below. Stopping a pool is
+`max_depth`. Stopping a pool is
 something a person or the parent does on purpose (`stop_subagents`, or the
 panel), never something the runtime does for you because a counter ran out.
 
@@ -944,15 +942,12 @@ built from, never a second meter. The tool result and the
 It holds counts only, never prompt or result text. The panel shows the same
 figures (see [The subagent panel](#the-subagent-panel)).
 
-`timeout_s` is optional. Omitted (or `null`), each worker runs under its own
-role's `SubagentTypeSpec.max_turn_time_s`: 180 s for an implementer and tester,
-300 s for an executor, 150 s for a documenter and verifier, and one hour
-(`DEFAULT_SUBAGENT_TIMEOUT_S`) for a role that declares none. Given, it must be
-a finite number greater than zero and applies to every worker of that call,
-overriding the roles in either direction. `pool_opened` lists each worker's
-limit as `timeout_s`. A timeout is a failed worker (`stop_reason: "timeout"`),
-not a pool exception, and sibling workers continue; the error names the limit
-that applied, for example `timed out after 180s`.
+A worker has no wall-clock deadline. `spawn_subagents` takes no `timeout_s`, a
+role has no `max_turn_time_s`, and nothing marks a worker "stuck" because it has
+run for a long time: a worker that is still working is shown as running, however
+long that has been. It ends when it finishes, fails, or is stopped on purpose
+(`stop_subagents`, the panel, or `agenthicc agents stop-worker`). A failed worker
+is a failed result, not a pool exception, and its siblings continue.
 
 Worker exceptions are converted into `SubagentResult(ok=False, error=...)`.
 The pool normally returns an aggregate even when some workers failed. The
@@ -966,7 +961,7 @@ outer tool sets `ok` to `false` whenever any worker failed:
   "succeeded": 2,
   "failed": 1,
   "error": "1 subagent(s) failed",
-  "results": "=== explorer #1 … ===\n…\n\n=== tester #1 (✗ timeout …) ===\n…"
+  "results": "=== explorer #1 … ===\n…\n\n=== tester #1 (✗ failed …) ===\n…"
 }
 ```
 
@@ -1034,7 +1029,7 @@ started in the durable journal.
 
 A pool carries a bounded ancestry of `(type, task)` signatures. If a child
 repeats one of its ancestor's tasks, admission is refused with the full bounded
-chain rather than relying on a timeout. `WorkerState` and `SubagentPoolState`
+chain rather than letting the nesting recurse. `WorkerState` and `SubagentPoolState`
 carry depth and parent-pool identity; nested panel summaries show the depth,
 while depth-1 summaries remain unchanged.
 
@@ -1458,12 +1453,10 @@ cut value says so: the main text carries `truncated: true` and its untruncated
 #### Diagnosing a pool
 
 `SubagentPoolState.diagnostics(now)` derives, from fields that already exist and
-with no new meter: each worker's `elapsed_s` and `timeout_ratio`, the pool's
-`wall_clock_s` (how long it has run — a measurement, not a limit),
-`success_rate_by_type`, `stuck_workers` — workers `running` past 80 %
-(`STUCK_TIMEOUT_FRACTION`) of their time limit; a `waiting` worker is not stuck —
-and `transcript_write_failures`. `stuck_workers` and `transcript_write_failures`
-also appear on `SubagentPoolCompleted` and `subagent_pool_done`.
+with no new meter: each worker's `elapsed_s`, the pool's `wall_clock_s` (how
+long it has run — a measurement, not a limit), `success_rate_by_type` and
+`transcript_write_failures`. `transcript_write_failures` also appears on
+`SubagentPoolCompleted` and `subagent_pool_done`.
 
 A transcript write that fails (a full disk, for example) does not fail the
 worker, but it is counted, and the pool emits one `subagent_transcript_degraded`

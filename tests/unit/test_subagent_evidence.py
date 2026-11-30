@@ -202,9 +202,7 @@ async def _run(
     )
     token = set_current_workspace_access(policy)
     try:
-        result = await spawn(
-            tasks=[{"type": "implementer", "task": "Write out.txt."}], timeout_s=30
-        )
+        result = await spawn(tasks=[{"type": "implementer", "task": "Write out.txt."}])
     finally:
         reset_current_workspace_access(token)
     return result, seen  # type: ignore[return-value]

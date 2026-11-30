@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from agenthicc.subagents.types import (
     DEFAULT_REGISTRY,
-    DEFAULT_SUBAGENT_TIMEOUT_S,
     SubagentAggregator,
     SubagentPermissionConstraints,
     SubagentTypeRegistry,
@@ -37,7 +36,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_REGISTRY",
-    "DEFAULT_SUBAGENT_TIMEOUT_S",
     "AgentMessageBroker",
     "AgentMessageEnvelope",
     "AggregatedResult",

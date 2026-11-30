@@ -1,6 +1,6 @@
 ---
 title: "SUBAGENT-21: A role's own timeout applies when a spawn call gives none"
-status: In verification
+status: Superseded by SUBAGENT-31
 version: 1.0.0
 date: 2026-11-30
 priority: P2
@@ -8,6 +8,7 @@ related_prds:
   - SUBAGENT-12
   - SUBAGENT-18
   - SUBAGENT-20
+  - SUBAGENT-31
 ---
 
 # SUBAGENT-21 — A role's own timeout applies when a spawn call gives none
@@ -122,10 +123,10 @@ per-role rule. `CHANGELOG.md` is left for the owner's single changelog change.
 2. Report per-worker limits on `pool_opened`; delete the pool-wide field.
 3. Tests, then the documents above.
 
-## Relation to the open time-cap work
+## Relation to the removal of the time cap
 
-The branch `feat/subagent-no-time-cap` (not merged, not on `origin/main`)
-removes every subagent time cap, including `max_turn_time_s` and the tool's
-`timeout_s`. If that branch merges, this PRD becomes moot and its change is
-deleted with the cap; the two cannot both stand. This PRD is written against
-`main`, where the cap exists.
+Superseded by [SUBAGENT-31](SUBAGENT-31-no-subagent-time-cap.md). The owner
+decided that subagents have no time cap at all and no per-role cap, so
+`max_turn_time_s`, the tool's `timeout_s` and the per-worker `timeout_s` on
+`pool_opened` that this PRD added no longer exist. This document stays as the
+record of what was briefly true on `main`.
