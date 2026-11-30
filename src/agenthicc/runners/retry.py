@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from agenthicc.runners.failure_trace import record_advisory_failure
 from agenthicc.runners.agent_turn import (
     _is_irrecoverable_provider_error,
     _is_transient_network_error,
@@ -104,6 +105,7 @@ async def run_with_transport_retry(
     on_irrecoverable_retry: (
         Callable[[int, int, float, BaseException], Awaitable[None] | None] | None
     ) = None,
+    session_id: str = "",
 ) -> None:
     """Run *turn_fn* with scoped retry on transient and permanent provider errors.
 
@@ -123,6 +125,8 @@ async def run_with_transport_retry(
     :param on_irrecoverable_retry: Optional callback with the same signature
         for permanent provider retries. Keeping this separate preserves the
         existing callback contract and allows a distinct UI event.
+    :param session_id: The session whose diagnostics log records a rollback callback that
+        failed (it never stops the retry); empty records the warning line only.
     :param reset_fns: Side-effect rollback callbacks run after memory restore.
     :param checkpoint_provider: Optional callback returning the latest safe
         snapshot. When supplied, transient retry restores this snapshot rather
@@ -180,8 +184,11 @@ async def run_with_transport_retry(
             for fn in reset_fns:
                 try:
                     fn()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as reset_exc:  # noqa: BLE001 - the retry still proceeds
+                    # A rollback that failed means the retry may repeat a side effect: say so.
+                    record_advisory_failure(
+                        "retry.reset_side_effects", reset_exc, session_id=session_id
+                    )
 
             # 3. Compute backoff with optional jitter.
             delay = config.base_delay_s * (2 ** (retry_number - 1))

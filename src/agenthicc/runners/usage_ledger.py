@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from agenthicc.runners.failure_trace import record_advisory_failure
+
 if TYPE_CHECKING:
     from agenthicc.memory.journal import ConversationJournal
     from agenthicc.tui.conversation_store import ConversationStore
@@ -683,13 +685,13 @@ class UsageLedger:
         if self._projection is not None:
             try:
                 self._projection(snapshot)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - a broken projection never stops a call
+                record_advisory_failure("usage_ledger.projection", exc, session_id=self.session_id)
         for subscriber in tuple(self._subscribers):
             try:
                 subscriber(snapshot)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - a broken subscriber never stops a call
+                record_advisory_failure("usage_ledger.subscriber", exc, session_id=self.session_id)
 
     def _notify_completed(self) -> None:
         if not self._completed_subscribers:
@@ -698,8 +700,10 @@ class UsageLedger:
         for subscriber in tuple(self._completed_subscribers):
             try:
                 subscriber(snapshot)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - a broken subscriber never stops a call
+                record_advisory_failure(
+                    "usage_ledger.completed_subscriber", exc, session_id=self.session_id
+                )
 
     def _advance_index(self, record: UsageRecord) -> None:
         self._next_index[record.run_id] = max(

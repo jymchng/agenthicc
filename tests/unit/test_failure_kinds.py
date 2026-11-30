@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import ssl
+from collections.abc import Callable
 
 import anthropic
 import httpx
@@ -14,6 +15,7 @@ import pytest
 
 from agenthicc.runners.failure_kinds import (
     FAILURE_ATTRIBUTE,
+    FAILURE_FIELDS,
     MESSAGE_PREFIXES,
     FailureKind,
     classify_turn_failure,
@@ -21,6 +23,7 @@ from agenthicc.runners.failure_kinds import (
     failure_host,
     failure_payload,
     failure_reason,
+    protocol_failure_package,
     reported_failure,
 )
 from agenthicc.tui.diagnostics import diagnostics_log_path
@@ -87,6 +90,32 @@ def _openai_missing_key() -> BaseException:
         for name, value in saved.items():
             if value is not None:
                 os.environ[name] = value
+
+
+def _sdk_protocol_error() -> BaseException:
+    """The real error the Anthropic SDK's stream accumulator raises on a response without usage."""
+    from anthropic.lib.streaming import _messages
+
+    start = {
+        "type": "message_start",
+        "message": {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "x",
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        },
+    }
+    snapshot = _messages.accumulate_event(event=start, current_snapshot=None)  # type: ignore[arg-type]
+    delta = {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}}
+    try:
+        _messages.accumulate_event(event=delta, current_snapshot=snapshot)  # type: ignore[arg-type]
+    except AttributeError as exc:
+        return exc
+    raise AssertionError("the SDK accepted a message_delta without usage")
 
 
 def _wrapped(cause: BaseException, status: int | None = None) -> BaseException:
@@ -191,6 +220,8 @@ CASES: list[tuple[str, BaseException, FailureKind]] = [
     ("httpx read timeout", httpx.ReadTimeout("timed out", request=_ANTHROPIC), FailureKind.TIMEOUT),
     # cancelled
     ("cancelled", asyncio.CancelledError(), FailureKind.CANCELLED),
+    # a response the SDK could not read
+    ("sdk accumulator", _sdk_protocol_error(), FailureKind.PROVIDER_PROTOCOL),
     # internal
     ("value error", ValueError("bad"), FailureKind.INTERNAL),
     ("type error", TypeError("unsupported operand"), FailureKind.INTERNAL),
@@ -320,3 +351,161 @@ def test_a_reported_failure_is_found_through_wrapping_exceptions() -> None:
         assert failure_reason(outer) == "The turn failed."
     assert failure_reason(ValueError("plain")) == "ValueError: plain"
     assert reported_failure(ValueError("plain")) is None
+
+
+# ── a response the provider SDK could not read ──────────────────────────────
+
+
+def _no_callback() -> None:
+    return None
+
+
+def _raised_in(
+    module: str,
+    body: str,
+    error: type[BaseException] = AttributeError,
+    callback: Callable[[], None] = _no_callback,
+) -> BaseException:
+    """An *error* raised by code whose module is *module* (a stand-in for an SDK frame)."""
+    code = compile(f"def run(callback):\n{body}\n", f"{module}.py", "exec")
+    namespace: dict[str, object] = {"__name__": module}
+    exec(code, namespace)
+    function = namespace["run"]
+    assert callable(function)
+    try:
+        function(callback)
+    except error as exc:
+        return exc
+    raise AssertionError("not raised")
+
+
+@pytest.mark.parametrize("package", ["anthropic", "openai", "litellm", "ollama"])
+@pytest.mark.parametrize("error", [AttributeError, TypeError, KeyError, ValueError])
+def test_an_error_raised_inside_an_sdk_package_is_a_protocol_failure(
+    package: str, error: type[BaseException]
+) -> None:
+    exc = _raised_in(f"{package}.lib.parse", f"    raise {error.__name__}('x')", error)
+    assert protocol_failure_package(exc) == package
+    assert classify_turn_failure(exc, package) is FailureKind.PROVIDER_PROTOCOL
+
+
+def test_an_error_raised_in_agenthicc_code_stays_internal() -> None:
+    exc = _raised_in("agenthicc.runners.agent_turn", "    raise AttributeError('x')")
+    assert classify_turn_failure(exc, "anthropic") is FailureKind.INTERNAL
+    assert protocol_failure_package(exc) == ""
+    # lauren-ai is not a provider SDK either: its bugs are ours to fix, not the provider's.
+    assert (
+        classify_turn_failure(
+            _raised_in("lauren_ai._transport", "    raise AttributeError('x')"), "anthropic"
+        )
+        is FailureKind.INTERNAL
+    )
+
+
+def test_an_sdk_frame_further_out_does_not_make_agenthicc_code_a_protocol_failure() -> None:
+    """The SDK called a callback of ours and ours raised: the innermost frame decides."""
+
+    def ours() -> None:
+        raise AttributeError("raised by a callback agenthicc handed the SDK")
+
+    sdk = _raised_in("anthropic.lib.hooks", "    callback()", AttributeError, ours)
+    assert classify_turn_failure(sdk, "anthropic") is FailureKind.INTERNAL
+
+
+def test_standard_library_and_parser_frames_under_an_sdk_frame_still_count() -> None:
+    exc = _raised_in("openai._response", "    import json\n    json.loads('{')", ValueError)
+    assert type(exc).__name__ == "JSONDecodeError"
+    assert protocol_failure_package(exc) == "openai"
+    import pydantic
+
+    class Model(pydantic.BaseModel):
+        count: int
+
+    try:
+        Model.model_validate({"count": "not a number"})
+    except pydantic.ValidationError as validation:
+        assert protocol_failure_package(validation) == ""  # raised by our own caller, not an SDK
+
+
+def test_the_sdks_own_errors_keep_their_kind() -> None:
+    """A missing key is a TypeError from inside the SDK, and is still missing credentials."""
+    assert classify_turn_failure(_anthropic_missing_key(), "anthropic") is (
+        FailureKind.MISSING_CREDENTIALS
+    )
+    assert protocol_failure_package(_anthropic_missing_key()) == ""
+    assert classify_turn_failure(_anthropic_status(429, "rate_limit_error", "x")) is (
+        FailureKind.RATE_LIMITED
+    )
+
+
+def test_an_error_type_the_sdk_does_not_use_for_a_bad_response_is_not_a_protocol_failure() -> None:
+    exc = _raised_in("anthropic.lib.parse", "    raise RuntimeError('x')", RuntimeError)
+    assert classify_turn_failure(exc, "anthropic") is FailureKind.INTERNAL
+
+
+def test_the_protocol_copy_names_the_provider_the_log_and_the_base_url() -> None:
+    copy = failure_copy(
+        FailureKind.PROVIDER_PROTOCOL,
+        provider="anthropic",
+        exception_type="AttributeError",
+        raised_at="anthropic/lib/streaming/_messages.py:522 in accumulate_event",
+        log_path=diagnostics_log_path("abc"),
+    )
+    assert copy.message == (
+        "anthropic sent a response the SDK could not read (a non-conforming provider or proxy?), "
+        "raised at anthropic/lib/streaming/_messages.py:522 in accumulate_event."
+    )
+    assert copy.action.commands == ("/logs",)
+    assert "base_url" in copy.action.hint
+    assert copy.action.hint.endswith("~/.agenthicc/logs/abc.log.")
+    assert failure_copy(FailureKind.PROVIDER_PROTOCOL, provider="").message.startswith(
+        "the provider sent a response"
+    )
+
+
+def test_a_non_conforming_response_is_never_retried() -> None:
+    """It fails identically each time, so neither retry budget is spent on it."""
+    from agenthicc.runners.agent_turn import (
+        _is_irrecoverable_provider_error,
+        _is_permanent_error,
+        _is_transient_network_error,
+    )
+
+    plain = _sdk_protocol_error()
+    wrapped = _wrapped(_sdk_protocol_error(), None)  # lauren-ai's "transient" wrapper
+    assert classify_turn_failure(wrapped, "anthropic") is FailureKind.PROVIDER_PROTOCOL
+    for error in (plain, wrapped):
+        assert _is_transient_network_error(error) is False
+        assert _is_irrecoverable_provider_error(error) is False
+        assert _is_permanent_error(error) is True
+
+
+async def test_the_transport_retry_helper_runs_a_non_conforming_response_once() -> None:
+    from agenthicc.runners.retry import RetryConfig, run_with_transport_retry
+
+    calls = 0
+
+    async def turn() -> None:
+        nonlocal calls
+        calls += 1
+        raise _wrapped(_sdk_protocol_error(), None)
+
+    with pytest.raises(BaseException) as raised:
+        await run_with_transport_retry(
+            turn,
+            config=RetryConfig(
+                max_retries=5, irrecoverable_error_max_retries=5, base_delay_s=0.0, jitter=False
+            ),
+        )
+    assert classify_turn_failure(raised.value, "anthropic") is FailureKind.PROVIDER_PROTOCOL
+    assert calls == 1
+
+
+def test_the_payload_carries_identifiers_for_every_owner() -> None:
+    copy = failure_copy(FailureKind.INTERNAL, provider="anthropic", exception_type="TypeError")
+    bare = failure_payload(copy)
+    assert set(bare) == {"kind", "message", "action"}
+    full = failure_payload(copy, raised_at="pkg/mod.py:1 in f", caused_by="KeyError < ValueError")
+    assert full["raised_at"] == "pkg/mod.py:1 in f"
+    assert full["caused_by"] == "KeyError < ValueError"
+    assert set(full) <= set(FAILURE_FIELDS)

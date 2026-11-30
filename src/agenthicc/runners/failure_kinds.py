@@ -18,6 +18,7 @@ import asyncio
 import re
 import socket
 import ssl
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FAILURE_ATTRIBUTE",
+    "FAILURE_FIELDS",
     "FailureAction",
     "FailureCopy",
     "FailureKind",
@@ -41,6 +43,7 @@ __all__ = [
     "plan_error",
     "plan_failure_detail",
     "reported_failure",
+    "protocol_failure_package",
     "status_failure_kind",
 ]
 
@@ -71,6 +74,9 @@ class FailureKind(StrEnum):
     NETWORK = "network"
     TIMEOUT = "timeout"
     CANCELLED = "cancelled"
+    #: A provider SDK could not read a response (a non-conforming provider or proxy). It
+    #: is deterministic, so it is never retried.
+    PROVIDER_PROTOCOL = "provider_protocol"
     INTERNAL = "internal"
 
 
@@ -310,7 +316,9 @@ def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind
     Pure over the exception chain: provider error type/code first (they are
     the most specific: a 429 with ``insufficient_quota`` is a billing failure),
     then the HTTP status, the SDK exception class, and last the fixed message
-    prefixes. Anything unrecognised is :attr:`FailureKind.INTERNAL`.
+    prefixes, then :attr:`FailureKind.PROVIDER_PROTOCOL` for an error raised inside a provider
+    SDK while it read a response (:func:`protocol_failure_package`). Anything else unrecognised
+    is :attr:`FailureKind.INTERNAL`.
     A ChatGPT plan failure (PRD-268) is read first, through
     :func:`agenthicc.providers.chatgpt.errors.plan_error_of`; *provider* ``chatgpt`` or a
     chain that names the plan route triggers it, so no other provider loads that module.
@@ -339,7 +347,50 @@ def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind
         kind = _type_kind(item)
         if kind is not None:
             return kind
+    if any(protocol_failure_package(item) for item in chain):
+        return FailureKind.PROVIDER_PROTOCOL
     return FailureKind.INTERNAL
+
+
+#: The provider SDK packages whose frames mark a response the SDK could not read.
+_SDK_PACKAGES = frozenset({"anthropic", "openai", "litellm", "ollama"})
+#: Libraries an SDK calls into to read a response: a frame there is still the SDK reading it.
+_PARSER_PACKAGES = frozenset(
+    {"pydantic", "pydantic_core", "typing_extensions", "jiter", "httpx", "httpcore", "anyio"}
+)
+#: What an SDK raises when a response is not shaped as it expects (a missing field is
+#: ``None`` or absent, a type or value is not the documented one).
+_PROTOCOL_ERRORS = (AttributeError, KeyError, TypeError, ValueError)
+
+
+def protocol_failure_package(exc: BaseException) -> str:
+    """The provider SDK package *exc* was raised in while reading a response, else ``""``.
+
+    Pure over the traceback. *exc* must be one of :data:`_PROTOCOL_ERRORS` and have no kind of
+    its own (a missing key is a ``TypeError`` raised inside the SDK). The innermost frame that
+    is neither the standard library nor a response-parsing library (pydantic, httpx) must belong
+    to an SDK package, so an error raised in agenthicc's own code or in lauren-ai is never a
+    protocol failure, even when an SDK frame sits further out.
+    """
+    if (
+        not isinstance(exc, _PROTOCOL_ERRORS)
+        or _type_kind(exc) is not None
+        or _prefix_kind(exc) is not None
+    ):
+        return ""
+    frames: list[object] = []
+    tb = exc.__traceback__
+    while tb is not None:
+        frames.append(tb.tb_frame.f_globals.get("__name__", ""))
+        tb = tb.tb_next
+    for module in reversed(frames):
+        top = module.partition(".")[0] if isinstance(module, str) else ""
+        if top in _SDK_PACKAGES:
+            return top
+        if top in _PARSER_PACKAGES or top in sys.stdlib_module_names:
+            continue
+        return ""
+    return ""
 
 
 _HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
@@ -494,6 +545,18 @@ def _copy_for(
         return FailureCopy(kind, f"{name} did not answer {within}.", retry)
     if kind is FailureKind.CANCELLED:
         return FailureCopy(kind, "The turn was interrupted.", FailureAction(""))
+    if kind is FailureKind.PROVIDER_PROTOCOL:
+        where = f" at {_display_path(log_path)}" if log_path is not None else ""
+        raised = f", raised at {raised_at}" if raised_at else ""
+        return FailureCopy(
+            kind,
+            f"{name} sent a response the SDK could not read "
+            f"(a non-conforming provider or proxy?){raised}.",
+            FailureAction(
+                f"Check the provider and its base_url, then run /logs for the traceback{where}.",
+                ("/logs",),
+            ),
+        )
     where_raised = f" at {raised_at}" if raised_at else ""
     typed = f" ({exception_type}{where_raised})" if exception_type else ""
     where = f" at {_display_path(log_path)}" if log_path is not None else ""
@@ -580,13 +643,29 @@ def _plan_copy(kind: FailureKind, detail: str) -> FailureCopy:
     )
 
 
-def failure_payload(copy: FailureCopy) -> dict[str, object]:
-    """The ``kind``/``message``/``action`` fields of an ``error`` event."""
-    return {
+#: The fields a reported failure carries to every owner (the error event, headless JSON-lines,
+#: a detached worker): identifiers and agenthicc's own copy, never provider text.
+FAILURE_FIELDS: tuple[str, ...] = ("kind", "message", "action", "raised_at", "caused_by")
+
+
+def failure_payload(
+    copy: FailureCopy, *, raised_at: str = "", caused_by: str = ""
+) -> dict[str, object]:
+    """The :data:`FAILURE_FIELDS` of an ``error`` event.
+
+    *raised_at* and *caused_by* are the identifiers-only projection of the exception
+    (:mod:`agenthicc.runners.failure_trace`); each is left out when empty.
+    """
+    payload: dict[str, object] = {
         "kind": copy.kind.value,
         "message": copy.message,
         "action": copy.action.to_payload(),
     }
+    if raised_at:
+        payload["raised_at"] = raised_at
+    if caused_by:
+        payload["caused_by"] = caused_by
+    return payload
 
 
 def reported_failure(exc: BaseException) -> dict[str, object] | None:

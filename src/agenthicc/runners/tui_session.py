@@ -612,6 +612,7 @@ def _reset_terminal_on_exit() -> None:
         pass
 
 
+from agenthicc.runners.failure_trace import record_advisory_failure  # noqa: E402
 from agenthicc.runners.session_lease import (  # noqa: E402
     SessionAlreadyActiveError,
     SessionOpenCoordinator,
@@ -3332,8 +3333,11 @@ class TUISession:
             return
         try:
             handle.release_claim()
-        except Exception:  # noqa: BLE001 - terminal cleanup must not mask the result
-            pass
+        except Exception as exc:  # noqa: BLE001 - terminal cleanup must not mask the result
+            # A claim that was not released blocks the run's next owner: record it.
+            record_advisory_failure(
+                "tui_session.release_workflow_claim", exc, session_id=self._ctx.session_id
+            )
 
     def _publish_session_event(
         self,
@@ -7915,8 +7919,13 @@ async def _run_tui_session_impl(
         try:
             if ctx is not None:
                 await _close_tui_session_resources(ctx, None, None, None)
-        except BaseException:  # noqa: BLE001 - preserve the startup failure
-            pass
+        except BaseException as close_exc:  # noqa: BLE001 - preserve the startup failure
+            if ctx is not None:
+                record_advisory_failure(
+                    "tui_session.close_after_failed_startup",
+                    close_exc,
+                    session_id=ctx.session_id,
+                )
         raise
     try:
         await session.run()

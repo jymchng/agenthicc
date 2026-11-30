@@ -367,6 +367,7 @@ def terminal_description(environ: Mapping[str, str] | None = None) -> str:
 def status_report(app_state: AppState) -> list[tuple[str, str]]:
     """``/status``: (label, value) rows, each absent value said in words."""
     from agenthicc.memory.journal import journal_path_for
+    from agenthicc.tui.diagnostics import diagnostics_log_path
     from agenthicc.tui.runtime.session_log import get_session_log_path
 
     conv = app_state.conversation
@@ -425,7 +426,11 @@ def status_report(app_state: AppState) -> list[tuple[str, str]]:
     else:
         rows.append(("Context", f"no response yet (window {window:,} tokens)"))
     if session_id:
-        rows.append(("Log", str(get_session_log_path(session_id))))
+        rows.append(("Conversation log", str(get_session_log_path(session_id))))
+        # The file a failure message points at (/logs); named only once it exists.
+        diagnostics = diagnostics_log_path(session_id)
+        if diagnostics.exists():
+            rows.append(("Diagnostics log", str(diagnostics)))
         rows.append(("Memory", str(journal_path_for(session_id))))
     rows.extend(_workflow_rows(app_state))
     return rows

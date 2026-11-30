@@ -17,7 +17,7 @@ from agenthicc.runners.session_lease import (
     SessionOwnerLease,
     SessionStorageError,
 )
-from agenthicc.runners.failure_kinds import failure_reason, reported_failure
+from agenthicc.runners.failure_kinds import FAILURE_FIELDS, failure_reason, reported_failure
 from agenthicc.runners.workflow_handle import classify_workflow_failure
 
 if TYPE_CHECKING:
@@ -855,11 +855,7 @@ async def _execute_registered_workflow(
     def _record_turn_failure(event: ConversationEvent) -> None:
         if event.kind == "error" and isinstance(event.payload.get("kind"), str):
             turn_failures.append(
-                {
-                    key: event.payload[key]
-                    for key in ("kind", "message", "action")
-                    if key in event.payload
-                }
+                {key: event.payload[key] for key in FAILURE_FIELDS if key in event.payload}
             )
 
     remove_failure_subscription = session.app_state.conversation.on_event(_record_turn_failure)

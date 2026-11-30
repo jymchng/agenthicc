@@ -48,6 +48,7 @@ never shown or saved, because it can contain prompts or secrets.
 | `billing` | HTTP 402, `insufficient_quota`, low credit | Check the provider account |
 | `network` | Connection, DNS or TLS errors | Check the network or proxy |
 | `timeout` | No answer within `timeout_s` | Send again, or raise `timeout_s` |
+| `provider_protocol` | The provider or a proxy sent a response the SDK could not read | Check the provider and its `base_url`; `/logs` has the traceback. It is not retried |
 | `internal` | Anything else | `/logs`, then report it |
 
 Headless runs print the same kind as a JSON line before the result line:
@@ -56,8 +57,9 @@ Headless runs print the same kind as a JSON line before the result line:
 {"type": "error", "kind": "missing_credentials", "message": "No API key for anthropic.", "action": {"hint": "Set ANTHROPIC_API_KEY, or run /model to switch provider.", "commands": ["/model"]}, "session_id": "…", "workflow": "code_plan", "run_id": "…"}
 ```
 
-The `WorkflowRunCompleted` line carries `error_kind` and the same message in
-`error`.
+The error line also carries `raised_at` and `caused_by` (where it was raised and the
+types that led to it; never exception text) when they are known. The
+`WorkflowRunCompleted` line carries `error_kind` and the same message in `error`.
 
 ## Stray output and the diagnostics log
 

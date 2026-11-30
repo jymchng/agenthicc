@@ -448,6 +448,7 @@ def _runner(conversation: ConversationStore | None, provider: str = "openai") ->
         processor=None,
         runner=SimpleNamespace(_transport=transport),
         exec_cfg=None,
+        conversation_id="",
     )
     runner._intent_id = "turn-1"
     return runner
