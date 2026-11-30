@@ -9,6 +9,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — subagents: continue, depend, route, and see the cost (SUBAGENT-27, 28, 29, 30, 26)
+
+- **Continue a finished worker with its history** (SUBAGENT-27). A worker that has finished can be
+  continued with the conversation it already had, under the same policy ceiling (a child's policy
+  only narrows), counted against the turn limits, and visible in the transcript.
+- **Per-task model and effort** (SUBAGENT-28). A task in `spawn_subagents` can carry its own
+  `model` and `effort`, validated in one place. A per-task timeout, turn limit or budget is not
+  added.
+- **Task dependencies inside one pool** (SUBAGENT-29). A task can depend on others in the same
+  call. A cycle or an unknown id is refused with a named reason, and a dependent task waits on
+  its dependencies with no deadline.
+- **A worker on another provider profile** (SUBAGENT-30). A task can name a saved provider
+  profile. The choice goes through the Safe, Plan and Yolo ceiling and never copies credentials
+  into a worker prompt.
+- **A pool's and a worker's token and cost total** (SUBAGENT-26) show in the subagent panel. A
+  cost that cannot be known is shown as unknown, not as zero.
+
+### Changed — subagent defaults and isolation (SUBAGENT-22, 23, 24, 25)
+
+- **A worker's default context is the model's usable window** (SUBAGENT-22), about 159,000 tokens
+  for a 200,000-token window, not 8,000. A role's `context` and `subagents.default_context`
+  still win. Long workers send more input per call, and a pool that relied on the default runs
+  once more after the upgrade because its resume fingerprint changes.
+- **A worker is told its nesting depth** (SUBAGENT-23): its depth, the levels it has left, and
+  whether `spawn_subagents` is available. The depth-limit refusal says
+  `Remaining nesting levels: 0`.
+- **A retried file-changing worker gets a fresh worktree** (SUBAGENT-24), cut from a fresh
+  snapshot of the parent's state, and its patch is applied back with `git apply`. A retry that
+  needs a worktree and cannot get one is refused with `SubagentAdmissionError`, and no worker
+  runs.
+- **Git-ignored files and trusted setup in pool worktrees** (SUBAGENT-25). A `.worktreeinclude`
+  file (git glob pathspecs, only git-ignored files, no symlinks, size and count limits) copies
+  small files such as `.env` into each worktree. The `[[setup]]` steps of a trusted
+  `.agenthicc/environment.toml` run in every pool worktree inside the Bubblewrap sandbox, and
+  fail closed. Setup output becomes the worktree's base, so it is never harvested as the
+  worker's change.
+
+### Removed — every subagent time cap (SUBAGENT-31, breaking)
+
+- **Subagents have no time limit of any kind**: no per-call `timeout_s`, no per-role
+  `max_turn_time_s`, and no stuck-worker diagnostics tied to a limit. A worker runs until it
+  finishes, fails or is stopped on purpose. Removed: `spawn_subagents(timeout_s=...)`, the
+  `timeout_s` of `SubagentPool`, `SubagentWorker` and `run_pool`,
+  `SubagentTypeSpec.max_turn_time_s`, `DEFAULT_SUBAGENT_TIMEOUT_S`, `WorkerState.timeout_s` and
+  `timeout_ratio`, `SubagentPoolState.stuck_workers`, and the matching event fields. Pool events
+  already stored with `timeout_s` still replay. The question timeout of `ask_parent` and
+  `ask_peer`, the `collect_subagent_results(wait=true)` cap, the provider request timeout and the
+  parent turn watchdog are unchanged. This also undoes SUBAGENT-21 (a role's own timeout as the
+  default), which was on `main` only briefly.
+
 ### Added — editable phase plans (PRD-272)
 
 - **The design is a phase plan.** The design phase builds it with `add_phase`, `update_phase`,
