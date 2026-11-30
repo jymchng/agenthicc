@@ -1222,6 +1222,7 @@ async def _build_session_context_impl(
             staged = ()
         app_state.conversation.staged_authored_sets.set(len(staged))
     app_state.conversation.model_name.set(model_label)
+    app_state.conversation.effort.set(effort_state.resolution().value)
     app_state.conversation.session_id.set(session_id)
     app_state.conversation.current_directory.set(str(Path.cwd()))
     app_state.ui.set(cfg.ui)
@@ -4102,6 +4103,7 @@ class TUISession:
         ui = ctx.cfg.ui
         provider = ctx.cfg.execution.provider
         if ui.banner != "off":
+            from agenthicc.effort import effort_indicator
             from agenthicc.tui.welcome import WelcomeInfo, print_welcome
 
             print_welcome(
@@ -4109,6 +4111,7 @@ class TUISession:
                 WelcomeInfo(
                     version=report.version,
                     model=short_model(ctx.model_label, default_provider=provider),
+                    effort=effort_indicator(ctx.effort.resolution().value),
                     provider=provider,
                     mode=ctx.app_state.active_mode().name,
                     directory=Path(os.getcwd()),
@@ -4400,7 +4403,9 @@ class TUISession:
         """
         ctx = self._ctx
         ctx.effort.session = value
-        ctx.cfg.execution = replace(ctx.cfg.execution, effort=ctx.effort.resolution().value)
+        resolved = ctx.effort.resolution().value
+        ctx.cfg.execution = replace(ctx.cfg.execution, effort=resolved)
+        ctx.app_state.conversation.effort.set(resolved)
 
     def _apply_pending_model(self) -> None:
         """A model chosen during the turn applies once the turn has ended."""

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — the reasoning effort beside the model (PRD-278)
+
+- **An effort indicator.** The status line, the welcome banner and the screen-reader status
+  show the session's resolved reasoning effort after the model (`opus-4.8 · high`) when one is
+  in force. It is hidden when the effort is unset or `none`, uses the warning tone for `xhigh`
+  and `max`, and updates as soon as `/effort` changes it.
+
 ### Fixed — a workflow that gives up now says why (PRD-274)
 
 - **A durable stop message.** When a workflow's runner returns a failed state (for example a
