@@ -98,7 +98,9 @@ class SubagentTypeSpec:
         Must be a self-contained instruction — the task description is appended
         as the first user message, not here.
     max_turn_time_s:
-        Wall-clock timeout per worker execution.  Default: one hour.
+        Wall-clock timeout per worker execution.  Default: one hour.  It is the
+        limit a worker runs under unless the ``spawn_subagents`` call passes an
+        explicit ``timeout_s``, which then applies to every worker of the call.
     completion_evidence:
         ``"none"`` (default): the worker's text is its product.
         ``"mutation"``: success requires a successful workspace-mutating tool

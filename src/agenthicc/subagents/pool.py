@@ -73,7 +73,6 @@ from agenthicc.subagents.textual_tool_calls import (
 from agenthicc.subagents.transcripts import TranscriptEvent, TranscriptWriter, WorkerRecord
 from agenthicc.subagents.types import (
     DEFAULT_REGISTRY,
-    DEFAULT_SUBAGENT_TIMEOUT_S,
     SubagentTypeRegistry,
     SubagentTypeSpec,
 )
@@ -4233,6 +4232,7 @@ class SubagentPool:
                     "worker_id": state.worker_id,
                     "label": state.label,
                     "type": state.agent_type,
+                    "timeout_s": state.timeout_s,
                     **self._display_fields(
                         "task",
                         tasks[state.worker_id].task_description if state.worker_id in tasks else "",
@@ -4244,7 +4244,6 @@ class SubagentPool:
             max_concurrent=self._max_concurrent,
             depth=self._depth,
             parent_pool_id=self._parent_pool_id,
-            timeout_s=self._timeout_s or DEFAULT_SUBAGENT_TIMEOUT_S,
         )
         await self._emit_kernel_event(event)
         self._append_scroll_event(event)

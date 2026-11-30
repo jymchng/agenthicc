@@ -153,7 +153,7 @@ The provider-facing signature is:
 spawn_subagents(
     tasks: list[Task],
     max_concurrent: int = 4,
-    timeout_s: float = 3600.0,
+    timeout_s: float | None = None,  # omitted: each role's own limit
     model: str | None = None,  # operator-gated
     effort: str | None = None,  # operator-gated
 ) -> dict[str, object]
@@ -732,11 +732,15 @@ built from, never a second meter. The tool result and the
 It holds counts only, never prompt or result text. The panel's summary line
 shows workers and their state; it shows no cost or token total.
 
-`timeout_s` is a finite, positive per-worker wall-clock deadline for this
-invocation and defaults to one hour. It overrides the role's
-`SubagentTypeSpec.max_turn_time_s` for calls through `spawn_subagents`. Direct
-`SubagentWorker` callers can omit it and use the role default. A timeout is a
-failed worker, not a pool exception, and sibling workers continue.
+`timeout_s` is optional. Omitted (or `null`), each worker runs under its own
+role's `SubagentTypeSpec.max_turn_time_s`: 180 s for an implementer and tester,
+300 s for an executor, 150 s for a documenter and verifier, and one hour
+(`DEFAULT_SUBAGENT_TIMEOUT_S`) for a role that declares none. Given, it must be
+a finite number greater than zero and applies to every worker of that call,
+overriding the roles in either direction. `pool_opened` lists each worker's
+limit as `timeout_s`. A timeout is a failed worker (`stop_reason: "timeout"`),
+not a pool exception, and sibling workers continue; the error names the limit
+that applied, for example `timed out after 180s`.
 
 Worker exceptions are converted into `SubagentResult(ok=False, error=...)`.
 The pool normally returns an aggregate even when some workers failed. The

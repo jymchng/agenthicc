@@ -1083,12 +1083,14 @@ class TestSpawnSubagentsTool:
         assert line in meta.description
         assert line in meta.parameters["description"]
 
-    def test_tool_schema_exposes_one_hour_default_timeout(self) -> None:
+    def test_tool_schema_gives_timeout_no_default_so_each_role_decides(self) -> None:
         fn = self._make_tool()
         meta = getattr(fn, "__lauren_ai_tool__", None)
         assert meta is not None
-        timeout_schema = meta.parameters["input_schema"]["properties"]["timeout_s"]
-        assert timeout_schema["default"] == 3_600.0
+        input_schema = meta.parameters["input_schema"]
+        assert input_schema["properties"]["timeout_s"].get("default") is None
+        assert "timeout_s" not in input_schema.get("required", [])
+        assert "own role's limit" in input_schema["properties"]["timeout_s"]["description"]
 
     def test_routing_changes_invalidate_resume_fingerprint(self) -> None:
         tasks = [SubagentTask("t1", "explorer", "inspect")]
@@ -1262,6 +1264,71 @@ class TestSpawnSubagentsTool:
 
         assert result["ok"] is True
         assert captured["timeout_s"] == 7_200
+
+    async def test_omitted_timeout_reaches_the_pool_as_none_so_roles_keep_their_own(
+        self,
+    ) -> None:
+        from agenthicc.subagents.pool import SubagentPool
+
+        fn = self._make_tool()
+        captured: dict[str, object] = {}
+        original_init = SubagentPool.__init__
+
+        def capture_init(pool: SubagentPool, *args: object, **kwargs: object) -> None:
+            captured.update(kwargs)
+            original_init(pool, *args, **kwargs)
+
+        fake_result = AggregatedResult(
+            pool_id="pool-roles",
+            total=1,
+            succeeded=1,
+            failed=0,
+            text="done",
+            values=(),
+        )
+        with (
+            patch.object(SubagentPool, "__init__", new=capture_init),
+            patch.object(SubagentPool, "run", new=AsyncMock(return_value=fake_result)),
+        ):
+            for omitted in ({}, {"timeout_s": None}):
+                captured.clear()
+                result = await fn(
+                    tasks=[{"type": "researcher", "task": "look it up"}],
+                    **omitted,
+                )
+                assert result["ok"] is True
+                assert captured["timeout_s"] is None
+
+    async def test_a_role_limit_stops_a_worker_spawned_without_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SUBAGENT-21: the tool no longer overrides the role's own limit with an hour."""
+        from agenthicc.subagents import pool as pool_module
+
+        async def block(_worker: object) -> str:
+            await asyncio.sleep(30)
+            return "never reached"
+
+        monkeypatch.setattr(pool_module.SubagentWorker, "_execute", block)
+        registry = SubagentTypeRegistry()
+        registry.register(
+            SubagentTypeSpec(
+                name="quick",
+                allowed_tools=frozenset(),
+                system_prompt="",
+                max_turn_time_s=0.05,
+            )
+        )
+        fn = self._make_tool(registry)
+
+        result = await asyncio.wait_for(
+            fn(tasks=[{"type": "quick", "task": "wait"}]),
+            timeout=10,
+        )
+
+        assert result["ok"] is False
+        assert result["failed"] == 1
+        assert "timed out after" in str(result["results"])
 
     @pytest.mark.parametrize("timeout_s", [0, -1, float("inf"), float("nan"), True])
     async def test_invalid_timeout_is_rejected(self, timeout_s: object) -> None:
@@ -1918,6 +1985,55 @@ async def test_every_subagent_record_carries_the_contract_envelope(
         assert payload["run_id"] == f"turn-1:{pool.pool_id}:subagent:{payload['worker_id']}"
     started = _scroll(scroll_events, "subagent_pool_started")[0]
     assert [worker["worker_id"] for worker in started["workers"]] == ["ok", "bad"]  # type: ignore[index]
+
+
+@pytest.mark.asyncio
+async def test_pool_opened_reports_each_workers_own_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SUBAGENT-21: with no call value each role's limit is reported, per worker."""
+    import agenthicc.subagents.pool as pool_module
+
+    results = {
+        "w": SubagentResult("w", "implementer", "implementer #1", True, "ok"),
+        "r": SubagentResult("r", "explorer", "explorer #1", True, "ok"),
+    }
+    monkeypatch.setattr(pool_module, "SubagentWorker", _fake_worker_class(results))
+    pool, _kernel_events, scroll_events = _capture_pool(
+        [SubagentTask("w", "implementer", "a"), SubagentTask("r", "explorer", "b")]
+    )
+
+    await pool.run()
+
+    started = _scroll(scroll_events, "subagent_pool_started")[0]
+    assert "timeout_s" not in started
+    assert {w["worker_id"]: w["timeout_s"] for w in started["workers"]} == {  # type: ignore[attr-defined]
+        "w": 180.0,
+        "r": 3_600.0,
+    }
+    assert {w.worker_id: w.timeout_s for w in pool.state.workers} == {"w": 180.0, "r": 3_600.0}
+
+
+@pytest.mark.asyncio
+async def test_pool_opened_reports_an_explicit_timeout_for_every_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agenthicc.subagents.pool as pool_module
+
+    results = {
+        "w": SubagentResult("w", "implementer", "implementer #1", True, "ok"),
+        "r": SubagentResult("r", "explorer", "explorer #1", True, "ok"),
+    }
+    monkeypatch.setattr(pool_module, "SubagentWorker", _fake_worker_class(results))
+    pool, _kernel_events, scroll_events = _capture_pool(
+        [SubagentTask("w", "implementer", "a"), SubagentTask("r", "explorer", "b")]
+    )
+    pool._timeout_s = 42.0
+
+    await pool.run()
+
+    started = _scroll(scroll_events, "subagent_pool_started")[0]
+    assert [w["timeout_s"] for w in started["workers"]] == [42.0, 42.0]  # type: ignore[attr-defined]
 
 
 def test_an_event_without_a_version_argument_stays_valid() -> None:

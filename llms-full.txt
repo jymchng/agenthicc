@@ -80,8 +80,10 @@ description while the JSON-schema enum contains the same registered names.
 `DEFAULT_REGISTRY` remains a deprecated compatibility path, and changes made
 after session construction are not visible to that session.
 
-Its `timeout_s` argument is a finite wall-clock deadline in seconds for each
-worker and defaults to `DEFAULT_SUBAGENT_TIMEOUT_S` (`3600`, one hour). A
+Its optional `timeout_s` argument is a finite wall-clock deadline in seconds
+for each worker of the call. Omitted, each worker runs under its role's own
+`SubagentTypeSpec.max_turn_time_s` (`DEFAULT_SUBAGENT_TIMEOUT_S`, `3600`, for a
+role that declares none). A
 timed-out or otherwise failed worker is represented in the aggregate; a pool
 with any failure is not placed in the resume cache. Complete cache keys include
 role, task, context, inherited parent policy, per-type permission and routing
@@ -104,8 +106,8 @@ has its transition tools refused with `subagents_pending` and
 
 ### DEFAULT_SUBAGENT_TIMEOUT_S
 
-`3600.0`, the default finite worker timeout in seconds used by
-`spawn_subagents`.
+`3600.0`, the finite worker timeout in seconds of a role that declares no
+`max_turn_time_s`.
 
 ## Structured result contracts — `agenthicc.result_contracts`
 

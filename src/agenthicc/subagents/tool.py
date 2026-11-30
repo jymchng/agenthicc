@@ -197,8 +197,9 @@ def make_spawn_subagents_tool(
         Correlation identifiers used for provider conversation continuity and
         usage-ledger records.  They do not merge worker message histories.
     timeout_s (returned tool argument):
-        Wall-clock timeout in seconds for each worker in one invocation.
-        Defaults to one hour and may be overridden by the parent model.
+        Optional wall-clock timeout in seconds for each worker in one
+        invocation. Omitted, each worker runs under its own role's
+        ``max_turn_time_s``; given, it applies to every worker of the call.
     approval_svc:
         The parent session's approval service. Worker approvals use the
         inherited mode and are attributed to the requesting worker.
@@ -224,7 +225,7 @@ def make_spawn_subagents_tool(
     )
     from agenthicc.config import SubagentSettings
     from agenthicc.subagents.governance import resolve_depth_tier, validate_depth_tiers
-    from agenthicc.subagents.types import DEFAULT_REGISTRY, DEFAULT_SUBAGENT_TIMEOUT_S
+    from agenthicc.subagents.types import DEFAULT_REGISTRY
     from agenthicc.tools.capabilities import get_tool_capabilities, tool_read
 
     _registry = registry if registry is not None else DEFAULT_REGISTRY
@@ -306,7 +307,7 @@ def make_spawn_subagents_tool(
     async def spawn_subagents(
         tasks: list[_SpawnTaskInput],
         max_concurrent: int = default_max_concurrent,
-        timeout_s: float = DEFAULT_SUBAGENT_TIMEOUT_S,
+        timeout_s: float | None = None,
         model: str | None = None,
         effort: str | None = None,
     ) -> dict[str, object]:
@@ -322,8 +323,9 @@ def make_spawn_subagents_tool(
                    - workflow (str, optional): Run an eligible named workflow.
                    - params (mapping, optional): String parameters for that workflow.
             max_concurrent: Maximum number of subagents running at once; it must not exceed the configured pool limit.
-            timeout_s: Maximum wall-clock seconds for each worker in this call
-                       (default 3600, or one hour).
+            timeout_s: Optional maximum wall-clock seconds for each worker in this
+                       call. Omit it and each worker runs under its own role's
+                       limit (shorter for writers, one hour for the rest).
             model: Optional model override; available only when the operator enables it.
             effort: Optional reasoning-effort override; available only when enabled.
         """
@@ -354,7 +356,7 @@ def make_spawn_subagents_tool(
             "max_active_pools": _settings.max_active_pools,
         }
         try:
-            effective_timeout_s = _validate_timeout_s(timeout_s)
+            effective_timeout_s = None if timeout_s is None else _validate_timeout_s(timeout_s)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
 
