@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Reverted — `create_workflow` (owner decision, 2026-11-30)
+
+- The `src/agenthicc/workflows/create_workflow/` directory is reset to its state at commit
+  `ab27d2d0` (2026-11-22). That removes PRD-271 (one module per phase, `layout.py`, `template.py`),
+  PRD-272 (editable phase plans: `plan.py`, `add_phase`, `set_transition` and the other plan tools),
+  PRD-273 (`prompts.py`, `toolsets.py` and the per-phase tool surface) and PRD-276 (single-mode
+  advisory validation). The design phase records a design with `finalize_design(workflow_name,
+  design)` again, and validation is the earlier blocking validation.
+- What changed outside the directory so the tree stays coherent: the plan fields are gone from the
+  `create_workflow` checkpoint (a checkpoint that still carries a `phase_plan` key loads; the key is
+  ignored); the tests and the shared test helper of the removed features are deleted and the
+  earlier versions of the others restored; the documentation of the removed modules is removed.
+- `src/agenthicc/workflows/phase_plan.py` (the run-time work-plan helper added with PRD-272) is
+  left in place and is now used only by its own tests.
+- One difference from the exact earlier tree: `smoke.py` reads a context's `run_id` through one
+  helper instead of repeating `getattr`, which keeps the type-audit baseline unchanged.
+
 ### Added — subagents: continue, depend, route, and see the cost (SUBAGENT-27, 28, 29, 30, 26)
 
 - **Continue a finished worker with its history** (SUBAGENT-27). A worker that has finished can be

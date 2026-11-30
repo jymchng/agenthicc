@@ -1,6 +1,6 @@
 ---
 title: "PRD-271: create_workflow Authors One Module per Phase, Not One Large runner.py"
-status: Implemented
+status: "Reverted (2026-11-30)"
 version: 0.4.0
 created: 2026-11-29
 scope: "the package layout create_workflow instructs for a generated workflow: where phase prompts, transition tools, gates and phase methods live. Prompts and the example carry the instruction; the validator checks the layout in one always-on mode and only ever warns"
@@ -15,6 +15,8 @@ tags:
   - authoring
   - workflows
 ---
+
+> **Reverted on 2026-11-30: the owner reset `src/agenthicc/workflows/create_workflow/` to its state at commit ab27d2d0 (before PRD-271, 272, 273 and 276), so none of the behaviour below is in the tree. Kept as history.**
 
 # PRD-271 — One module per phase
 
