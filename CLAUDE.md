@@ -2,10 +2,8 @@
 
 This file is a concise maintainer guide. The user-facing project description is
 in [README.md](README.md); how the components fit together is in
-[architecture/](architecture/README.md); the prioritized improvement backlog is
-[`PRD-138`](prds/prd-138-repository-improvement-roadmap.md). How an AI agent
-should work here (subagents, scope of authority, reporting) is in
-[AGENTS.md](AGENTS.md).
+[architecture/](architecture/README.md). How an AI agent should work here
+(subagents, scope of authority, reporting) is in [AGENTS.md](AGENTS.md).
 
 > **Delivery rule for every agent and every change.** Work on your own git
 > branch in your own git worktree, never in the shared checkout. Finish by
@@ -41,8 +39,8 @@ The repository does not currently contain `agenthicc.api`, `tui.app`, or the
 old `tui.transcript` module. `tools/hooks.py` and `tools/executor.py` are
 present compatibility adapters over lauren-ai's canonical hook and executor
 contracts; they are not a separate lifecycle runtime. Do not add code or docs
-against the absent API or historical TUI paths without first resolving the
-product decision in PRD-138.
+against the absent API or historical TUI paths without first asking the
+owner for the product decision.
 
 ## Environment
 

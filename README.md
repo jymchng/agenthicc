@@ -490,7 +490,7 @@ Workspace + input             Event → root_reducer → frozen kernel AppState
        session / project / global memory
 ```
 
-The kernel `AppState` and the reactive TUI `AppState` are different types with different responsibilities. The session runner currently owns the bridge between them. This boundary is documented in the [architecture guide](./docs/guides/architecture.md) and is a P0 design item in [PRD-138](./prds/prd-138-repository-improvement-roadmap.md). For the full evidence-backed checkout audit, see the [current repository state reference](./docs/reference/repository-state.md).
+The kernel `AppState` and the reactive TUI `AppState` are different types with different responsibilities. The session runner currently owns the bridge between them. This boundary is documented in the [architecture guide](./docs/guides/architecture.md). For the full evidence-backed checkout audit, see the [current repository state reference](./docs/reference/repository-state.md).
 
 ---
 
@@ -833,7 +833,7 @@ uv run pytest tests/e2e -q
 uv run pytest tests/ -q
 ```
 
-Nox contains the CI session definitions (`noxfile.py`), including the embedded `llms-full.txt` symbol check. Its dependency installation paths are being aligned with `pyproject.toml`; see [contributing](./docs/contributing.md) and [PRD-138](./prds/prd-138-repository-improvement-roadmap.md) before using the default all-session invocation on a clean checkout.
+Nox contains the CI session definitions (`noxfile.py`), including the embedded `llms-full.txt` symbol check. Its dependency installation paths are being aligned with `pyproject.toml`; see [contributing](./docs/contributing.md) before using the default all-session invocation on a clean checkout.
 
 ---
 
@@ -864,7 +864,6 @@ Nox contains the CI session definitions (`noxfile.py`), including the embedded `
 - [Architecture diagram](./docs/guides/architecture-diagram.md)
 - [Troubleshooting index](./docs/reference/troubleshooting-index.md)
 - [Using agenthicc (full manual)](./docs/usage/index.md)
-- [Repository improvement PRD](./prds/prd-138-repository-improvement-roadmap.md)
 
 AI-assisted contributors should also read [`AGENTS.md`](./AGENTS.md), [`CLAUDE.md`](./CLAUDE.md), [`llms.txt`](./llms.txt), and [`llms-full.txt`](./llms-full.txt).
 

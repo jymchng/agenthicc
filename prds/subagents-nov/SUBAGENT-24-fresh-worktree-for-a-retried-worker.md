@@ -14,12 +14,12 @@ issue: https://github.com/jymchng/agenthicc/issues/55
 
 # SUBAGENT-24 — A retried file-changing worker gets a fresh worktree
 
-Proposal E2 of [SUBAGENT-20](SUBAGENT-20-capability-gaps-and-enhancements.md)
+Proposal E2 of SUBAGENT-20
 (gap G10), labelled `should-implement` by the owner.
 
 ## Problem
 
-[SUBAGENT-15](../SUBAGENT-15-worktree-isolated-parallel-implementation.md)
+SUBAGENT-15
 gives each file-changing worker of a pool its own git worktree, so two workers
 editing one path cannot silently overwrite each other. A worker that failed or
 was cancelled can be run again with `retry_subagent` (the model) or the panel's

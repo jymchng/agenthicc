@@ -139,7 +139,7 @@ container, not a replacement for the kernel model. It contains:
 and update reactive signals for immediate presentation. This split avoids
 putting terminal-only state in the event log, but it must remain explicit. A
 new feature should state which model is authoritative and how restart/replay
-behaves. Consolidating or formalizing this boundary is PRD-138 P0.3.
+behaves. Consolidating or formalizing this boundary is open work.
 
 ## Workflow and agent path
 
@@ -258,9 +258,7 @@ as one event log.
 
 ## Architectural improvement priorities
 
-The current high-value risks are explicit in
-[PRD-138](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-138-repository-improvement-roadmap.md): document the
-state bridge, decide whether a server API is supported, unify workflow sources
+The current high-value work is to document the state bridge, decide whether a server API is supported, unify workflow sources
 of truth, define processor failure/backpressure semantics, and add storage
 migrations and observability.
 

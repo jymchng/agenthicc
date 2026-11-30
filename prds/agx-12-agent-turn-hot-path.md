@@ -229,4 +229,4 @@ truncate.
 
 ## Sources
 
-- PRD-250 status section (profile and counts): [prd-250](prd-250-code-quality-evaluation-and-improvement-programme.md)
+- PRD-250 status section (profile and counts): prd-250

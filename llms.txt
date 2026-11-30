@@ -378,5 +378,4 @@ The repository does not currently contain `agenthicc.api`, `tui.app`,
 `tui.transcript`, or `tui.events`; those are historical or unresolved product
 surfaces. `agenthicc.tools.hooks` and `agenthicc.tools.executor` do exist, but
 they are compatibility adapters over lauren-ai's canonical hook and executor
-contracts, not a separate lifecycle engine. The documented improvement plan is
-`prds/prd-138-repository-improvement-roadmap.md`.
+contracts, not a separate lifecycle engine.

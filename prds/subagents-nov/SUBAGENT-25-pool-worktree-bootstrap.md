@@ -14,13 +14,13 @@ issue: https://github.com/jymchng/agenthicc/issues/64
 
 # SUBAGENT-25 — Bring git-ignored files and a trusted setup step into pool worktrees
 
-Proposal E11 of [SUBAGENT-20](SUBAGENT-20-capability-gaps-and-enhancements.md),
+Proposal E11 of SUBAGENT-20,
 labelled `should-implement` by the owner. The issue asks for a decision between
 two mechanisms. This PRD makes it.
 
 ## Problem
 
-A pool worktree ([SUBAGENT-15](../SUBAGENT-15-worktree-isolated-parallel-implementation.md))
+A pool worktree (SUBAGENT-15)
 is a bare checkout of a snapshot of the parent's workspace: the tracked files and
 the untracked, non-ignored ones. Everything git ignores is missing. A worker that
 runs the project's tests there has no `.env`, no local config, no installed

@@ -15,7 +15,7 @@ related_prds:
 
 # SUBAGENT-27 — Continue a finished worker with its history
 
-Implements enhancement **E6** of the [SUBAGENT-20](SUBAGENT-20-capability-gaps-and-enhancements.md)
+Implements enhancement **E6** of the SUBAGENT-20
 study (gap G1), tracked by GitHub issue #59, which carries the owner's
 `should-implement` label.
 

@@ -22,7 +22,7 @@ in the [CLI reference](cli.md#two-session-surfaces) and
 [Storage](storage.md#client-neutral-session-projection).
 
 Whether to implement a server API or to remove the remaining compatibility
-configuration is tracked as PRD-138 P0.2. Do not build integrations against the
+configuration is an open product decision. Do not build integrations against the
 historical endpoint descriptions.
 
 !!! info "How to re-check this page"

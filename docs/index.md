@@ -8,8 +8,7 @@ capability-gated tools.
 !!! warning "Supported surfaces"
     The repository does not currently contain a FastAPI server package or the
     older `tui.app`/`TranscriptModel` implementation described by some
-    historical documents. Those gaps and the API product decision are tracked
-    in [PRD-138](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-138-repository-improvement-roadmap.md).
+    historical documents. Whether to add them back is an open product decision.
 
 ## Start here
 
@@ -69,8 +68,6 @@ capability-gated tools.
 - [Glossary](glossary.md) — every domain term defined with a source citation.
 - [Troubleshooting index](reference/troubleshooting-index.md) — symptom-first
   navigation across the usage pages and the guide traps.
-- [PRD-138 roadmap](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-138-repository-improvement-roadmap.md) — the
-  evidence-backed improvement backlog.
 - [`llms-full.txt`](https://github.com/agenthicc/agenthicc/blob/main/llms-full.txt) — public symbol reference for AI tools.
 
 ## A minimal kernel example

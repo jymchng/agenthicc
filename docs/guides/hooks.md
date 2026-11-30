@@ -60,7 +60,7 @@ If lifecycle hooks are reintroduced, first specify:
 
 Until a broader lifecycle contract is approved, do not expand these adapters
 into a second hook engine or import the historical PRD examples as if they
-were current APIs. Track any new lifecycle semantics in PRD-138 P2.4.
+were current APIs. Ask the owner before adding new lifecycle semantics.
 
 ## Try it
 

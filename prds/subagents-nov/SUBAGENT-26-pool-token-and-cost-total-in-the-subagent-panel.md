@@ -13,7 +13,7 @@ related_prds:
 
 # SUBAGENT-26 — A pool's token and cost total in the subagent panel
 
-Implements proposal E5 of [SUBAGENT-20](SUBAGENT-20-capability-gaps-and-enhancements.md)
+Implements proposal E5 of SUBAGENT-20
 (gap G14), tracked as GitHub issue #58, labelled `should-implement` by the owner.
 
 ## Problem
