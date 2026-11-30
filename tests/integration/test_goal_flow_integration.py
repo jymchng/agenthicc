@@ -40,6 +40,7 @@ async def test_goal_flow_saves_checkpoint_after_each_verified_goal(tmp_path: Pat
         ctx = SimpleNamespace(
             app_state=AppState.create(),
             processor=SimpleNamespace(),
+            conv_store=None,
             agent_runner=SimpleNamespace(),
             cfg=AgenthiccConfig(),
             workflow_handle=handle,

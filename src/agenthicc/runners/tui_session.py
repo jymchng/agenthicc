@@ -2825,6 +2825,16 @@ class TUISession:
             checkpoint = handle.finalize_failure(
                 context_error, kind="phase_execution", recoverable=True
             )
+            # PRD-274: a runner that returns FAILED wrote nothing to the transcript.
+            # Say why it stopped, durably, as the raised path does.
+            self._ctx.app_state.conversation.append_event(
+                "error",
+                {"message": self._workflow_stop_message(handle, context_error, checkpoint)},
+                event_id=(
+                    f"workflow-stop:{handle.run_id}:"
+                    f"{checkpoint.revision if checkpoint is not None else 'failed'}"
+                ),
+            )
             if checkpoint is not None:
                 if workflow_run is not None:
                     import dataclasses as _dc
@@ -2866,11 +2876,36 @@ class TUISession:
         self._release_workflow_claim(handle)
 
     @staticmethod
+    def _workflow_stop_message(
+        handle: WorkflowRunHandle, reason: str, checkpoint: object | None
+    ) -> str:
+        """Why a workflow stopped without raising, and how to continue (PRD-274)."""
+        from agenthicc.background.terminals import redact_text
+
+        phase = handle.current_phase or "the current phase"
+        text = redact_text(reason, limit=600) or "the workflow returned unsuccessfully"
+        message = f"{handle.workflow_name} stopped in phase '{phase}': {text.rstrip('.')}."
+        if checkpoint is None:
+            return f"{message} The run could not be saved, so it cannot be resumed."
+        return (
+            f"{message} Run {handle.run_id[:8]} is saved. "
+            f"/workflow resume {handle.run_id} to try again."
+        )
+
+    @staticmethod
     def _workflow_pause_notice(handle: WorkflowRunHandle) -> str:
         """Build a bounded, actionable pause message without secrets."""
         model = _optional_field(handle, "failure_model")
         provider = _optional_field(handle, "failure_provider")
         status_code = _optional_field(handle, "failure_status_code")
+        # PRD-274: only a failure that came from a provider exception is described
+        # as one. A phase that gave up carries no provider, model or status.
+        if not (model or provider or status_code is not None):
+            return (
+                f"⚠ Workflow '{handle.workflow_name}' paused in phase "
+                f"'{handle.current_phase or 'the current phase'}'. Saved run {handle.run_id}; "
+                f"see the transcript for the reason, then use /workflow resume {handle.run_id}."
+            )
         if _optional_field(handle, "failure_retryable") is False:
             subject = "non-retryable provider error"
             details = ""
