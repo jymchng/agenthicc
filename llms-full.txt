@@ -195,6 +195,8 @@ class EffortError(ValueError): ...  # one bounded line; never echoes a value tha
 def rank(value: str) -> int | None: ...            # position on the ladder; None for a custom or unknown value
 def parse_effort(text: str) -> str: ...            # "HIGH" -> "high"; "custom:Ultra" or "custom Ultra" -> "custom:Ultra" (verbatim)
 def provider_effort(stored: str) -> str: ...       # the wire string: "custom:ultra" -> "ultra", "high" -> "high", "" -> ""
+def effort_indicator(stored: str) -> str: ...     # what a status surface shows: "" for unset and for "none", else the value, bounded to 24 characters (PRD-278)
+def effort_is_costly(stored: str) -> bool: ...     # True for the ladder rungs xhigh and max; shown in the warning tone
 def resolve_effort(*, flag: str, session: str, config: str) -> EffortResolution: ...  # --effort > session > config > nothing
 
 @dataclass(frozen=True)

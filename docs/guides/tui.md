@@ -157,6 +157,11 @@ of the top rule, and one status line follows.
   with a condensed paste, or during a background-terminal wait. Idle, there is
   none: the always-available keys are in `/help`. A notification, the `/loop`
   status or an attention toast takes the hint row's place, wrapped whole.
+- **The reasoning effort** is shown after the model when one is in force, for
+  example `opus-4.8 · high`. It is hidden when no effort is set and when it is
+  `none`, appears in the warning tone for `xhigh` and `max`, changes as soon as
+  `/effort` changes it, and is dropped before the model on a narrow terminal.
+  The welcome banner and the screen-reader status show it the same way.
 - **Absent values are not shown.** "cost unknown" and "usage unavailable" never
   appear on the status line, and the session ID and working directory are not
   in the live block: `/status` prints them, together with the model, provider,

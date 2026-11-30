@@ -216,6 +216,8 @@ class _Inputs:
     context_tokens: int
     context_window: int
     model: str
+    #: The reasoning effort shown beside the model (PRD-278); empty shows nothing.
+    effort: str
     workers: tuple[int, int] | None
     #: The running workflow: name, phase number, phase count, phase, status.
     workflow: tuple[str, int, int, str, str] | None
@@ -359,6 +361,15 @@ def _builtin_parts(inputs: _Inputs) -> list[_Part]:
     # 4. Model.
     if inputs.model:
         parts.append(_Part(4, (_form(_tint("muted", escape(inputs.model))),)))
+
+    # 4. Reasoning effort, when one is in force (PRD-278). After the model, so it
+    # is dropped before the model when the line is narrow.
+    if inputs.effort:
+        from agenthicc.effort import effort_is_costly
+
+        tone = "warning" if effort_is_costly(inputs.effort) else "muted"
+        label = f"effort {inputs.effort}" if reader else inputs.effort
+        parts.append(_Part(4, (_form(label if reader else _tint(tone, escape(label))),)))
 
     # 5. Workers, workflow phase, background sessions, startup, terminals.
     if inputs.workers is not None:
@@ -617,6 +628,7 @@ class StatusLine:
                 if run.current_phase_model:
                     model = run.current_phase_model
         from agenthicc.config import ExecutionSettings
+        from agenthicc.effort import effort_indicator
 
         usage_status = _signal_text(conv, "usage_status", "unavailable")
         frames = conv.workflow_stack()
@@ -646,6 +658,7 @@ class StatusLine:
             context_tokens=_signal_int(conv, "context_tokens"),
             context_window=_signal_int(conv, "context_window"),
             model=short_model(model, ExecutionSettings.provider) if model else "",
+            effort=effort_indicator(_signal_text(conv, "effort")),
             workers=workers,
             workflow=workflow,
             workflow_stack_label=stack_label,
@@ -739,6 +752,11 @@ def status_sentence(app_state: AppState) -> str:
     model = _signal_text(conv, "model_name")
     if model:
         sentences.append(spoken_model(short_model(model, ExecutionSettings.provider)))
+    from agenthicc.effort import effort_indicator
+
+    effort = effort_indicator(_signal_text(conv, "effort"))
+    if effort:
+        sentences.append(f"Effort {effort}")
     percent = context_percent(
         _signal_int(conv, "context_tokens"), _signal_int(conv, "context_window")
     )
