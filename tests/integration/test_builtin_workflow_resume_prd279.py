@@ -102,9 +102,13 @@ FIRST_PHASE_SCRIPT: dict[str, tuple[ToolStep | FileStep, ...]] = {
         ),
     ),
     "create_workflow": (
+        # PRD-272: the plan is built phase by phase, then finalized.
+        ToolStep("add_phase", {"name": "draft", "objective": "Do the draft work."}),
+        ToolStep("add_phase", {"name": "review", "objective": "Do the review work."}),
+        ToolStep("set_transition", {"phase": "draft", "outcome": "done", "target": "review"}),
         ToolStep(
             "finalize_design",
-            {"design": "Two phases: draft, then review.", "workflow_name": "demo_flow"},
+            {"summary": "Two phases: draft, then review.", "workflow_name": "demo_flow"},
         ),
     ),
     "goal_flow": (ToolStep("complete_clarification", {"notes": "The request is concrete."}),),
