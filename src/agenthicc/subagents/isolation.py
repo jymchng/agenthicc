@@ -129,11 +129,16 @@ class PoolIsolation:
     async def prepare(self, task_ids: Sequence[str]) -> dict[str, WorkerWorkspace]:
         """Snapshot the parent's working state and create one worktree per task.
 
-        All-or-nothing: when any worktree cannot be created, those already
-        created are removed and :class:`IsolationError` names the git error.
+        All-or-nothing: when any worktree cannot be created, those this call
+        already created are removed (earlier ones stay) and :class:`IsolationError`
+        names the git error. A pool may call this again for a task that starts
+        later, so a dependent's worktree begins from the work its dependencies
+        already applied (SUBAGENT-29). The snapshot waits for any patch being
+        applied, so it never reads a half-applied workspace.
         """
         try:
-            base = await asyncio.to_thread(self._manager.snapshot_commit)
+            async with self._apply_lock:
+                base = await asyncio.to_thread(self._manager.snapshot_commit)
         except WorktreeError as exc:
             raise IsolationError(f"could not snapshot the workspace: {exc}") from exc
         workspaces: dict[str, WorkerWorkspace] = {}
@@ -156,7 +161,9 @@ class PoolIsolation:
                     base_commit=base,
                 )
         except Exception as exc:
-            await self.cleanup(frozenset())
+            await self.cleanup(
+                frozenset(task_id for task_id in self._records if task_id not in workspaces)
+            )
             raise IsolationError(f"could not create a worker worktree: {exc}") from exc
         return workspaces
 

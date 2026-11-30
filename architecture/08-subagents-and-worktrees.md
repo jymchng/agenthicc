@@ -16,6 +16,7 @@ judged by what the runtime observed it do, not by what it says.
 | `subagents/directory.py` | Which workers may message which, across pools |
 | `subagents/delivery.py` | Runtime-authored notices: finished workers, questions, updates, finished terminals |
 | `subagents/phase.py` | Ownership of pools admitted by a workflow phase |
+| `subagents/dependencies.py` | Validation of a pool's task graph and the context a dependent receives |
 | `subagents/isolation.py` | One git worktree per file-changing worker |
 | `subagents/spawn_mode.py` | Foreground or background spawn, and the background receipt |
 | `subagents/transcripts.py`, `subagents/events.py` | Per-worker transcripts and the event contract |
@@ -65,6 +66,14 @@ Rules the pool enforces:
   provider and `subagents.allowed_models`, and resolves the call-wide value into
   each task; the pool and worker read only the task. Nothing else is a per-task
   option.
+- **Dependencies are one fan-out only.** A task may name `depends_on` tasks of
+  the same call (SUBAGENT-29). The graph is validated before any worker exists
+  (cycles, unknown ids, duplicates: `subagents/dependencies.py`). At run time a
+  waiting task holds no semaphore slot; it starts when every dependency
+  succeeded and receives their results as untrusted context, or fails with
+  `dependency_failed`. A dependent's worktree is cut when it starts, so it sees
+  what its dependencies applied. It is not a workflow engine: phases, approvals
+  and resumption stay in `workflows/`.
 - **Policy only narrows.** `subagents/policy.py` snapshots the effective policy
   at spawn. Mode, phase, skill, type and depth restrictions apply.
 - **Limits.** `SubagentSettings` in `config.py` bounds depth, tasks,

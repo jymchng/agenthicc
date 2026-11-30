@@ -39,6 +39,7 @@ from agenthicc.subagents.communication import (
     make_parent_communication_tools,
     registry_for_session,
 )
+from agenthicc.subagents.dependencies import validate_dependencies
 from agenthicc.subagents.directory import PoolDirectory
 from agenthicc.subagents.spawn_mode import SpawnMode, background_receipt_text, current_spawn_mode
 from agenthicc.subagents.policy import SubagentExecutionPolicy
@@ -156,6 +157,11 @@ class _SpawnTaskInput(TypedDict):
     #: ``model`` and ``effort``, which they override for this task only.
     model: str | None
     effort: str | None
+    #: SUBAGENT-29: a name other tasks of this call can depend on, and the names
+    #: of the tasks that must succeed before this one starts. ``id`` defaults to
+    #: ``task-<position>``.
+    id: str | None
+    depends_on: list[str] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,6 +369,10 @@ def make_spawn_subagents_tool(
                    - context (str, optional): Additional background context.
                    - workflow (str, optional): Run an eligible named workflow.
                    - params (mapping, optional): String parameters for that workflow.
+                   - id (str, optional): A name for this task (default task-<position>).
+                   - depends_on (list of str, optional): ids of tasks of this call that must
+                     succeed first; their results are passed in. A task whose dependency
+                     fails does not start.
                    - model (str, optional): Model for this task; operator-enabled only.
                    - effort (str, optional): Reasoning effort for this task; operator-enabled only.
             max_concurrent: Maximum number of subagents running at once; it must not exceed the configured pool limit.
@@ -514,21 +524,33 @@ def make_spawn_subagents_tool(
                     rejected = task_effort is None
                 if rejected:
                     return {"ok": False, "error": f"tasks[{i}].{field_name}: {task_error}"}
+            raw_id = raw_mapping.get("id")
+            if raw_id is not None and not isinstance(raw_id, str):
+                return {"ok": False, "error": f"tasks[{i}].id must be a string"}
+            task_id = raw_id.strip() if raw_id is not None else f"task-{i}"
+            raw_needs = raw_mapping.get("depends_on")
+            if raw_needs is not None and (
+                not isinstance(raw_needs, list)
+                or not all(isinstance(item, str) for item in raw_needs)
+            ):
+                return {"ok": False, "error": f"tasks[{i}].depends_on must be a list of task ids"}
+            needs = tuple(item.strip() for item in raw_needs) if raw_needs else ()
             subagent_tasks.append(
                 SubagentTask(
-                    task_id=f"task-{i}",
+                    task_id=task_id,
                     agent_type=agent_type,
                     task_description=task_desc,
                     context=context,
                     model=task_model,
                     effort=task_effort,
+                    depends_on=needs,
                 )
             )
             workflow_name = raw_mapping.get("workflow")
             if workflow_name is not None:
                 if not isinstance(workflow_name, str) or not workflow_name.strip():
                     return {"ok": False, "error": f"tasks[{i}].workflow must be a name"}
-                requested_workflows[f"task-{i}"] = (
+                requested_workflows[task_id] = (
                     workflow_name.strip(),
                     raw_mapping.get("params"),
                 )
@@ -537,6 +559,20 @@ def make_spawn_subagents_tool(
 
         if not subagent_tasks:
             return {"ok": False, "error": "tasks list is empty", **pool_metadata}
+        graph_refusal = validate_dependencies(
+            [task.task_id for task in subagent_tasks],
+            {task.task_id: task.depends_on for task in subagent_tasks},
+            frozenset(requested_workflows),
+        )
+        if graph_refusal is not None:
+            return {
+                "ok": False,
+                "status": "refused",
+                "error_code": graph_refusal.code,
+                "error": f"{graph_refusal.code}: {graph_refusal.message}",
+                "task_ids": list(graph_refusal.task_ids),
+                **pool_metadata,
+            }
 
         # SUBAGENT-13: refuse a type that cannot do its job in this session
         # before any worker, panel row, ledger entry or provider call exists.
@@ -1141,6 +1177,7 @@ def _tasks_fingerprint(
     reuse stale output.  The explicit object shape also makes future key
     additions less error-prone than positional tuples.
     """
+    needed = {name for item in tasks for name in item.depends_on}
     entries: list[dict[str, object]] = [
         {
             "type": agent_type,
@@ -1149,15 +1186,21 @@ def _tasks_fingerprint(
             # The task's own routing (SUBAGENT-28), resolved against the call-wide values.
             "model": model,
             "effort": effort,
+            # The graph (SUBAGENT-29): only a task in an edge is named, so a call
+            # without dependencies keeps its order-insensitive, position-free hash.
+            "id": task_id,
+            "depends_on": list(depends_on),
             "type_policy_revision": (type_policy_revisions or {}).get(agent_type, ""),
         }
-        for agent_type, task, context, model, effort in sorted(
+        for agent_type, task, context, model, effort, task_id, depends_on in sorted(
             (
                 item.agent_type,
                 item.task_description,
                 item.context,
                 item.model or "",
                 item.effort or "",
+                item.task_id if item.depends_on or item.task_id in needed else "",
+                item.depends_on,
             )
             for item in tasks
         )
@@ -1353,7 +1396,7 @@ def _augment_type_schema(
         item_schema["required"] = [
             name
             for name in required
-            if name not in {"context", "workflow", "params", "model", "effort"}
+            if name not in {"context", "workflow", "params", "model", "effort", "id", "depends_on"}
         ]
     if not allow_call_overrides:
         item_properties.pop("model", None)

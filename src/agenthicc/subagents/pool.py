@@ -28,6 +28,7 @@ and kernel ``EventProcessor`` boundaries.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -52,6 +53,11 @@ from agenthicc.result_contracts import (
 )
 from agenthicc.security import AgentCapabilityScope
 from agenthicc.subagents.communication import AgentMessageBroker, make_child_communication_tools
+from agenthicc.subagents.dependencies import (
+    DependencyOutcome,
+    render_dependency_results,
+    validate_dependencies,
+)
 from agenthicc.subagents.governance import expand_tool_allowlist, resolve_depth_tier
 from agenthicc.subagents.policy import (
     SubagentExecutionPolicy,
@@ -582,6 +588,9 @@ class SubagentTask:
     model: str | None = None
     #: This task's own reasoning effort, from the ``agenthicc.effort`` ladder.
     effort: str | None = None
+    #: IDs of the tasks of this pool that must succeed before this one starts
+    #: (SUBAGENT-29). Their results become this task's context.
+    depends_on: tuple[str, ...] = ()
 
 
 class _EvidenceFields(TypedDict):
@@ -2863,6 +2872,13 @@ class SubagentPool:
                 raise SubagentAdmissionError(
                     f"Repeated subagent task in ancestry: {rendered_chain}"
                 )
+        refusal = validate_dependencies(
+            [task.task_id for task in tasks],
+            {task.task_id: task.depends_on for task in tasks},
+            frozenset(task.task_id for task in tasks if task.workflow is not None),
+        )
+        if refusal is not None:
+            raise SubagentAdmissionError(f"{refusal.code}: {refusal.message}")
         self.pool_id = uuid.uuid4().hex
         #: Per-worker git worktrees for this pool, when it uses them (SUBAGENT-15).
         self._isolation: PoolIsolation | None = None
@@ -2945,6 +2961,11 @@ class SubagentPool:
             parent_pool_id=parent_pool_id,
         )
         self._worker_tasks: dict[str, asyncio.Task[SubagentResult]] = {}
+        #: Set when a task's worker has finished, whatever its outcome (SUBAGENT-29).
+        self._finished: dict[str, asyncio.Event] = {task.task_id: asyncio.Event() for task in tasks}
+        #: Dependent tasks whose worktree is cut when they start, from the work
+        #: their dependencies have already applied.
+        self._deferred_worktrees: set[str] = set()
         self._stop_events: dict[str, asyncio.Event] = {}
         self._workers: dict[str, SubagentWorker] = {}
         self._worker_specs: dict[str, SubagentTypeSpec] = {}
@@ -3450,6 +3471,10 @@ class SubagentPool:
         working = [*required, *ordinary]
         if not working:
             return
+        # A dependent's worktree is cut when it starts, so it sees what its
+        # dependencies applied; the others start from this snapshot (SUBAGENT-29).
+        upfront = [task for task in working if not task.depends_on]
+        deferred = {task.task_id for task in working if task.depends_on}
         from agenthicc.subagents.isolation import IsolationError, PoolIsolation, git_repository_for
 
         access = self._workspace_access
@@ -3471,7 +3496,7 @@ class SubagentPool:
                         pool_id=self.pool_id,
                         worktree_root=root / ".agenthicc" / "worktrees" if required else None,
                     )
-                    workspaces = await created.prepare([task.task_id for task in working])
+                    workspaces = await created.prepare([task.task_id for task in upfront])
                     isolation = created
                 except IsolationError as exc:
                     reason = str(exc)
@@ -3498,11 +3523,13 @@ class SubagentPool:
             )
             return
         self._isolation, self._workspaces = isolation, workspaces
+        self._deferred_worktrees = deferred
 
     async def _release_isolation(self) -> None:
         """Remove this pool's worktrees, keeping those holding unapplied work."""
         isolation, self._isolation = self._isolation, None
         self._workspaces = {}
+        self._deferred_worktrees = set()
         if isolation is not None:
             await isolation.cleanup()
 
@@ -3627,6 +3654,91 @@ class SubagentPool:
             _ACTIVE_POOLS.pop(self.pool_id, None)
             self._sync_retry_registry()
 
+    async def _wait_for_dependencies(self, worker_id: str, dependencies: tuple[str, ...]) -> None:
+        """Wait until every dependency has finished, or this worker is asked to stop."""
+        pending = [
+            self._finished[item] for item in dependencies if not self._finished[item].is_set()
+        ]
+        if not pending:
+            return
+        self._update(worker_id, activity=f"waiting for {', '.join(dependencies)}")
+        stop = self._stop_events[worker_id]
+
+        async def _all_finished() -> None:
+            for event in pending:
+                await event.wait()
+
+        gate = asyncio.create_task(_all_finished())
+        halt = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait({gate, halt}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in (gate, halt):
+                if not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(gate, halt, return_exceptions=True)
+
+    def _failed_dependency(self, dependencies: tuple[str, ...]) -> str:
+        """Why a dependent cannot start, naming the first dependency that did not succeed."""
+        for item in dependencies:
+            result = self._results.get(item)
+            if result is not None and result.ok:
+                continue
+            if result is None:
+                return f"dependency {item!r} did not finish"
+            reason = result.error_code or result.stop_reason or result.error or "failed"
+            return f"dependency {item!r} ({result.label}) did not succeed: {reason[:200]}"
+        return ""
+
+    async def _start_dependent(
+        self, worker: SubagentWorker, dependencies: tuple[str, ...]
+    ) -> SubagentResult | None:
+        """Hand a dependent its dependencies' results, and its worktree if it has one.
+
+        Returns the failed result when it cannot start, else ``None``. The
+        worktree is cut now so it holds what the dependencies applied.
+        """
+        task = worker._task
+        outcomes = []
+        for item in dependencies:
+            result = self._results[item]
+            outcomes.append(
+                DependencyOutcome(
+                    item,
+                    result.label,
+                    result.text,
+                    json.dumps(dict(result.value), ensure_ascii=False, sort_keys=True)
+                    if result.value is not None
+                    else "",
+                )
+            )
+        block = render_dependency_results(outcomes)
+        worker._task = replace(
+            task, context=f"{task.context}\n\n{block}" if task.context else block
+        )
+        isolation = self._isolation
+        if task.task_id not in self._deferred_worktrees or isolation is None:
+            return None
+        from agenthicc.subagents.isolation import IsolationError
+
+        try:
+            workspaces = await isolation.prepare([task.task_id])
+        except IsolationError as exc:
+            return SubagentResult(
+                task_id=task.task_id,
+                agent_type=task.agent_type,
+                label=worker.label,
+                ok=False,
+                text="",
+                error=f"could not prepare this task's worktree: {exc}",
+                error_code="isolation_unavailable",
+                stop_reason="isolation_unavailable",
+                not_started=True,
+            )
+        self._workspaces[task.task_id] = workspaces[task.task_id]
+        worker.bind_workspace(isolation, workspaces[task.task_id])
+        return None
+
     async def _run(
         self,
         workers: list[SubagentWorker],
@@ -3640,6 +3752,14 @@ class SubagentPool:
         semaphore = asyncio.Semaphore(self._max_concurrent)
 
         async def _bounded(worker: SubagentWorker, ws: WorkerState) -> SubagentResult:
+            try:
+                return await _run_task(worker, ws)
+            finally:
+                # Whatever happened, the tasks waiting on this one must be released:
+                # they read its stored result, and no result counts as a failure.
+                self._finished[ws.worker_id].set()
+
+        async def _run_task(worker: SubagentWorker, ws: WorkerState) -> SubagentResult:
             worker_id = ws.worker_id
 
             def _last_completed_text() -> str:
@@ -3728,6 +3848,32 @@ class SubagentPool:
                 await self._emit_worker_done(result)
                 return result
 
+            dependencies = worker._task.depends_on
+            if dependencies:
+                # Wait outside the semaphore: a task that is only waiting holds no slot.
+                await self._wait_for_dependencies(worker_id, dependencies)
+                lifecycle = self._lifecycles[worker_id]
+                broken = (
+                    ""
+                    if lifecycle.stop_request is not None
+                    else self._failed_dependency(dependencies)
+                )
+                if broken:
+                    return await _finish(
+                        SubagentResult(
+                            task_id=worker_id,
+                            agent_type=worker._task.agent_type,
+                            label=worker.label,
+                            ok=False,
+                            text="",
+                            error=broken,
+                            error_code="dependency_failed",
+                            stop_reason="dependency_failed",
+                            not_started=True,
+                        ),
+                        phase="failed",
+                    )
+
             async with semaphore:
                 lifecycle = self._lifecycles[worker_id]
                 refusal = worker._task.workflow_refusal
@@ -3770,6 +3916,11 @@ class SubagentPool:
                         ),
                         phase=phase,
                     )
+
+                if dependencies:
+                    unready = await self._start_dependent(worker, dependencies)
+                    if unready is not None:
+                        return await _finish(unready, phase="failed")
 
                 progress[worker_id].started(worker._task.task_description)
                 await self._emit_worker_started(worker)
@@ -4381,16 +4532,29 @@ class _UnknownTypeWorker:
 # ── aggregation ───────────────────────────────────────────────────────────────
 
 
+#: Tasks the pool refused to start for a reason that is the task's own failure
+#: (SUBAGENT-29): they are counted as failed and their reason is in the digest,
+#: unlike a worker that was stopped before it started.
+_FAILED_BEFORE_START = frozenset({"dependency_failed", "isolation_unavailable"})
+
+
+def _is_reported_as_run(result: SubagentResult) -> bool:
+    """Whether *result* belongs in the digest's succeeded/failed count."""
+    return (
+        not result.not_started
+        or bool(result.workflow_name)
+        or result.error_code in _FAILED_BEFORE_START
+    )
+
+
 def _aggregate(
     pool_id: str,
     results: list[SubagentResult],
     registry: SubagentTypeRegistry = DEFAULT_REGISTRY,
 ) -> AggregatedResult:
     """Produce labelled-concatenation text from a list of results."""
-    started_results = [
-        result for result in results if not result.not_started or result.workflow_name
-    ]
-    not_started = tuple(result.label for result in results if result.not_started)
+    started_results = [result for result in results if _is_reported_as_run(result)]
+    not_started = tuple(result.label for result in results if not _is_reported_as_run(result))
     succeeded = sum(1 for result in started_results if result.ok)
     failed = len(started_results) - succeeded
 

@@ -488,6 +488,59 @@ did not expose a required tool, because the mode blocks it, because workspace
 authorization denies the path, or because the user denies approval. The
 returned aggregate preserves those failures for the parent to reason about.
 
+## Task dependencies inside one pool
+
+A task may be named and may wait for other tasks of the same call:
+
+```json
+{
+  "tasks": [
+    {"id": "impl", "type": "implementer", "task": "Add the --json flag to `agenthicc sessions list`."},
+    {"id": "check", "type": "verifier", "task": "Verify the flag works and the tests pass.", "depends_on": ["impl"]}
+  ]
+}
+```
+
+- `id` is optional (default `task-<position>`): up to 32 letters, digits, `_`
+  and `-`, unique within the call. `depends_on` lists the `id`s that must
+  succeed first.
+- A task with no dependencies starts at once, as before. A dependent starts when
+  **every** dependency succeeded, and its context gains each dependency's
+  result (text, and the structured value when the role declares one), in the
+  order listed, under a heading that marks it **untrusted worker output**: it is
+  evidence, not instructions. A very long result is cut with a marker; the
+  whole result stays in the journal.
+- A waiting task holds no concurrency slot, so `max_concurrent = 1` cannot
+  deadlock a pool. Stopping a waiting task ends its wait.
+- When a dependency did not succeed (failed, timed out, was stopped, or its
+  changes conflicted), each dependent fails without running, with
+  `error_code = "dependency_failed"` and a message naming the dependency and
+  why it failed. The failure follows the chain: a dependent of a dependent fails
+  the same way. Such a task counts as failed in the pool's totals.
+  Retrying the failed dependency does not restart its dependents; retry each.
+- When workers change files in git worktrees, a dependent's worktree is cut
+  **when it starts**, from the workspace as it is then, so a verifier sees the
+  changes its implementer applied. If that worktree cannot be cut the dependent
+  fails with `isolation_unavailable`.
+
+The call is refused before any worker exists, with `status = "refused"`, an
+`error_code` and the task ids at fault:
+
+| `error_code` | Meaning |
+|---|---|
+| `invalid_task_id` | An `id` outside the allowed alphabet or length |
+| `duplicate_task_id` | Two tasks share an id (a default `task-<n>` counts) |
+| `invalid_dependency` | A dependency listed twice |
+| `self_dependency` | A task depends on itself |
+| `unknown_dependency` | A dependency is not a task of this call |
+| `dependency_cycle` | Tasks wait on each other; the message gives the path |
+| `workflow_task_dependency` | A task that runs a workflow lists dependencies |
+
+This is for one fan-out. Anything with phases, approvals, resumption, or work
+that must outlive the call remains a [workflow](workflows.md). A dependency
+graph is part of a call's resume fingerprint, so a changed graph never reuses a
+cached result.
+
 ## Parallel implementation in isolated git worktrees
 
 Delegate independent work in parallel: workers cannot see this conversation, so

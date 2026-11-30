@@ -6308,8 +6308,11 @@ class SubagentTask
 ```
 
 Fields: `task_id`, `agent_type`, `task_description`, `context`, plus the optional
-per-task routing `model` and `effort` (SUBAGENT-28), and the workflow fields
-`workflow` and `workflow_refusal`.
+per-task routing `model` and `effort` (SUBAGENT-28), `depends_on` (SUBAGENT-29:
+the ids of the tasks of the same pool that must succeed first; their results
+become this task's context, and a failed dependency fails the task with
+`error_code="dependency_failed"`), and the workflow fields `workflow` and
+`workflow_refusal`.
 
 ### SubagentResult
 
