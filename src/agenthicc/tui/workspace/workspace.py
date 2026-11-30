@@ -232,6 +232,8 @@ class Workspace:
         self._unsubs.append(conv.activity_elapsed_s.subscribe(self._redraw_activity))
         # The compaction row's seconds change once a second, in every motion mode.
         self._unsubs.append(conv.compaction_seconds.subscribe(self._redraw_activity))
+        # The live retry line: a new attempt, and its countdown once a second.
+        self._unsubs.append(conv.retry.subscribe(self._redraw_activity))
         # Frame is an animation-only signal. Keep it behind an activity guard
         # so compatibility code that writes it while idle cannot repaint an
         # unchanged Live block into clients that do not interpret ANSI erase
@@ -394,6 +396,7 @@ class Workspace:
             self._state.keymap,
             ui=_ui(self._state),
             on_scrolled=conv.pane_scrolled.set,
+            episode_running=self.scroll.retry_episode_open,
         )
         self._console.set_alt_screen(True)
         # What is printed to the console now goes to the pane, not past it.

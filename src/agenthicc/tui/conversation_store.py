@@ -13,7 +13,7 @@ import math
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Callable, Literal
 
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from agenthicc.runners.workflow_stack import WorkflowFrameSummary
     import asyncio as _asyncio
     from agenthicc.tools.approval import ApprovalRequest
+    from agenthicc.tui.retry_episode import RetryCause
     from agenthicc.tui.workspace.notice import Notice, Severity
     from agenthicc.tui.suggestions import Suggestion
     from agenthicc.tui.runtime.mode_manager import RuntimeMode
@@ -73,9 +74,11 @@ EventKind = Literal[
     "tool_recovery",
     # One generation-scoped optional/required MCP startup failure (PRD-191).
     "mcp_server_failure",
-    # Structured transient provider retry notice (PRD-187).
+    # One transient provider retry (PRD-187). Recorded per try; the transcript
+    # folds a run of them into one ``retry_episode`` row (PRD-277).
     "network_retry",
-    # Bounded retry for a provider-originated permanent/client error (PRD-198).
+    # Bounded retry for a provider-originated permanent/client error (PRD-198);
+    # folded the same way.
     "provider_recovery_retry",
     # Bounded ask_user lifecycle events (PRD-192).
     "question_wait_started",
@@ -257,11 +260,26 @@ class MessageQueue:
 
 @dataclass(frozen=True, slots=True)
 class RetryNotice:
-    """A provider call that failed and is scheduled again (TUX-10 §2.1)."""
+    """The live state of a retry episode: what failed, which try, the wait (PRD-277).
 
+    One notice lasts from the first failed request until the provider answers
+    or the turn ends, and the live region draws it as one line that updates in
+    place (:func:`agenthicc.tui.workspace.running_rows.retry_row`).
+    """
+
+    cause: RetryCause
+    provider: str
+    status_code: int | None
+    #: The transport retry number; ``0`` while only provider-step retries ran.
     attempt: int
     max_retries: int
+    #: Provider-step retries since the last transport retry.
+    quick_retries: int
+    #: Whole seconds until the next request; ``0`` while one is out.
     seconds_left: int
+    #: The wall-clock time the attempt's request was scheduled for; ``0.0``
+    #: while only provider-step retries ran. A provider-step retry leaves it.
+    next_try_at: float
 
 
 # ── Store ─────────────────────────────────────────────────────────────────────
@@ -408,9 +426,8 @@ class ConversationStore:
         """True once the terminal has reported a focus change (TUX-10 §2.3): until then
         ``terminal_focused`` is only the starting guess."""
         self.retry: Signal[RetryNotice | None] = Signal(None, name="retry")
-        """The scheduled provider retry the status line counts down, or ``None``."""
+        """The retry episode that is running, or ``None`` (PRD-277)."""
         self._retry_deadline: float | None = None
-        self._retry_attempt: tuple[int, int] = (0, 0)
         self.agents_target: Signal[str | None] = Signal(None, name="agents_target")
         self.agents_item_target: Signal[str | None] = Signal(None, name="agents_item_target")
         self.agents_toast_target: Signal[str | None] = Signal(None, name="agents_toast_target")
@@ -719,26 +736,74 @@ class ConversationStore:
         self.terminal_wait_elapsed_s.set(0.0)
         self.terminal_running_count.set(0)
 
-    def begin_retry(self, attempt: int, max_retries: int, delay_s: float) -> None:
-        """Count down a scheduled provider retry on the status line (TUX-10 §2.1)."""
-        self._retry_attempt = (attempt, max_retries)
-        self._retry_deadline = time.monotonic() + max(0.0, delay_s)
-        self._advance_retry(time.monotonic())
+    def begin_retry(
+        self,
+        attempt: int,
+        max_retries: int,
+        delay_s: float,
+        *,
+        cause: RetryCause,
+        provider: str = "",
+        status_code: int | None = None,
+    ) -> None:
+        """A transport retry was scheduled: start or update the live retry line (PRD-277)."""
+        self._schedule_retry(
+            RetryNotice(
+                cause=cause,
+                provider=provider,
+                status_code=status_code,
+                attempt=attempt,
+                max_retries=max_retries,
+                quick_retries=0,
+                seconds_left=0,
+                next_try_at=time.time() + max(0.0, delay_s),
+            ),
+            delay_s,
+        )
+
+    def begin_step_retry(self, delay_s: float, *, provider: str = "") -> None:
+        """A provider-step retry was scheduled: count it on the live retry line.
+
+        The step loop says neither why the request failed nor which transport
+        attempt it belongs to, so a running episode keeps its cause and attempt.
+        """
+        current = self.retry()
+        if current is None:
+            from agenthicc.tui.retry_episode import RetryCause
+
+            current = RetryNotice(
+                cause=RetryCause.UNKNOWN,
+                provider=provider,
+                status_code=None,
+                attempt=0,
+                max_retries=0,
+                quick_retries=0,
+                seconds_left=0,
+                next_try_at=0.0,
+            )
+        self._schedule_retry(replace(current, quick_retries=current.quick_retries + 1), delay_s)
+
+    def end_retry(self) -> None:
+        """The provider answered, or the turn ended: take the live retry line down."""
+        self._retry_deadline = None
+        self.retry.set(None)
+
+    def _schedule_retry(self, notice: RetryNotice, delay_s: float) -> None:
+        wait = max(0.0, delay_s)
+        self._retry_deadline = time.monotonic() + wait
+        self.retry.set(replace(notice, seconds_left=math.ceil(wait)))
 
     def _advance_retry(self, now: float) -> None:
-        """Publish the seconds left before the retry, and clear it once the delay is over."""
+        """Publish the seconds left before the next request; ``0`` once it is out."""
         deadline = self._retry_deadline
-        if deadline is None:
-            return
-        left = math.ceil(deadline - now)
-        if left <= 0:
-            self._retry_deadline = None
-            self.retry.set(None)
-            return
-        attempt, limit = self._retry_attempt
         current = self.retry()
-        if current is None or current.seconds_left != left or current.attempt != attempt:
-            self.retry.set(RetryNotice(attempt, limit, left))
+        if deadline is None or current is None:
+            return
+        left = max(0, math.ceil(deadline - now))
+        if left == 0:
+            self._retry_deadline = None
+        if current.seconds_left != left:
+            self.retry.set(replace(current, seconds_left=left))
 
     # ── turn lifecycle ────────────────────────────────────────────────────────
 
@@ -912,8 +977,7 @@ class ConversationStore:
             self.agent_state.set(AgentState.IDLE)
         self.active_tool.set("")
         self.running_tools.set(())
-        self._retry_deadline = None
-        self.retry.set(None)
+        self.end_retry()
         self._start_time = 0.0
         self.display_elapsed_s.set(0.0)
         self._display_paused = False

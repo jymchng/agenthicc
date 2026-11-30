@@ -138,6 +138,8 @@ class TranscriptView:
         self.notice = ""
         self._notice_until = 0.0
         self._bodies: OrderedDict[tuple[object, ...], list[Text]] = OrderedDict()
+        #: The source's revision the cached bodies were rendered at.
+        self._revision = source.revision()
         self._placed = False
         self._start = start
         #: :meth:`_signature` as of the last :meth:`render`.
@@ -158,6 +160,11 @@ class TranscriptView:
         return max(10, self.width - self.gutter)
 
     def _body(self, item: int) -> list[Text]:
+        revision = self.source.revision()
+        if revision != self._revision:
+            # An item already drawn reads differently (a retry episode grew or ended).
+            self._revision = revision
+            self._bodies.clear()
         key = (item, self._room(), item in self.expanded, self.query, current_theme())
         cached = self._bodies.get(key)
         if cached is not None:
@@ -536,6 +543,7 @@ class TranscriptView:
             self._status(),
             self.source.ready,
             self._count(),
+            self.source.revision(),
             self.entering,
         )
 

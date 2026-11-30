@@ -2490,7 +2490,8 @@ class FailureCopy:
 MESSAGE_PREFIXES: Mapping[FailureKind, tuple[str, ...]]
 FAILURE_ATTRIBUTE = "_agenthicc_failure"
 def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind: ...
-def failure_copy(kind, *, provider, model="", profile="", exception_type="", retries=0,
+def status_failure_kind(status: int) -> FailureKind | None: ...   # the HTTP status table alone
+def failure_copy(kind, *, provider, model="", profile="", exception_type="", gave_up="",
                  retry_after_s=None, timeout_s=None, host="", log_path=None) -> FailureCopy: ...
 def failure_payload(copy: FailureCopy) -> dict[str, object]: ...  # kind, message, action
 def failure_host(exc: BaseException) -> str: ...
@@ -2515,7 +2516,140 @@ exception agenthicc raised itself), which workflow runners, checkpoints,
 background workers and headless JSON use. Headless prints
 `{"type": "error", "kind", "message", "action", "session_id", "workflow",
 "run_id"}` before the `WorkflowRunCompleted` line, which gains `error_kind`
-(`WorkflowExecutionResult.failure` / `error_record()`).
+(`WorkflowExecutionResult.failure` / `error_record()`). `failure_copy(...,
+gave_up=...)` joins the clause of a failure that was retried first to the
+message of any kind but `cancelled` (`Rate limited by openai; gave up after 10
+attempts over 17m 15s (121 requests).`); the action is unchanged. The agent
+turn passes `gave_up_phrase(episode)` for the retry episode the failure ends.
+
+### Retry episodes — `agenthicc.tui.retry_episode`
+
+```python
+RETRY_EPISODE_KIND = "retry_episode"      # presentation-only event, never persisted
+RETRY_SETTLED_KIND = "retry_settled"      # presentation-only: the provider answered
+TRANSPORT_RETRY_KINDS = frozenset({"network_retry", "provider_recovery_retry"})
+MIN_ROW_SECONDS = 5.0
+STEP_RETRY_BYTES: re.Pattern[bytes]       # finds a provider-step retry in a raw log line
+
+class RetryCause(StrEnum):
+    RATE_LIMITED = "rate_limited"; OVERLOADED = "overloaded"; NETWORK = "network"
+    TIMEOUT = "timeout"; REJECTED = "rejected"; UNKNOWN = "unknown"
+
+RetryOutcome = Literal["recovered", "gave_up", "cancelled", "ended", "open"]
+
+@dataclass(frozen=True, slots=True)
+class RetryAttempt:
+    number: int; limit: int; delay_s: float; cause: RetryCause; status_code: int | None
+    reason: str; detail: str; at: float; quick_retries: int
+
+@dataclass(frozen=True, slots=True)
+class RetryEpisode:
+    attempts: tuple[RetryAttempt, ...]; trailing_quick_retries: int; outcome: RetryOutcome
+    cause: RetryCause; provider: str; status_code: int | None; started_at: float; ended_at: float
+    quick_retries: int      # property: provider-step retries of the whole episode
+    retries: int            # property: every retry event, of both loops
+    requests: int           # property: 1 + retries
+    elapsed_s: float        # property
+    worth_a_row: bool       # property: False for one retry that worked in under MIN_ROW_SECONDS
+
+class RetryFolder:
+    def __init__(self, *, provider: Callable[[], str] | None = None) -> None: ...
+    open: bool                                                   # property
+    def feed(self, event: ConversationEvent) -> tuple[ConversationEvent, ...]: ...
+    def pending(self, outcome: RetryOutcome, *, ended_at: float) -> RetryEpisode | None: ...
+    def close(self) -> tuple[ConversationEvent, ...]: ...
+    def reset(self) -> None: ...          # forget the open episode before a replay feeds it again
+
+def fold_retry_events(events: Iterable[ConversationEvent]) -> list[ConversationEvent]: ...
+def step_retry_text(retry_number: int, max_retries: int) -> str: ...  # the system event's text
+def is_retry_event(kind: str, payload: Mapping[str, object]) -> bool: ...
+def retry_cause(kind: str, payload: Mapping[str, object]) -> RetryCause: ...
+def closing_outcome(kind: str, payload: Mapping[str, object]) -> RetryOutcome | None: ...
+def retry_heading(cause: RetryCause, provider: str = "", status_code: int | None = None) -> str: ...
+def retry_state_text(cause, *, provider="", status_code=None, attempt=0, max_retries=0,
+                     quick_retries=0, sep="·") -> str: ...
+def summary_text(episode: RetryEpisode, *, sep: str = "·") -> str: ...
+def gave_up_phrase(episode: RetryEpisode) -> str: ...
+def attempt_lines(episode: RetryEpisode, *, sep: str = "·") -> tuple[str, ...]: ...
+def provider_message(detail: str, reason: str = "") -> str: ...
+def live_forms(notice: RetryNotice, *, sep: str = "·", ticking: bool = True) -> tuple[str, ...]: ...
+def retry_announcement(notice: RetryNotice) -> str: ...
+```
+
+PRD-277. A provider request is retried by lauren-ai's provider-step loop (a
+`system` event whose text is `step_retry_text(k, n)`) and by agenthicc's
+transport loop (`network_retry`, `provider_recovery_retry`). Each retry stays
+one durable event with the payload it always had. A **retry episode** is a run
+of those events up to the first event that says how it went
+(`closing_outcome`): `text`, `thinking_step`, `tool_complete`, `file_modified`,
+`subagent_pool_started`, `question_wait_started` or `retry_settled` recover
+it, `error` or a failed `turn_complete` give up, an interrupted
+`turn_complete` cancels it, and `user_message`, `turn_start` or
+`replay_separator` end it without an outcome. Any other event passes through
+and leaves it open. `RetryFolder.feed` returns the events to show in place of
+the one fed; a closed episode becomes one `retry_episode` event whose payload is
+`{"episode": RetryEpisode}`. The module is pure (no Rich, no I/O) and is
+imported only when a retry event or a `system` event first arrives.
+
+- **Cause.** `retry_cause` reads the event's HTTP status through
+  `status_failure_kind` (429 is a rate limit, 5xx overloaded, 408/504 a
+  timeout), then its stored `reason`; `provider_recovery_retry` is `rejected`.
+  `retry_heading` writes `Network issue` for a network error and nothing else.
+  A failed turn's `error` event supplies the provider's name and, for an
+  episode of provider-step retries alone, the cause.
+- **Counts.** `requests` is the first request plus one for each retry event of
+  either loop. A recovery's time runs from the first failure to the retry that
+  worked (its event's time plus its delay); any other outcome's runs to the
+  closing event.
+- **Scrollback.** `ScrollBufferAppender` folds in `_render_one`: retry events
+  print nothing, and the closing event is preceded by the episode's row
+  (`@register_renderer("retry_episode")`), with `attempt_lines` under it at the
+  `verbose` level. `network_retry` and `provider_recovery_retry` have no
+  renderer. A mounted appender queues `retry_settled` when
+  `ConversationStore.retry` returns to `None`, so a recovered episode's row is
+  printed when the provider answers; `unmount()` and `print_events()` print an
+  episode nothing closed. A `replay_separator` resets the fold (the replay
+  feeds an open episode's events again), `release(discard=True)` passes the
+  dropped events through the fold without printing, and
+  `retry_episode_open` says whether a row is still owed. The row's mark is
+  `Glyphs.retry` (`⟳`, `~` in ASCII).
+- **Live line.** `ConversationStore.retry: Signal[RetryNotice | None]` is the
+  running episode. `RetryNotice(cause, provider, status_code, attempt,
+  max_retries, quick_retries, seconds_left, next_try_at)`;
+  `begin_retry(attempt, max_retries, delay_s, *, cause, provider="",
+  status_code=None)` starts or updates it for a transport retry,
+  `begin_step_retry(delay_s, *, provider="")` counts a provider-step retry, and
+  `end_retry()` takes it down (the agent turn calls it at the first chunk of a
+  reply; `close_turn` calls it too). `tick()` counts `seconds_left` down to `0`
+  and keeps the notice while the request is out. `next_try_at` is the
+  wall-clock time the transport attempt's request was scheduled for, and a
+  provider-step retry leaves it. `running_rows.retry_row(state, notice, cols)`
+  draws the notice from `live_forms`: with animation, a countdown, then a ring
+  and `trying now`; with `reduced_motion` or `screen_reader`
+  (`ticking=False`), `next try at <time>` and no quick-retry count, so the row
+  changes only with the attempt. `StatusLine` reads `Retrying`; the `Announcer`
+  says `retry_announcement` once per attempt.
+- **Transcript view.** `LogIndex` classifies a retry line as `retry_episode`
+  and folds a run into one item: `LogIndex.episode_ends[item]` is where its last
+  retry line ends, and `LogIndex.revision` changes when an item already counted
+  reads differently. `SessionLogSource.event(item)` returns the folded event
+  (read with `session_log.load_transcript_span`), `can_expand` is true for it,
+  search matches its `plain_text`, and `SessionLogSource(...,
+  show_open_retries=False)` (the fullscreen pane) gives a running episode no
+  row. `TranscriptSource.revision()` invalidates the view's cached rows.
+  `FullscreenLayout(..., episode_running=...)` prints, when the pane is left,
+  an episode that was collecting when it began and has ended since.
+- **Agents hub and workers.** `agents_hub.detail.read_transcript` folds the
+  journal's tail, and a `retry_episode` is one `system` line with the
+  `RETRY_STATUS` (`⟳`) status; `peek_lines` adds a `retry` line when that line
+  is the transcript's last. `background.worker._WorkerReport.activity` is the
+  running retry's `retry_state_text`, else the report line. A subagent worker's
+  retry sets its own panel row's activity (`_WorkerProgress.retry_scheduled`)
+  and records nothing in the parent's transcript.
+- **Final failure.** The agent turn folds its own events (`AgentTurnRunner
+  ._retry_tally`) and passes `gave_up_phrase` of the open episode to
+  `failure_copy`; the `error` event carries the same time the phrase was
+  computed at, so the block and the episode's row count and time alike.
 
 ### Notice — `agenthicc.tui.workspace.notice`
 
@@ -2539,9 +2673,9 @@ A Rich renderable: the marker in the severity's token (`danger`, `warning`,
 actions in `accent`. `flush_left=True` uses the theme bullet and aligns all
 lines to the left edge. `literal=True` prints the title exactly (screen-reader
 announcements, BEAU-4). The scroll buffer's `error`, `system` (its optional
-`severity` payload field, default `info`), `announcement`, `tool_recovery`,
-`mcp_server_failure`, `network_retry` and `provider_recovery_retry` rows are
-notices; with `[ui] screen_reader` they use words. Transient notices:
+`severity` payload field, default `info`), `announcement`, `tool_recovery` and
+`mcp_server_failure` rows are notices; with `[ui] screen_reader` they use
+words, and so does a `retry_episode` row. Transient notices:
 `ConversationStore.notify(severity, text, *, duration=None) -> Notice` sets
 `ConversationStore.transient_notice: Signal[Notice | None]` for
 `TRANSIENT_NOTICE_S` (4.0 s) for the status line; they never reach the scroll
@@ -2874,7 +3008,6 @@ failed send keeps the form open, and Esc keeps its progress.
 def tool_verb(presentation: ToolPresentation) -> str: ...        # "Reading", "Running", "Editing"…
 def activity_text(verb: str, target: str) -> str: ...            # "Reading src/app.py"
 def waiting_reason(kind: str, tool_name: str, *, workspace_access: bool = False) -> str: ...
-def retry_text(attempt: int, max_retries: int, seconds_left: int) -> str: ...  # "Retrying (2/5) in 8s"
 
 # agenthicc.tui.turn_summary — what a turn did, written on turn_complete
 def summarize_turn(events: Iterable[ConversationEvent]) -> dict[str, object]: ...
@@ -2930,8 +3063,9 @@ class ShortcutsOverlay(Overlay): ...                    # /shortcuts, ? on an em
   `supports_hyperlinks()`; `PosixBackend` and `WindowsBackend` implement them.
 - **State segment.** `RunningTool.verb` carries the tool's verb; `StatusLine`
   reads `Reading src/app.py`, `Running npm test`, `Editing …`, `Working with N
-  agents`, `Retrying (2/5) in 8s` (`ConversationStore.begin_retry`, the `retry`
-  signal and `RetryNotice`) or `◆ Waiting for you · approve a command`. The
+  agents`, `Retrying` (while `ConversationStore.retry` holds a `RetryNotice`;
+  the live retry line says the rest, PRD-277) or `◆ Waiting for you · approve a
+  command`. The
   elapsed time shows after 3 s and `↓ 2.1k tokens` after 10 s
   (`ConversationStore.activity_tokens_out()`). The flower and the bold sweep
   over `Thinking` are unchanged; compaction keeps its own row (`running_rows`).

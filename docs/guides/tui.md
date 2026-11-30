@@ -92,7 +92,7 @@ of the top rule, and one status line follows.
   | editing or writing | `Editing src/app.py`, `Writing notes.md` |
   | a plugin or MCP tool | `Using <its operation word>` |
   | subagents are working | `Working with 2 agents` |
-  | a provider call failed and will be retried | `Retrying (2/5) in 8s` |
+  | a provider call failed and is being retried | `Retrying` (the [live retry line](#retries) says the rest) |
   | a dialog waits for you | `◆ Waiting for you · approve a command` |
 
   The elapsed time follows in `muted` after 3 s (`Running npm test · 12s`), and
@@ -370,11 +370,109 @@ heading are indented as child rows. A pool that does not fully succeed is
 labeled `Subagents Failed` and ends with one blank row before the next scrollback
 block.
 
-Transient provider failures use a structured retry notice rather than dumping
-the SDK exception representation into the transcript. The scroll buffer shows
-the retry number and delay, a short category such as `Request timed out` or
-`Provider temporarily unavailable`, and a bounded provider message when one is
-available. Full chained exception details remain at debug log level.
+### Retries
+
+A provider request that fails is retried by two loops: lauren-ai retries the
+provider step, and agenthicc's transport loop retries around it with a backoff.
+Every retry of either loop is recorded as an event, and the run of them from
+the first failure to its outcome is one **retry episode**. An episode is one
+line while it lasts and one row after, however many retries it took.
+
+While the episode runs, one row sits under the transcript, above the composer,
+and updates in place. The transcript does not grow:
+
+```text
+⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s
+⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · 4 quick retries · next try in 16s
+◜ Rate limited by openai (HTTP 429) · attempt 7 of 10 · trying now
+```
+
+- The wait counts down once a second. While the request is out, a ring turns
+  in place of the `⟳` mark and the row says `trying now`, until the provider's
+  reply begins to arrive. Both use the clock the live block already has; there
+  is no new timer.
+- `attempt 7 of 10` is the transport loop's retry and its limit
+  (`[execution] transport_max_retries`). `quick retries` counts the
+  provider-step retries inside the current attempt.
+- The heading is the failure's kind: `Rate limited by …` (HTTP 429),
+  `… is overloaded` (5xx), `… did not answer in time` (a timeout),
+  `Network issue reaching …` (a connection error, and only that),
+  `Request rejected by …` (a request the provider refused) and
+  `Request to … failed` when only the provider-step loop has retried, which
+  does not say why.
+- A narrow terminal drops fields in this order: the provider's name, the HTTP
+  status, the quick retries, the attempt. The wait stays.
+- With `reduced_motion` or `screen_reader` there is no ring, no countdown and
+  no quick-retry count: the row ends in the time the attempt's request was
+  scheduled for (`next try at 10:21:13 AM`), so it changes only when the
+  attempt does, and nothing is written to the terminal in between. Before the
+  first transport retry it reads `Request to openai failed · retrying`. A
+  screen reader hears each attempt once (`Rate limited by openai. Attempt 7 of
+  10.`).
+- The status line's state segment reads `Retrying` for as long as the row shows.
+- With the ASCII glyph set the mark is `~`.
+
+When the episode ends it leaves one row:
+
+```text
+ ⟳ Rate limited by openai · recovered after 3 retries (2m 41s)
+ ⟳ Rate limited by openai · gave up after 10 attempts (17m 15s, 121 requests)
+ ⟳ Rate limited by openai · stopped by you after 4 retries
+```
+
+| The episode… | The row says | Then |
+|---|---|---|
+| recovered: the provider answered | `recovered after N retries (time)` | the reply |
+| gave up: the turn failed | `gave up after N attempts (time, R requests)` | the [failure block](#turn-failures), which states the same count |
+| was stopped: Esc or Ctrl+C | `stopped by you after N retries` | `✾ Interrupted after …` |
+| has no outcome in the log (the session ended) | `ended after N retries` | |
+
+`R requests` is the first request and one more for every retry of either loop,
+counted from the events. One retry that worked in under five seconds leaves no
+row. The time of a recovery runs from the first failure to the retry that
+worked.
+
+The per-attempt detail is one step away. `/details verbose` prints each attempt
+under the row, and in the [transcript view](#the-transcript-view) the episode
+is one item that Enter expands:
+
+```text
+ ⟳ Rate limited by openai · gave up after 2 attempts (1m 58s, 11 requests)
+  └ 5:04:43 AM  attempt 1 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate limit reached
+  └ 5:05:23 AM  attempt 2 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate limit reached
+  └ last try · 4 quick retries
+  └ provider said: You've exceeded your current quota, please check your plan.
+```
+
+The provider's own message is shown whole on that last line, cut with an
+ellipsis when the row is narrow, or not at all: a one-word fragment is never
+shown. Full chained exception details remain at debug log level.
+
+The same folding applies wherever a transcript is drawn: a resumed session's
+replay, the transcript view, the fullscreen pane (which leaves a running
+episode to the live row), and the agents hub. The hub's detail transcript
+shows the row, its peek panel adds a `retry` line while the episode is the
+newest thing in the transcript, and its Activity column shows where a running
+session's episode stands (`Rate limited by openai (HTTP 429) · attempt 2 of
+5`). A subagent worker's retries show on its own panel row
+(`Rate limited (HTTP 429) · attempt 1 of 2`) and never in the parent's
+transcript.
+
+Two things follow from folding at draw time. A recovered episode's row is
+printed in the scroll buffer when the provider's reply begins; the transcript
+view and the fullscreen pane read the log, where the reply's first event is
+written when the reply is whole, so the row appears there a little later. And
+a resumed session whose log ends in the middle of an episode shows `ended
+after N retries` when the next message is sent; a session that closes while
+one is running prints where it stood (`attempt k of n`).
+
+The events are unchanged. `network_retry`, `provider_recovery_retry` and the
+provider-step `system` text are written to the session log one per retry, and
+the kernel still receives `TransportRetryScheduled` and
+`ProviderRecoveryRetryScheduled`. Folding happens when a transcript is drawn, so
+a log written by an older release folds the same way; such a log does not name
+the provider of an episode that recovered, because only a failed turn's `error`
+event stores it. Headless and background output emit the events as before.
 
 ### Compaction
 
@@ -545,7 +643,7 @@ prefixes, tested against the installed SDKs.
 |---|---|---|
 | `missing_credentials` | No API key for anthropic. | Set ANTHROPIC_API_KEY, or run /model to switch provider. |
 | `rejected_credentials` | anthropic rejected the API key (profile work). | Check the key, or run /model to switch provider. |
-| `rate_limited` | Rate limited by anthropic; retried 3 times. | Wait 40 s, then send the message again. |
+| `rate_limited` | Rate limited by anthropic. | Wait 40 s, then send the message again. |
 | `overloaded` | anthropic is overloaded. | Send the message again to retry. |
 | `context_too_long` | The conversation is longer than opus-4.8's context. | Run /compact, then send the message again. |
 | `model_not_found` | anthropic has no model named claude-x. | Run /model to choose another model. |
@@ -556,6 +654,12 @@ prefixes, tested against the installed SDKs.
 | `internal` | The turn failed unexpectedly (TypeError). | Run /logs to see the diagnostics log at ~/.agenthicc/logs/<session>.log. |
 
 An event from an older log has no `kind` and renders its stored message.
+
+A failure that was retried first says so in its message, whatever its kind:
+`Rate limited by openai; gave up after 10 attempts over 17m 15s (121
+requests).` The attempts and requests are those of the
+[retry episode](#retries) the failure ended, counted from its events, so the
+block and the episode's row agree. The action is unchanged.
 
 ### Diagnostics log
 
@@ -1201,7 +1305,7 @@ prompt, the cursor and the history are exactly as they were when you leave:
   | `↑` `↓`, `j` `k`, PgUp/PgDn, Home/End (`g`/`G`) | move between items |
   | `[` `]` | previous and next user turn |
   | `{` `}` | previous and next failure, approval problem or error |
-  | Enter | expand or collapse the tool's full output, diff or arguments (up to 64 KiB, then "output truncated at 64 KiB") |
+  | Enter | expand or collapse the tool's full output, diff or arguments (up to 64 KiB, then "output truncated at 64 KiB"); on a [retry episode](#retries), each of its attempts |
   | `/` | search; Enter runs it |
   | `n` `N` | next and previous hit (hits are highlighted in `accent`) |
   | `y` | copy the item's plain text |

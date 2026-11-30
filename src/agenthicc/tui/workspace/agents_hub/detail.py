@@ -18,6 +18,7 @@ from agenthicc.background.model import BackgroundSession, SessionStatus
 from agenthicc.background.vocabulary import report_sentence
 
 __all__ = [
+    "RETRY_STATUS",
     "SESSION_ROLE",
     "SUBAGENT_ROLE",
     "TERMINAL_ROLE",
@@ -147,6 +148,8 @@ _SUBAGENT_EVENTS = frozenset(
     }
 )
 SUBAGENT_ROLE = "subagents"
+#: The status glyph of a retry episode's line (PRD-277); the peek looks for it.
+RETRY_STATUS = "⟳"
 #: The role of a background terminal's notice; it fits the transcript's role column.
 TERMINAL_ROLE = "terminals"
 #: The role of a message another session sent; it fits the transcript's role column.
@@ -315,6 +318,14 @@ def transcript_line(kind: str, payload: dict[str, object]) -> TranscriptLine | N
     if kind == "system":
         text = _message_text(_payload_text(payload, "text"))
         return TranscriptLine("system", text) if text else None
+    if kind == "retry_episode":
+        # The retries of one episode, folded by ``read_transcript`` (PRD-277): the
+        # same row the scrollback leaves, or where a running one stands.
+        from agenthicc.tui.retry_episode import RetryEpisode, summary_text
+
+        episode = payload.get("episode")
+        if isinstance(episode, RetryEpisode):
+            return TranscriptLine("system", summary_text(episode), RETRY_STATUS)
     return None
 
 
@@ -324,8 +335,12 @@ def read_transcript(
     """The last *limit* transcript lines from the journal's bounded tail, redacted.
 
     Only the final *tail_bytes* of the journal are read (AGX-07 §5.6), so the
-    cost does not grow with the journal.
+    cost does not grow with the journal. The retry events of one episode are
+    one line, as in the scrollback (PRD-277); a running session's last line is
+    where its episode stands.
     """
+    from agenthicc.tui.conversation_store import ConversationEvent
+    from agenthicc.tui.retry_episode import fold_retry_events
     from agenthicc.tui.runtime.session_export import _Redactor
 
     try:
@@ -341,7 +356,7 @@ def read_transcript(
         _partial, separator, remainder = raw.partition(b"\n")
         raw = remainder if separator else b""
     redactor = _Redactor()
-    lines: list[TranscriptLine] = []
+    events: list[ConversationEvent] = []
     for record_text in raw.decode("utf-8", errors="replace").splitlines():
         try:
             record = json.loads(record_text)
@@ -350,9 +365,22 @@ def read_transcript(
         if not isinstance(record, dict):
             continue
         payload = record.get("payload")
-        line = transcript_line(
-            str(record.get("kind", "")), payload if isinstance(payload, dict) else {}
+        stamp = record.get("timestamp")
+        events.append(
+            ConversationEvent(
+                event_id="",
+                kind=str(record.get("kind", "")),
+                payload=payload if isinstance(payload, dict) else {},
+                timestamp=(
+                    float(stamp)
+                    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+                    else 0.0
+                ),
+            )
         )
+    lines: list[TranscriptLine] = []
+    for event in fold_retry_events(events):
+        line = transcript_line(event.kind, event.payload)
         if line is None:
             continue
         safe = str(redactor.value(line.text, "text"))

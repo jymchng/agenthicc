@@ -2,9 +2,10 @@
 
 With ``[ui] screen_reader = true`` the live block does not animate, and every
 change a sighted user would notice in it — the agent starting or finishing,
-a tool running, a prompt waiting for approval, a notification, a status-line
-notice ("Done: Copied", TUX-08), a mode switch — is also printed once, as a
-sentence, in the scroll buffer, where a screen reader reads it in order.
+a tool running, a provider request being retried, a prompt waiting for
+approval, a notification, a status-line notice ("Done: Copied", TUX-08), a
+mode switch — is also printed once, as a sentence, in the scroll buffer, where
+a screen reader reads it in order.
 Announcements are presentation only: they are not written to the session's
 event log.
 
@@ -52,6 +53,7 @@ class Announcer:
             (self._state.pending_approval, self._on_approval),
             (conv.notification, self._on_notification),
             (conv.compaction_active, self._on_compaction),
+            (conv.retry, self._on_retry),
             (conv.handoff_pending, self._on_handoff_pending),
             (conv.transient_notice, self._on_transient_notice),
             (self._state.active_mode, self._on_mode),
@@ -100,6 +102,17 @@ class Announcer:
         # The result is a notice row, which a screen reader reads as "Done: ...".
         active = self._state.conversation.compaction_active()
         self._say("compaction", "Refreshing context." if active else "")
+
+    def _on_retry(self) -> None:
+        # Once per attempt: the countdown changes the notice, not the sentence.
+        # The outcome is a notice row in the transcript ("Note: ... recovered").
+        notice = self._state.conversation.retry()
+        if notice is None:
+            self._say("retry", "")
+            return
+        from agenthicc.tui.retry_episode import retry_announcement
+
+        self._say("retry", retry_announcement(notice))
 
     def _on_handoff_pending(self) -> None:
         pending = self._state.conversation.handoff_pending()

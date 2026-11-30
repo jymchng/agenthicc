@@ -1218,6 +1218,27 @@ class _WorkerProgress:
             TranscriptEvent("text", time.time(), text=text, attempt=self.attempt),
         )
 
+    def retry_scheduled(
+        self, kind: str, attempt: int, max_retries: int, exc: BaseException
+    ) -> None:
+        """Say on the worker's own panel row that its provider request is retried.
+
+        A worker's retries never enter the parent's transcript (PRD-277). The
+        row says what failed and which attempt this is, until the worker's next
+        tool call or message replaces it.
+        """
+        from agenthicc.runners.agent_turn import _http_status_code, _network_retry_reason
+        from agenthicc.tui.retry_episode import retry_cause, retry_state_text
+
+        status = _http_status_code(exc)
+        cause = retry_cause(kind, {"reason": _network_retry_reason(exc), "status_code": status})
+        self._pool._update(
+            self.worker_id,
+            activity=retry_state_text(
+                cause, status_code=status, attempt=attempt, max_retries=max_retries
+            ),
+        )
+
     def usage(self, tokens: int) -> None:
         # Counted for the panel and the report; never limited (no token budget).
         self._tokens += max(0, tokens)
@@ -2508,10 +2529,19 @@ class SubagentWorker:
             if self._retry_config is not None:
                 from agenthicc.runners.retry import run_with_transport_retry
 
+                def _retry_noted(kind: str) -> Callable[[int, int, float, BaseException], None]:
+                    def note(attempt: int, limit: int, _delay: float, exc: BaseException) -> None:
+                        if progress is not None:
+                            progress.retry_scheduled(kind, attempt, limit, exc)
+
+                    return note
+
                 await run_with_transport_retry(
                     lambda: _do_run(message),
                     config=self._retry_config,
                     memory=memory,
+                    on_retry=_retry_noted("network_retry"),
+                    on_irrecoverable_retry=_retry_noted("provider_recovery_retry"),
                 )
             else:
                 await _do_run(message)

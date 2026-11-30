@@ -106,6 +106,12 @@ is how it is kept out of the parent's notices and Ctrl+B offer.
 ## Failure and retry
 
 - `runners/retry.py` retries transport errors with scoped memory recovery.
+- Each retry is one durable conversation event (`network_retry`,
+  `provider_recovery_retry`, and the `system` text of a lauren-ai provider-step
+  retry). `tui/retry_episode.py` folds a run of them into one retry episode when
+  a transcript is drawn, and the turn folds its own to count the attempts and
+  requests its final failure states. The live line is the store's `retry`
+  signal (`ConversationStore.begin_retry`, `begin_step_retry`, `end_retry`).
 - `runners/failure_kinds.py` classifies a turn or provider error and supplies
   the copy the user reads.
 - Cancellation is propagated through the whole provider and tool loop

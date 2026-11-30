@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from agenthicc.runners.session_lease import SessionOwnerLease
     from agenthicc.runners.run_coordinator import ResumePlan
     from agenthicc.runners.usage_ledger import UsageSnapshot
-    from agenthicc.tui.conversation_store import ConversationEvent
+    from agenthicc.tui.conversation_store import ConversationEvent, RetryNotice
     from agenthicc.workflows.registry import WorkflowRegistry
 
 
@@ -205,12 +205,27 @@ class _WorkerReport:
 
     def __init__(self, session: BackgroundSession) -> None:
         self.line = ""
+        #: Where a running retry episode stands; it is the activity while it lasts.
+        self.retrying = ""
         self._usage = (session.tokens_in, session.tokens_out, session.cost_usd)
         self._recorded_usage = self._usage
 
+    @property
+    def activity(self) -> str:
+        """What the Activity column shows: a running retry, else the report line."""
+        return self.retrying or self.line
+
     def bind(self, session: SessionContext) -> Callable[[], None]:
-        """Follow *session*'s messages and usage; return the unsubscribe."""
-        unsubscribes = [session.app_state.conversation.on_event(self.observe_event)]
+        """Follow *session*'s messages, retries and usage; return the unsubscribe."""
+        conversation = session.app_state.conversation
+
+        def observe_retry() -> None:
+            self.observe_retry(conversation.retry())
+
+        unsubscribes = [
+            conversation.on_event(self.observe_event),
+            conversation.retry.subscribe(observe_retry),
+        ]
         ledger = session.usage_ledger
         if ledger is not None:
             self.observe_usage(ledger.completed_snapshot())
@@ -221,6 +236,22 @@ class _WorkerReport:
                 unsubscribe()
 
         return unbind
+
+    def observe_retry(self, notice: RetryNotice | None) -> None:
+        """Keep where the session's retry episode stands, or clear it (PRD-277)."""
+        if notice is None:
+            self.retrying = ""
+            return
+        from agenthicc.tui.retry_episode import retry_state_text
+
+        self.retrying = retry_state_text(
+            notice.cause,
+            provider=notice.provider,
+            status_code=notice.status_code,
+            attempt=notice.attempt,
+            max_retries=notice.max_retries,
+            quick_retries=notice.quick_retries,
+        )
 
     def observe_event(self, event: ConversationEvent) -> None:
         if event.kind != "text":
@@ -1886,7 +1917,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
                         request.session_id,
                         lease_token=lease,
                         attempt=claimed_attempt,
-                        activity=report.line or "Worker active",
+                        activity=report.activity or "Worker active",
                         tokens_in=usage[0] if usage else None,
                         tokens_out=usage[1] if usage else None,
                         cost_usd=usage[2] if usage else None,

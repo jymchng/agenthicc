@@ -8,6 +8,10 @@ the byte range a page of events is loaded from. The index only ever grows, and
 :meth:`LogIndex.scan` picks up where the last one stopped, so a log that is
 still being written is followed cheaply.
 
+The retry events of one episode are one item (PRD-277): the item starts at the
+episode's first retry line, and :attr:`LogIndex.episode_ends` says where its
+last one ends. The lines after the first are part of it and are not items.
+
 Reading and searching are meant for a worker thread. Both check a cancel event
 between chunks, and every chunk is a handful of C-level ``bytes`` operations, so
 the event loop is never held for more than a millisecond or two, even on a log
@@ -30,6 +34,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from agenthicc.tui.retry_episode import (
+    RETRY_EPISODE_KIND,
+    STEP_RETRY_BYTES,
+    TRANSPORT_RETRY_KINDS,
+    closing_outcome,
+    is_retry_event,
+)
 from agenthicc.tui.transcript.text import matches, plain_text
 from agenthicc.tui.workspace.appender import has_renderer
 
@@ -40,6 +51,7 @@ __all__ = [
     "LogFormat",
     "LogIndex",
     "SearchJob",
+    "is_retry_line",
 ]
 
 #: Bytes read at a time while scanning and searching.
@@ -105,11 +117,26 @@ class LogFormat:
     complete: Callable[[bytes], bool]
 
 
+def _is_step_retry(line: bytes) -> bool:
+    """Whether a ``system`` line records a provider-step retry (read only when it may)."""
+    if STEP_RETRY_BYTES.search(line) is None:
+        return False
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    payload = record.get("payload") if isinstance(record, dict) else None
+    return isinstance(payload, dict) and is_retry_event("system", payload)
+
+
 def _classify_event(line: bytes) -> tuple[str, bool] | None:
     found = _KIND.search(line, 0, _HEAD_BYTES)
     if found is None:
         return None
     kind = found.group(1).decode("ascii", "replace")
+    if kind in TRANSPORT_RETRY_KINDS or (kind == "system" and _is_step_retry(line)):
+        # One retry of an episode; the index folds the run into one item.
+        return RETRY_EPISODE_KIND, False
     if not has_renderer(kind):
         return None
     if kind == "tool_complete":
@@ -149,6 +176,11 @@ def _classify_text(line: bytes) -> tuple[str, bool] | None:
 
 def _text_line(line: bytes) -> str | None:
     return line.decode("utf-8", "replace")
+
+
+def is_retry_line(line: bytes) -> bool:
+    """Whether a raw event line is one retry of an episode (its item is the episode)."""
+    return _classify_event(line) == (RETRY_EPISODE_KIND, False)
 
 
 EVENT_FORMAT = LogFormat(_classify_event, _event_text, _json_complete)
@@ -194,6 +226,13 @@ class LogIndex:
         self.attention_items: array[int] = array("I")
         #: Items fully published; readers use this, never ``len(starts)``.
         self.count = 0
+        #: A retry-episode item → the offset its last retry line ends at.
+        self.episode_ends: dict[int, int] = {}
+        #: Changes when an item already counted reads differently: its episode
+        #: grew, or the event that says how it ended arrived.
+        self.revision = 0
+        #: The episode still collecting retry lines, or -1.
+        self._episode = -1
         self._scanned = 0
         self._lock = threading.Lock()
 
@@ -246,6 +285,9 @@ class LogIndex:
         self.turn_items = array("I")
         self.attention_items = array("I")
         self.count = 0
+        self.episode_ends = {}
+        self.revision += 1
+        self._episode = -1
         self._scanned = 0
 
     def _read(
@@ -296,6 +338,19 @@ class LogIndex:
         if found is None:
             return
         kind, attention = found
+        if kind == RETRY_EPISODE_KIND:
+            if self._episode >= 0:
+                # The episode's item is counted already: it grows over this line.
+                self.episode_ends[self._episode] = end
+                self.revision += 1
+                return
+            self._episode = len(self.starts)
+            self.episode_ends[self._episode] = end
+        elif self._episode >= 0 and closing_outcome(kind, {}) is not None:
+            # This event says how the episode went, so its row reads differently.
+            # An event that says nothing leaves the episode collecting.
+            self._episode = -1
+            self.revision += 1
         kind_id = self._kind_index.get(kind)
         if kind_id is None:
             kind_id = len(self.kind_names)
