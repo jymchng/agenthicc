@@ -26,11 +26,11 @@ never wired. Nothing here is implemented; every PRD is `Proposed`.
 | [UXR-05](UXR-05-chrome-that-stays-true.md) | Chrome that stays true (banner, modes, title, exit, resize) | P1 | UXR-02 (confirmations) | 6 | 3 |
 | [UXR-06](UXR-06-failed-provider-calls-say-why.md) | A failed provider call says why and when it stops | P1 | UXR-04 (hint wording) | 4 | 3 |
 | [UXR-07](UXR-07-the-resumed-session-says-where-you-are.md) | A resumed session says where you are | P1 | UXR-03 (block split), UXR-04 (run label) | 6 | 2 |
-| [UXR-08](UXR-08-start-up-and-terminals-it-cannot-serve.md) | Start-up says what it is doing and says no to terminals it cannot serve | P1 | UXR-02 | 6 | 3 |
+| [UXR-08](UXR-08-start-up-and-terminals-it-cannot-serve.md) | Start-up says what it is doing and says no to terminals it cannot serve | P1 | UXR-02 | 7 | 3 |
 | [UXR-09](UXR-09-tool-rows-and-approvals-tell-the-truth.md) | Tool rows and approvals tell the truth | P2 | none | 5 | 1 |
 | [UXR-10](UXR-10-use-the-screen-and-take-the-session-with-you.md) | Use the whole screen; take the session with you | P2 | UXR-07 (shared truncation) | 5 | 2 |
 
-Totals: 44 observations VERIFIED on screen, 17 LEAD (suspected from source,
+Totals: 45 observations VERIFIED on screen, 17 LEAD (suspected from source,
 each with the step that would confirm it). The series holds ten PRDs, so the
 repository's rule of keeping the newest ten per series prunes nothing.
 
@@ -151,7 +151,7 @@ proposed again:
 | Open-session refusal: one line of pid and reason | VERIFIED | UXR-07 §1.6 |
 | First turn shows `Idle` for ten seconds | VERIFIED | UXR-08 §1.1 |
 | `Skill discovery:` line above the header, path wrapped mid-word | VERIFIED | UXR-08 §1.2 |
-| ASCII locale crashes the UI; catch-all error without detail | VERIFIED | UXR-08 §1.4-1.5 |
+| ASCII locale crashes the UI and strands the controller; catch-all error without detail | VERIFIED | UXR-08 §1.4-1.5 |
 | Piped stdin or stdout starts the TUI and exits 0 | VERIFIED | UXR-08 §1.6 |
 | Denied call looks like a success; approval wait counted as run time | VERIFIED | UXR-09 §1.1-1.2 |
 | Dialog for an invalid or no-op call; four verbs for one action | VERIFIED | UXR-09 §1.3-1.5 |

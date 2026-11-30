@@ -10,7 +10,7 @@ tags: [tui, startup, terminal, locale, accessibility]
 
 # UXR-08: Start-up says what it is doing, and says no to terminals it cannot serve
 
-Priority P1. Evidence: 6 VERIFIED, 3 LEAD. Independent; §1.4 and §1.5 (a crash
+Priority P1. Evidence: 7 VERIFIED, 3 LEAD. Independent; §1.4 and §1.5 (a crash
 and a silent exit) are the urgent part.
 
 ## 1. Problem and evidence
@@ -89,6 +89,16 @@ process, whose encoding is UTF-8; the display process, whose encoding is ASCII,
 never takes part. The ASCII glyph set cannot work in the one place it is meant
 for. (Python 3.14's default locale coercion hides this in a casual test; the
 flags above are needed to reproduce.)
+
+The crash also strands the other half of the session. Twelve minutes after the
+run above, `ps` still listed its controller process
+(`python -m agenthicc.runners.hosted_session`) using about 75% of a core, with no
+terminal attached, until it was stopped by hand (seen once, in the wrapper run
+that produced the traceback). The display process died; nothing told the
+controller, which still held the session lease (a resume would be refused,
+UXR-07 §1.6). The fix therefore has two parts: a display that cannot crash on
+its encoding, and a controller that exits when its display connection closes
+without a detach (FR-4 and FR-7).
 
 ### 1.5 The catch-all error says nothing (VERIFIED)
 
@@ -178,7 +188,12 @@ tmux with the default prefix: Ctrl+B does not reach the app.
   and the path, and honours `--debug` by printing the traceback.
 - FR-6. `Esc` on the directory prompt adds one muted row under the header:
   `Directory not confirmed; asking again next time.` plus the limits, if any.
-- FR-7. Tips are filtered through the keymap and the multiplexer detection
+- FR-7. The controller treats the loss of its display connection through any
+  path other than an explicit detach as a shutdown request: it persists the
+  session, releases the lease and exits within 5 s (`runners/hosted_session.py`,
+  `_run_controller`). A session meant to outlive its terminal is detached with
+  `/background`.
+- FR-8. Tips are filtered through the keymap and the multiplexer detection
   (`tui/suggestions.py`): a tip for a key known to be intercepted is not shown.
 
 ## 6. Non-functional requirements
@@ -206,7 +221,8 @@ tmux with the default prefix: Ctrl+B does not reach the app.
 4. With `LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0` the UI starts, uses ASCII
    glyphs and completes a turn.
 5. A forced start-up exception prints its type and a log path, and the log
-   contains the traceback.
+   contains the traceback; after a forced display crash no controller process
+   remains after 5 s and the lease is released.
 6. `Esc` on the directory prompt leaves the one-row statement.
 7. Tips under `TMUX` with the default prefix never name Ctrl+B.
 
