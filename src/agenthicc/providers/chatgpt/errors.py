@@ -13,7 +13,6 @@ from typing import Final
 
 __all__ = [
     "ChatGPTAuthError",
-    "ChatGPTExtraMissingError",
     "ChatGPTLoginError",
     "ChatGPTPersistError",
     "ChatGPTPlanError",
@@ -42,17 +41,6 @@ class ChatGPTAuthError(Exception):
         super().__init__(bounded(message))
         #: OpenAI's error code (``invalid_grant``, ...) or an agenthicc one; may be empty.
         self.code = code
-
-
-class ChatGPTExtraMissingError(ChatGPTAuthError):
-    """The optional ``chatgpt`` extra (PyJWT) is not installed; login fails closed."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "Verifying the ChatGPT ID token needs the chatgpt extra. "
-            "Run: pip install 'agenthicc[chatgpt]'",
-            code="extra_missing",
-        )
 
 
 class ChatGPTLoginError(ChatGPTAuthError):

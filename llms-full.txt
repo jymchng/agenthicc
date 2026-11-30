@@ -8267,8 +8267,8 @@ default model, and `ChatGPTCredentials.access_token` as the `ApiKeyProvider` lau
 before every request. The live Phase 0 probe (2026-11-30, PRD-268 section 17.5) passed, so
 `providers.chatgpt.gate.PHASE_0_GATE_PASSED` is true. Nothing in this package is exported from `agenthicc`; every
 module is imported only by the command or check that uses it, so another provider's
-session loads none of it. The optional extra `agenthicc[chatgpt]` (`PyJWT[crypto]`) is
-needed only to verify the ID token at sign-in.
+session loads none of it. PyJWT (`PyJWT[crypto]`, a base dependency) is
+imported only to verify the ID token at sign-in.
 
 ```python
 # agenthicc.providers.chatgpt.store
@@ -8322,7 +8322,7 @@ def chatgpt_status(store: ChatGPTStore) -> ChatGPTStatus
 def background_consent_granted(store: ChatGPTStore) -> bool
 
 # agenthicc.providers.chatgpt.errors
-ChatGPTAuthError  # base: ChatGPTExtraMissingError, ChatGPTLoginError, ChatGPTStoreError,
+ChatGPTAuthError  # base: ChatGPTLoginError, ChatGPTStoreError,
                   # ChatGPTPersistError, ChatGPTReauthenticationRequired, ChatGPTRefreshError
 class ChatGPTPlanError(Exception):               # a failed plan request, typed for the retry code
     kind: str       # a FailureKind value, or "" for the generic classification

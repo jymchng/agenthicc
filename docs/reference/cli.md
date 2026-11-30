@@ -110,7 +110,7 @@ help string the command registers.
 | `login` | Authenticate with agenthicc.ai (agenthicc.ai account) |
 | `logout` | Log out and revoke stored tokens (agenthicc.ai account) |
 | `whoami` | Show the currently authenticated user (agenthicc.ai account) |
-| `provider login chatgpt [--no-browser] [--new-account] [--allow-background]` | Sign in with ChatGPT for plan usage (PRD-268). Needs `agenthicc[chatgpt]`. Ends by listing the account's models and how to select `chatgpt`; `--allow-background` records the background-use consent OpenAI's terms require (detached runs, schedules, `/loop` and `--headless` refuse without it). See the [guide](../guides/chatgpt-plan.md) |
+| `provider login chatgpt [--no-browser] [--new-account] [--allow-background]` | Sign in with ChatGPT for plan usage (PRD-268). Ends by listing the account's models and how to select `chatgpt`; `--allow-background` records the background-use consent OpenAI's terms require (detached runs, schedules, `/loop` and `--headless` refuse without it). See the [guide](../guides/chatgpt-plan.md) |
 | `provider logout chatgpt [--all]` | Revoke and clear the saved ChatGPT sign-in; keeps the client id and host id, and says when OpenAI did not confirm the revocation |
 | `provider status [PROVIDER]` | Show where PROVIDER's credential comes from (default: the active provider): its kind and source, never a token. `provider status chatgpt` shows the ChatGPT plan sign-in state, account, background-use answer and the usage-management link |
 | `config show` | Print the merged effective configuration |

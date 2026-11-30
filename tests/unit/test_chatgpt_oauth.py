@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from agenthicc.providers.chatgpt import oauth
-from agenthicc.providers.chatgpt.errors import ChatGPTExtraMissingError, ChatGPTLoginError
+from agenthicc.providers.chatgpt.errors import ChatGPTLoginError
 from tests.chatgpt_fake_server import FakeSIWC, fake_siwc  # noqa: F401
 
 pytestmark = pytest.mark.unit
@@ -269,24 +268,6 @@ async def test_prd268_an_unknown_key_id_refetches_once_then_fails(
             token, endpoints=endpoints, client_id="oaiapp_1", nonce="n", jwks=cache
         )
     assert cache.fetches == 2
-
-
-async def test_prd268_without_the_extra_verification_fails_closed(
-    fake_siwc: FakeSIWC,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    endpoints = oauth.ChatGPTEndpoints.for_issuer(fake_siwc.issuer)
-    token = fake_siwc.id_token(client_id="oaiapp_1", nonce="n")
-    monkeypatch.setitem(sys.modules, "jwt", None)
-    with pytest.raises(ChatGPTExtraMissingError) as raised:
-        await oauth.verify_id_token(
-            token,
-            endpoints=endpoints,
-            client_id="oaiapp_1",
-            nonce="n",
-            jwks=oauth.JwksCache(endpoints.jwks),
-        )
-    assert "agenthicc[chatgpt]" in str(raised.value)
 
 
 async def test_prd268_revocation_endpoint_is_discovered_on_the_issuers_origin(

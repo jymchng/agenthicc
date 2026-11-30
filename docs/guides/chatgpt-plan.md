@@ -17,7 +17,6 @@ route and is always your explicit choice.
 ## Quick start
 
 ```bash
-pip install 'agenthicc[chatgpt]'         # the ID-token check needs PyJWT
 agenthicc provider login chatgpt         # browser sign-in, then your models are listed
 agenthicc                                # then /model, and pick one of your models
 ```
@@ -67,8 +66,7 @@ agenthicc provider status [PROVIDER]
   also accepts the final callback address pasted back (an agenthicc addition that OpenAI's
   pages do not describe, and not yet tried on a real account). `--new-account` registers a
   new client instead of reauthorizing the saved one. The ID token is verified against
-  OpenAI's published signing keys, which needs the optional extra
-  (`pip install 'agenthicc[chatgpt]'`); without it, login fails closed. A sign-in that did
+  OpenAI's published signing keys (PyJWT, installed with agenthicc); a token that does not verify fails closed. A sign-in that did
   not grant plan usage is reported and leaves plan usage off.
 - `logout` posts the refresh token to the revocation endpoint, retries with bounded
   backoff, then clears the access, refresh and ID tokens locally whatever the answer. The
