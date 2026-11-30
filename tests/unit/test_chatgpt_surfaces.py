@@ -154,7 +154,7 @@ def test_prd268_status_shows_the_account_and_the_usage_link(
 def test_prd268_floor_matches_the_release_with_the_transport() -> None:
     dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     (declared,) = [item for item in dependencies if item.startswith("lauren-ai")]
-    assert declared.replace(" ", "") == "lauren-ai[anthropic,openai,ollama,litellm]>=1.8.0,<2"
+    assert declared.replace(" ", "") == "lauren-ai[anthropic,openai,ollama,litellm]>=1.8.1,<2"
     # agenthicc carries no private copy of the transport and pins no openai SDK of its own.
     assert not [item for item in dependencies if item.replace(" ", "").startswith("openai")]
     from lauren_ai import OpenAIResponsesTransport, ResponsesOptions
