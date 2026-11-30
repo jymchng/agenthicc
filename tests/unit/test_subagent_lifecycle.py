@@ -662,7 +662,6 @@ async def test_the_parent_model_stops_one_worker_of_a_running_pool(tmp_path: Pat
                     {"type": "researcher", "task": "second"},
                 ],
                 max_concurrent=2,
-                timeout_s=30,
             )
         pool_id = receipt["pool_id"]
         await asyncio.sleep(0.05)
@@ -741,8 +740,8 @@ async def test_an_older_pool_stays_retryable_after_a_newer_one_finishes(tmp_path
     )
     tools = _control_tools(spawn)
     try:
-        first = await spawn(tasks=[{"type": "researcher", "task": "a"}], timeout_s=30)  # type: ignore[operator]
-        second = await spawn(tasks=[{"type": "researcher", "task": "b"}], timeout_s=30)  # type: ignore[operator]
+        first = await spawn(tasks=[{"type": "researcher", "task": "a"}])  # type: ignore[operator]
+        second = await spawn(tasks=[{"type": "researcher", "task": "b"}])  # type: ignore[operator]
         assert first["failed"] == 1 and second["ok"] is True
 
         transport.provider_down = False
@@ -783,7 +782,7 @@ async def test_a_pool_that_fails_at_once_reports_failure_not_a_clarification(
     )
     try:
         for _ in range(3):
-            result = await spawn(tasks=[{"type": "researcher", "task": "a"}], timeout_s=30)  # type: ignore[operator]
+            result = await spawn(tasks=[{"type": "researcher", "task": "a"}])  # type: ignore[operator]
             assert result["status"] != "awaiting_clarification"
             assert result["failed"] == 1 and result["ok"] is False
     finally:

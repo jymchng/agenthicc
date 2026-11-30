@@ -109,7 +109,7 @@ async def _spawn(
     )
     token = set_current_workspace_access(policy)
     try:
-        return await spawn(tasks=tasks, max_concurrent=4, timeout_s=60)  # type: ignore[no-any-return]
+        return await spawn(tasks=tasks, max_concurrent=4)  # type: ignore[no-any-return]
     finally:
         reset_current_workspace_access(token)
 
@@ -407,7 +407,7 @@ async def test_the_worker_event_carries_the_integration_outcome(repo: Path) -> N
     )
     token = set_current_workspace_access(policy)
     try:
-        await spawn(tasks=_two_implementers(), max_concurrent=2, timeout_s=60)
+        await spawn(tasks=_two_implementers(), max_concurrent=2)
     finally:
         reset_current_workspace_access(token)
 

@@ -85,7 +85,7 @@ async def _spawn(
     )
     token = set_current_workspace_access(policy)
     try:
-        return await spawn(tasks=[{"type": agent_type, "task": task}], timeout_s=30)  # type: ignore[no-any-return]
+        return await spawn(tasks=[{"type": agent_type, "task": task}])  # type: ignore[no-any-return]
     finally:
         reset_current_workspace_access(token)
 
@@ -543,7 +543,7 @@ async def test_all_roles_inherit_project_tools(tmp_path: Path) -> None:
         )
         token = set_current_workspace_access(policy)
         try:
-            await spawn(tasks=[{"type": agent_type, "task": "Do it."}], timeout_s=30)
+            await spawn(tasks=[{"type": agent_type, "task": "Do it."}])
         finally:
             reset_current_workspace_access(token)
 
@@ -598,7 +598,7 @@ async def test_a_working_role_does_not_inherit_the_parents_control_plane(
     )
     token = set_current_workspace_access(policy)
     try:
-        await spawn(tasks=[{"type": "documenter", "task": "Do it."}], timeout_s=30)
+        await spawn(tasks=[{"type": "documenter", "task": "Do it."}])
     finally:
         reset_current_workspace_access(token)
 
@@ -639,7 +639,7 @@ async def test_a_working_role_is_not_held_to_the_session_turn_limit(tmp_path: Pa
     )
     token = set_current_workspace_access(policy)
     try:
-        result = await spawn(tasks=[{"type": "builder", "task": "Survey it."}], timeout_s=30)
+        result = await spawn(tasks=[{"type": "builder", "task": "Survey it."}])
     finally:
         reset_current_workspace_access(token)
 

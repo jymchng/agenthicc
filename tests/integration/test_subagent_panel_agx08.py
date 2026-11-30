@@ -46,7 +46,6 @@ def _registry(name: str, *tool_names: str) -> SubagentTypeRegistry:
             name=name,
             allowed_tools=frozenset(tool_names),
             system_prompt="Use the tool and report what you found.",
-            max_turn_time_s=20.0,
         )
     )
     return registry

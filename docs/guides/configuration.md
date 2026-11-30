@@ -361,13 +361,13 @@ for the complete precedence rules.
 The pool limits bound admission only: worker count and concurrency decide how
 many workers may exist and run at once. Once admitted, a worker has no turn,
 tool-call, iteration, token, wall-clock or cost limit and runs until it
-finishes, fails, times out on its own per-call `timeout_s`, or is stopped on
-purpose. `subagents.max_tool_calls`, `max_iterations`, `max_total_time_s`,
-`max_tokens`, `max_budget` and `on_budget_exceeded` were removed and a
-configuration that sets one is refused at load. `stop_grace_s` bounds how long
+finishes, fails, or is stopped on purpose. `subagents.max_tool_calls`,
+`max_iterations`, `max_total_time_s`, `max_tokens`, `max_budget` and
+`on_budget_exceeded` were removed and a configuration that sets one is refused
+at load. `stop_grace_s` bounds how long
 the pool waits for cancelled-worker cleanup before recording an overrun; zero
 requests immediate cancellation. See the
-[subagent guide](subagents.md#concurrency-timeout-and-failure-semantics) for
+[subagent guide](subagents.md#concurrency-and-failure-semantics) for
 partial-result, retry, and reporting behavior.
 
 ## Sessions

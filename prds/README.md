@@ -226,9 +226,10 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-18 — Parent tool parity for all subagent types](subagents-nov/SUBAGENT-18-parent-tool-parity-for-all-subagent-types.md)
 - [SUBAGENT-19 — Background session handoff with live subagents](subagents-nov/SUBAGENT-19-live-subagent-background-handoff.md)
 - [SUBAGENT-20 — Capability gaps and proposed enhancements, with evidence from five other harnesses (study)](subagents-nov/SUBAGENT-20-capability-gaps-and-enhancements.md)
-- [SUBAGENT-21 — A role's own timeout applies when a spawn call gives none](subagents-nov/SUBAGENT-21-role-timeout-when-a-spawn-gives-none.md)
+- [SUBAGENT-21 — A role's own timeout applies when a spawn call gives none (superseded by SUBAGENT-31)](subagents-nov/SUBAGENT-21-role-timeout-when-a-spawn-gives-none.md)
 - [SUBAGENT-22 — A worker's default context is the model's usable window](subagents-nov/SUBAGENT-22-default-worker-context-is-the-models-usable-window.md)
 - [SUBAGENT-23 — Tell a worker how much nesting depth it has left](subagents-nov/SUBAGENT-23-tell-a-worker-its-remaining-nesting-depth.md)
+- [SUBAGENT-31 — No subagent time cap (implemented; supersedes SUBAGENT-21)](subagents-nov/SUBAGENT-31-no-subagent-time-cap.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)
 

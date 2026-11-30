@@ -186,7 +186,8 @@ first-hand tool contracts of the Claude Code build that authored this PRD;
   budget and pool-time ceilings and deliberately kept `max_workers`,
   `max_concurrent`, `max_tasks`, `max_active_pools`, `max_depth` and the
   per-call `timeout_s`; this PRD adds no cap on pools, workers, wakes or waits
-  and loosens none of those.
+  and loosens none of those. (The per-call `timeout_s` has since been removed
+  too: a worker has no time limit of any kind, see SUBAGENT-31.)
 - Auto-approving anything. A background worker's approval request still goes to
   the person.
 - A new event schema. Wakes ride on the existing `turn_queued` event and the

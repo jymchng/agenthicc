@@ -1381,14 +1381,10 @@ session's active mode and capability gate, so the role does not bypass Safe or
 Yolo policy. Use it for tasks such as compiling a generated book or running a
 build; use `implementer` for a narrower file-only change.
 
-Subagent timeouts and worker failures are returned as failed results. A partial
+Worker failures are returned as failed results. A partial
 pool is never reported as `ok: true` and is not placed in the resume cache;
-the parent agent can retry only the failed task or complete it directly. The
-`spawn_subagents` call accepts `timeout_s` in seconds for the worker wall-clock
-deadline and is optional; for example `spawn_subagents(tasks=[...],
-timeout_s=7200)`. Without it each worker runs under its role's own
-`SubagentTypeSpec.max_turn_time_s` (one hour for a role that declares none),
-which is also what direct `SubagentWorker` users get.
+the parent agent can retry only the failed task or complete it directly. A worker
+has no time limit: it runs until it finishes, fails, or is stopped on purpose.
 
 ### Collect a phase's subagent results
 

@@ -117,7 +117,6 @@ async def test_a_type_that_cannot_work_is_refused_before_any_provider_call(
                 {"type": "reviewer", "task": "Review it."},
                 {"type": "implementer", "task": "Change it."},
             ],
-            timeout_s=30,
         )
     finally:
         reset_current_workspace_access(token)
@@ -138,7 +137,7 @@ async def test_a_report_only_role_still_runs_in_plan_mode(tmp_path: Path) -> Non
     token = set_current_workspace_access(policy)
     try:
         result = await spawn(  # type: ignore[operator]
-            tasks=[{"type": "reviewer", "task": "Review it."}], timeout_s=30
+            tasks=[{"type": "reviewer", "task": "Review it."}]
         )
     finally:
         reset_current_workspace_access(token)
