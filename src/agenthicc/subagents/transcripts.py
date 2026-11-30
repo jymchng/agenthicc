@@ -60,6 +60,7 @@ _KINDS = frozenset(
         "stop_requested",
         "message_delivered",
         "message_acknowledged",
+        "hook_decided",
         "attempt_started",
         "truncated",
     }
@@ -94,6 +95,11 @@ class TranscriptEvent:
     undelivered_messages: int = 0
     attempt: int = 1
     cleanup_error: str = ""
+    #: For ``hook_decided``: the hook, its event (``start``/``stop``) and what it
+    #: decided (SUBAGENT-34). ``text`` is the display-safe sentence.
+    hook: str = ""
+    hook_event: str = ""
+    decision: str = ""
     #: Correlation, so a copied ``.jsonl`` stays attributable (SUBAGENT-09).
     #: The writer stamps both; a pool's own events may leave them empty.
     pool_id: str = ""
@@ -126,6 +132,9 @@ class TranscriptEvent:
             ("phase", self.phase),
             ("stop_reason", self.stop_reason),
             ("cleanup_error", self.cleanup_error),
+            ("hook", self.hook),
+            ("hook_event", self.hook_event),
+            ("decision", self.decision),
         ):
             if value:
                 payload[name] = value
@@ -177,6 +186,9 @@ class TranscriptEvent:
                 else 1
             ),
             cleanup_error=_string_field(value, "cleanup_error"),
+            hook=_string_field(value, "hook"),
+            hook_event=_string_field(value, "hook_event"),
+            decision=_string_field(value, "decision"),
             pool_id=_string_field(value, "pool_id"),
             worker_id=_string_field(value, "worker_id"),
             schema_version=(
@@ -341,7 +353,9 @@ class TranscriptWriter:
 
     def _write_event(self, worker_id: str, event: TranscriptEvent) -> None:
         limit = (
-            TRANSCRIPT_TEXT_LIMIT if event.kind in ("prompt", "text", "finished") else _SHORT_LIMIT
+            TRANSCRIPT_TEXT_LIMIT
+            if event.kind in ("prompt", "text", "finished", "hook_decided")
+            else _SHORT_LIMIT
         )
         safe = TranscriptEvent(
             kind=event.kind,
@@ -360,6 +374,9 @@ class TranscriptWriter:
             undelivered_messages=max(0, event.undelivered_messages),
             attempt=max(1, event.attempt),
             cleanup_error=self._redact(event.cleanup_error, _SHORT_LIMIT),
+            hook=event.hook[:80],
+            hook_event=event.hook_event[:16],
+            decision=event.decision[:32],
             pool_id=self.pool_id,
             worker_id=worker_id,
         )

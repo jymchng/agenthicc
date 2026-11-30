@@ -111,6 +111,43 @@ It never inspects or attaches to other host processes.
 The manager is bound to a turn through a `ContextVar`, like the workspace
 policy. The exec tools read it from there.
 
+### A worker holds open for its terminals (COMM-06)
+
+A detached worker used to finalize when its agent's turn ended, and
+`_close_headless_session` stops every terminal. `background/terminal_hold.py` and
+`run_worker` now keep it alive while the agent still has a running one-shot
+terminal:
+
+- `held_terminals()` is the decision: active, `lifecycle != "service"`, owned by
+  this manager's session.
+- `hold_open()` is the loop. It subscribes once to `TerminalManager.changed` and
+  waits on it; it also looks at the session record and the clock every
+  `HOLD_POLL_S` (1 s), which is how a cancelled session ends the hold, never how a
+  terminal is noticed. A pending terminal notice starts a wake turn.
+- **The wake is the interactive one.** The worker binds the same
+  `JournalNoticeSource` the TUI session builds (`worker_notice_source`), so a
+  terminal is announced at a tool boundary or by a wake turn under the same message
+  id `terminal:<id>:<final state>`. The wake turn is `_run_direct_turn(wake_key=…)`:
+  `deliver_session_background_notices` puts the notices into the journal and memory,
+  then `_run_agent_turn("", subagent_wake_key=wake_turn_key(ids))` runs on them, as
+  `TUISession` does for a worker wake.
+- **Receipts.** The source being bound makes `turn_announces_terminals` true, and
+  `bind_terminal_hold` makes `turn_holds_for_terminals` true, which changes only a
+  service's wording (it ends with the session). With `terminal_hold_enabled = false`
+  nothing is bound and the receipts keep their older wording.
+- **Record.** The session stays `running`. The activity is `Idle, waiting for
+  terminal …` (`_WorkerReport.holding`, written at once and on every heartbeat).
+  There is no new status. A hold that runs out finalizes `completed` with
+  `worker_exit_reason = terminal_hold_expired`, after `stop_held` and a conversation
+  note (`deliver_hold_expiry`). Cancel and delete end the hold through
+  `_owns_session`; the supervisor's SIGTERM and `stop_persisted_session_terminals`
+  stop the terminals as before.
+- The heartbeat task, the owner lease and the worker slot are unchanged: the process
+  is alive, so nothing about it looks dead or complete.
+
+Bounds are `[background] terminal_hold_max_s`, `terminal_hold_max_wakes` and the
+worker's own `wall_timeout_s`; `--headless` runs do not hold.
+
 ## Links
 
 - `background` imports `runners`, `tools`, `tui`, `reactive` and `cli` at module

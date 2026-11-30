@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
@@ -207,13 +208,15 @@ class _WorkerReport:
         self.line = ""
         #: Where a running retry episode stands; it is the activity while it lasts.
         self.retrying = ""
+        #: What an idle session waits for (COMM-06); it is the activity while the hold lasts.
+        self.holding = ""
         self._usage = (session.tokens_in, session.tokens_out, session.cost_usd)
         self._recorded_usage = self._usage
 
     @property
     def activity(self) -> str:
-        """What the Activity column shows: a running retry, else the report line."""
-        return self.retrying or self.line
+        """What the Activity column shows: a running retry, an idle hold, else the report line."""
+        return self.retrying or self.holding or self.line
 
     def bind(self, session: SessionContext) -> Callable[[], None]:
         """Follow *session*'s messages, retries and usage; return the unsubscribe."""
@@ -327,6 +330,18 @@ def _confirmed_idle_after_thinking(session: SessionContext) -> bool:
     # called only after the current worker operation has returned.
     return any(
         turn.state in (AgentState.COMPLETE, AgentState.ERROR) for turn in conversation.turns()
+    )
+
+
+def _direct_turn_outcome(session: SessionContext, request: WorkerRequest) -> _WorkerOutcome:
+    """The outcome of a worker whose direct turn, and any wake turns, completed."""
+    idle = request.detached_goal and _confirmed_idle_after_thinking(session)
+    return _WorkerOutcome(
+        status=SessionStatus.COMPLETED,
+        error=None,
+        activity="Turn complete",
+        exit_reason="idle_after_thinking" if idle else "turn_complete",
+        exit_code=0,
     )
 
 
@@ -1139,8 +1154,15 @@ async def _run_direct_turn(
     request: WorkerRequest,
     *,
     resume_plan: "ResumePlan | None" = None,
-) -> None:
-    """Run a direct turn through the canonical agent-turn runner."""
+    wake_key: str | None = None,
+) -> bool:
+    """Run a direct turn through the canonical agent-turn runner.
+
+    With *wake_key* the turn is a wake (COMM-06): there is no new request, the
+    pending notices are delivered into the conversation and the agent answers
+    them, as the interactive session's wake does.  Returns whether a provider
+    turn ran; only a wake can decline, when nothing could be delivered.
+    """
 
     from agenthicc.runners.agent_turn import _run_agent_turn
     from agenthicc.runners.session_tools import session_tools
@@ -1159,9 +1181,11 @@ async def _run_direct_turn(
     agent = turn_agent(session.agents_registry, app_state.agent(), cfg)
     from agenthicc.subagents.delivery import deliver_session_background_notices
 
-    deliver_session_background_notices(session)
+    delivered = deliver_session_background_notices(session)
+    if wake_key is not None and not delivered:
+        return False
     await _run_agent_turn(
-        request.intent,
+        "" if wake_key is not None else request.intent,
         agent_runner,
         session.processor,
         session_memory=session.session_memory,
@@ -1190,7 +1214,9 @@ async def _run_direct_turn(
         browser_manager=session.browser_manager,
         resume_turn_id=resume_plan.turn_id if resume_plan is not None else None,
         resume_ledger=resume_plan.ledger if resume_plan is not None else None,
+        subagent_wake_key=wake_key,
     )
+    return True
 
 
 def _assess_direct_turn_recovery(
@@ -1893,6 +1919,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
     completed_command_ids: set[str] = set()
     provider_diagnostic_context: dict[str, str | int] | None = None
     original_cwd = os.getcwd()
+    started_monotonic = time.monotonic()
     try:
         os.chdir(request.cwd)
         claimed_session = store.claim(
@@ -1941,7 +1968,18 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             QueuedMessageSource,
             bind_provider_diagnostic_context,
             bind_queued_message_source,
+            bind_terminal_hold,
+            bind_turn_notices,
             current_provider_diagnostic_context,
+        )
+        from agenthicc.subagents.delivery import deliver_session_background_notices
+        from agenthicc.background.terminal_hold import (
+            HoldEnd,
+            HoldLimits,
+            deliver_hold_expiry,
+            hold_open,
+            stop_held,
+            worker_notice_source,
         )
 
         ctx = CLIContext(
@@ -2005,6 +2043,13 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
         terminal_manager = getattr(session, "terminal_manager", None)
         if terminal_manager is not None:
             terminal_token = set_current_terminal_manager(terminal_manager)
+        # COMM-06: the notice source this session's turns are bound to, which is also
+        # what lets a receipt promise the agent a notice. ``None`` turns the hold off.
+        hold_source = (
+            worker_notice_source(session)
+            if terminal_manager is not None and background_settings.terminal_hold_enabled
+            else None
+        )
         # AGI-03: --dangerously-skip-permissions grants capability approvals
         # only; ask_user still reaches the operator through the inbox.
         session.approval_svc = BackgroundApprovalService(
@@ -2652,23 +2697,134 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
                 )
             await _run_direct_turn(session, request)
             await session.processor.drain()
-            idle = request.detached_goal and _confirmed_idle_after_thinking(session)
-            return _WorkerOutcome(
-                status=SessionStatus.COMPLETED,
-                error=None,
-                activity="Turn complete",
-                exit_reason="idle_after_thinking" if idle else "turn_complete",
-                exit_code=0,
+            return _direct_turn_outcome(session, request)
+
+        wall_deadline = (
+            started_monotonic + request.wall_timeout_s if request.wall_timeout_s > 0 else None
+        )
+
+        def _owns_session() -> bool:
+            """Whether this worker still owns the session: not stopped, deleted or taken over."""
+            try:
+                current = store.get(request.session_id, include_deleted=True)
+            except KeyError:
+                return False
+            return (
+                current.status
+                in {
+                    SessionStatus.RUNNING,
+                    SessionStatus.WAITING_APPROVAL,
+                    SessionStatus.WAITING_INPUT,
+                    SessionStatus.RETRYING,
+                }
+                and current.attempt == claimed_attempt
+                and current.lease_token == lease
             )
+
+        def _announce_hold(text: str) -> None:
+            """Show what the idle session waits for, now and on every heartbeat."""
+            if report.holding == text:
+                return
+            report.holding = text
+            try:
+                store.heartbeat(
+                    request.session_id,
+                    lease_token=lease,
+                    attempt=claimed_attempt,
+                    activity=report.activity or "Worker active",
+                )
+            except (KeyError, InvalidSessionTransition):
+                pass
+
+        async def _wake_for_terminals(wake_key: str) -> bool:
+            """Run the turn that tells the agent a terminal ended (COMM-06)."""
+            if provider_diagnostic_context is not None:
+                provider_diagnostic_context["phase"] = "terminal_wake"
+            turn = _run_direct_turn(session, request, wake_key=wake_key)
+            if wall_deadline is None:
+                ran = await turn
+            else:
+                ran = await asyncio.wait_for(turn, max(0.001, wall_deadline - time.monotonic()))
+            await session.processor.drain()
+            return ran
+
+        async def _serve_idle_inputs() -> bool:
+            """Answer the operator's queued messages while the session waits."""
+            if (
+                input_inbox.peek_next(
+                    request.session_id, owner_attempt=claimed_attempt or 0, lease_token=lease
+                )
+                is None
+            ):
+                return False
+            await _drain_idle_inputs()
+            return True
+
+        async def _hold_for_terminals(outcome: _WorkerOutcome) -> _WorkerOutcome:
+            """Stay alive, idle, while the agent's one-shot terminals run (COMM-06).
+
+            The agent's turn is over. Finalizing now would stop its terminals and
+            leave nobody to tell it how they ended, so the worker waits for the
+            terminal manager, wakes the agent when a terminal ends, and finalizes
+            when nothing is left to wait for or a limit runs out.
+            """
+            assert hold_source is not None and terminal_manager is not None
+            result = await hold_open(
+                terminal_manager,
+                hold_source,
+                limits=HoldLimits(
+                    max_idle_s=background_settings.terminal_hold_max_s,
+                    max_wakes=background_settings.terminal_hold_max_wakes,
+                    wall_deadline=wall_deadline,
+                ),
+                owned=_owns_session,
+                announce=_announce_hold,
+                wake=_wake_for_terminals,
+                serve_inputs=_serve_idle_inputs,
+            )
+            _announce_hold("")
+            if result.end is HoldEnd.LOST:
+                # Cancelled, deleted or taken over while idle: finalize as cancelled, now.
+                return _WorkerOutcome(
+                    status=SessionStatus.CANCELLED,
+                    error="Worker cancelled",
+                    activity="Worker cancelled",
+                    exit_reason="cancelled",
+                    failure_category="cancelled",
+                    exit_code=130,
+                )
+            if result.end is HoldEnd.EXPIRED:
+                stopped = await stop_held(terminal_manager)
+                deliver_hold_expiry(session, stopped, result.reason)
+                # A terminal that ended without a wake (the wake limit) is told too.
+                deliver_session_background_notices(session)
+                names = ", ".join(record.terminal_id for record in stopped) or "its terminals"
+                return replace(
+                    outcome,
+                    activity=f"Turn complete; stopped {names} because {result.reason}"[:240],
+                    exit_reason="terminal_hold_expired",
+                )
+            if result.wakes and outcome.exit_reason in {"turn_complete", "idle_after_thinking"}:
+                return _direct_turn_outcome(session, request)
+            return outcome
 
         with (
             bind_queued_message_source(queued_source),
             bind_provider_diagnostic_context(provider_diagnostic_context),
+            bind_turn_notices(hold_source) if hold_source is not None else contextlib.nullcontext(),
+            bind_terminal_hold() if hold_source is not None else contextlib.nullcontext(),
         ):
             if request.wall_timeout_s > 0:
                 outcome = await asyncio.wait_for(_execute(), request.wall_timeout_s)
             else:
                 outcome = await _execute()
+            if (
+                hold_source is not None
+                and outcome.status is SessionStatus.COMPLETED
+                and workflow_command_failure is None
+                and not session_waiting_for_next_input
+            ):
+                outcome = await _hold_for_terminals(outcome)
         if outcome.status is SessionStatus.COMPLETED:
             await _drain_idle_inputs()
             if workflow_command_failure is not None:

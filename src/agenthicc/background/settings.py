@@ -34,6 +34,14 @@ _SECRET_ENV_NAME = re.compile(r"^AGENTHICC_WEBHOOK_[A-Za-z0-9_]{1,240}$")
 #: wait (until answered, expired by the operator, or the session stops).
 DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S = 300.0
 
+#: How long a background session stays alive, idle, for the next terminal of its
+#: agent to finish (COMM-06).  Every hold is bounded: there is no "forever" value.
+DEFAULT_TERMINAL_HOLD_MAX_S = 3_600.0
+MAX_TERMINAL_HOLD_S = 604_800.0
+#: How many times one background session is woken for finished terminals.
+DEFAULT_TERMINAL_HOLD_MAX_WAKES = 50
+MAX_TERMINAL_HOLD_WAKES = 10_000
+
 
 @dataclass(frozen=True)
 class WebhookDestinationSettings:
@@ -350,6 +358,15 @@ class BackgroundSettings:
     terminal_wall_timeout_s: float = 0.0
     terminal_cancel_grace_s: float = 5.0
     terminal_retention_days: int = 30
+    #: A background session whose agent ends its turn while a one-shot terminal of
+    #: it still runs stays alive, idle, and wakes the agent when the terminal ends
+    #: (COMM-06).  ``False`` restores the older behaviour: the session finishes and
+    #: stops its terminals.
+    terminal_hold_enabled: bool = True
+    #: The longest the session waits, idle, for the next terminal to end.
+    terminal_hold_max_s: float = DEFAULT_TERMINAL_HOLD_MAX_S
+    #: The most wake turns one session runs for finished terminals.
+    terminal_hold_max_wakes: int = DEFAULT_TERMINAL_HOLD_MAX_WAKES
     manager: AgentsHubSettings = AgentsHubSettings()
     # PRD-225 is opt-in while the durable scheduler receives broader rollout.
     queue_enabled: bool = False
@@ -403,6 +420,15 @@ class BackgroundSettings:
         terminals_enabled = raw.get("terminals_enabled", True)
         if not isinstance(terminals_enabled, bool):
             raise ValueError("background.terminals_enabled must be a boolean")
+        terminal_hold_enabled = raw.get("terminal_hold_enabled", True)
+        if not isinstance(terminal_hold_enabled, bool):
+            raise ValueError("background.terminal_hold_enabled must be a boolean")
+        terminal_hold_max_s = nonnegative_float("terminal_hold_max_s", DEFAULT_TERMINAL_HOLD_MAX_S)
+        if not 1.0 <= terminal_hold_max_s <= MAX_TERMINAL_HOLD_S:
+            raise ValueError(
+                f"background.terminal_hold_max_s must be between 1 and {int(MAX_TERMINAL_HOLD_S)} "
+                "seconds; set background.terminal_hold_enabled = false to turn the hold off"
+            )
         queue_enabled = raw.get("queue_enabled", False)
         if not isinstance(queue_enabled, bool):
             raise ValueError("background.queue_enabled must be a boolean")
@@ -453,6 +479,13 @@ class BackgroundSettings:
             terminal_wall_timeout_s=nonnegative_float("terminal_wall_timeout_s", 0.0),
             terminal_cancel_grace_s=nonnegative_float("terminal_cancel_grace_s", 5.0),
             terminal_retention_days=positive_int("terminal_retention_days", 30, allow_zero=True),
+            terminal_hold_enabled=terminal_hold_enabled,
+            terminal_hold_max_s=terminal_hold_max_s,
+            terminal_hold_max_wakes=positive_int(
+                "terminal_hold_max_wakes",
+                DEFAULT_TERMINAL_HOLD_MAX_WAKES,
+                maximum=MAX_TERMINAL_HOLD_WAKES,
+            ),
             manager=AgentsHubSettings.from_mapping(manager_raw),
             queue_enabled=queue_enabled,
             max_queue_length=positive_int("max_queue_length", 100, maximum=100_000),

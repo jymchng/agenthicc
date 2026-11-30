@@ -420,8 +420,8 @@ async def test_a_headless_turn_boundary_delivers_a_finished_terminal(tmp_path: P
 
         delivered = deliver_session_background_notices(ctx)
 
-        assert delivered == ()  # the return value lists worker notices only
         message_id = f"terminal:{record.terminal_id}:exited"
+        assert delivered == (message_id,)  # every notice delivered, COMM-06
         assert conversation.journal.has_message_id(message_id)
         # Once delivered it is not announced again at the next boundary.
         deliver_session_background_notices(ctx)

@@ -144,20 +144,61 @@ the receipt of a command moved with Ctrl+B, carry `completion_notice` and a
 | `completion_notice` | The `message` tells the agent |
 |---|---|
 | `true`, one-shot command | Its turn is not blocked, it will be notified automatically when the terminal finishes, and it must not call `wait_terminal`, sleep, poll or run the command again. |
-| `true`, service | The service keeps running and the agent is notified if it exits. |
+| `true`, service | The service keeps running and the agent is notified if it exits. In a background session the service is stopped when the agent ends its turn (see below), and the message says so. |
 | `false` | No completion notice is delivered in this context; call `wait_terminal` when the result is needed. |
 
 `completion_notice` is true only when the turn that made the call is one the
-notice can reach: the session's own turn in the terminal UI, or a workflow
-phase turn there. It is false where no notice can arrive:
+notice can reach: the session's own turn in the terminal UI, a workflow phase
+turn there, or a turn of a background session that holds open for its terminals
+(next section). It is false where no notice can arrive:
 
-- A headless run or a background worker. The run stops its terminals when it
-  ends, so the agent waits with `wait_terminal` when it needs the result.
+- A headless run (`--headless`) and a background session whose hold is turned
+  off (`[background] terminal_hold_enabled = false`). The run stops its terminals
+  when it ends, so the agent waits with `wait_terminal` when it needs the result.
 - A subagent worker. The worker waits for its own commands.
 - A workflow turn that runs without the phase notice host.
 
 `wait_terminal` remains for the case where the agent cannot continue without
 the result.
+
+#### A background session waits for its terminals
+
+An agent that was sent to the background (`--detach`, `/background`, `agents
+resume` or `retry`, a schedule, `/loop`) is a worker process that used to finish
+the moment its turn ended, and finishing stops every terminal. A command the agent
+had started with `background: true` was killed, and nobody was left to tell the
+agent. Now the worker **stays alive, idle**, while a one-shot terminal of its
+agent still runs:
+
+1. The agent's turn ends with a one-shot terminal running. The session stays
+   `running` and its activity reads `Idle, waiting for terminal term-… (label)`
+   in `agenthicc agents list`, the agents hub and `agents status`. It keeps its
+   worker slot, its heartbeat and its lease.
+2. The terminal ends. The worker runs one more turn in the same session whose
+   request holds the same runtime notice an interactive session gets (outcome,
+   return code, duration and the untrusted output tail) and the agent answers it.
+3. The worker goes idle again while other terminals run, and finishes when none do.
+
+What does not hold the session open: a `service` terminal (it ends with the
+session, and the receipt says so), a terminal the agent already read with
+`wait_terminal`, `inspect_terminal` or `stop_terminal`, and a terminal that was
+already finished and announced. A service that exits while the worker is held for
+another terminal is announced like any other.
+
+The hold is bounded; there is no way to wait forever.
+
+| Bound | Setting | Default | When it runs out |
+|---|---|---|---|
+| Idle wait for the next terminal to end | `[background] terminal_hold_max_s` (1 to 604800) | `3600` | The session stops the terminals that still run, records a note in the conversation, and finishes `completed` with the exit reason `terminal_hold_expired`. |
+| Wake turns for finished terminals | `[background] terminal_hold_max_wakes` (1 to 10000) | `50` | The same. |
+| The session's wall timeout | `[background] wall_timeout_s`, when set | `0` (none) | The same; the hold never outlasts it. |
+| Cancel, stop or delete | | | Ends the hold within a second; the terminals are stopped as for any cancelled session. |
+
+`[background] terminal_hold_enabled = false` restores the earlier behaviour: the
+session finishes with its turn, stops its terminals, and its receipts tell the
+agent to use `wait_terminal`. A message you send to a held session is answered
+while it waits. `--headless` runs are unchanged: they stop their terminals when
+the run ends.
 
 ## Workflow phases
 

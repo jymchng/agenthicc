@@ -108,6 +108,13 @@ if TYPE_CHECKING:
     from agenthicc.plugins.registry import ToolRegistry
     from agenthicc.runners.retry import RetryConfig
     from agenthicc.subagents.governance import ResolvedDepthTier
+    from agenthicc.subagents.hooks import (
+        HookFailure,
+        HookRecord,
+        StopEvidence,
+        StopRefusal,
+        WorkerHookRunner,
+    )
     from agenthicc.subagents.isolation import PoolIsolation, WorkerWorkspace
     from agenthicc.runners.usage_ledger import UsageLedger
     from agenthicc.tools.approval import (
@@ -627,6 +634,9 @@ class SubagentResult:
     workflow_phases: tuple[str, ...] = ()
     workflow_name: str = ""
     published_artifacts: tuple[PublishedArtifact, ...] = ()
+    #: What the user's stop hooks said about this completion: notes, failures and
+    #: refusals that could not be honoured, as ``"<hook>: <text>"`` (SUBAGENT-34).
+    hook_notes: tuple[str, ...] = ()
 
     def workflow_payload(self) -> dict[str, object] | None:
         if not self.workflow_name:
@@ -1091,7 +1101,9 @@ def evidence_footer(result: SubagentResult) -> str:
     runtime refused, and the provider turns it used. It never contains worker
     prose. A worker that ran nothing and answered in one turn has no footer.
     """
-    if result.not_started or (not result.tool_calls and result.turns <= 1):
+    if result.not_started or (
+        not result.tool_calls and result.turns <= 1 and not result.hook_notes
+    ):
         return ""
     parts: list[str] = []
     if result.changed_paths:
@@ -1116,6 +1128,11 @@ def evidence_footer(result: SubagentResult) -> str:
         parts.append(
             "refused "
             + ", ".join(_footer_item(call) for call in result.blocked_calls[:_FOOTER_MAX_REFUSALS])
+        )
+    if result.hook_notes:
+        parts.append(
+            "hooks "
+            + " | ".join(_footer_item(note) for note in result.hook_notes[:_FOOTER_MAX_REFUSALS])
         )
     if result.integration == "applied":
         parts.append("applied to your workspace")
@@ -1300,6 +1317,40 @@ class _WorkerProgress:
             ),
         )
 
+    async def hook_decided(self, record: HookRecord) -> None:
+        """Record a start/stop hook's decision in the transcript, the panel and the kernel."""
+        pool = self._pool
+        pool._record(
+            self.worker_id,
+            TranscriptEvent(
+                "hook_decided",
+                time.time(),
+                text=record.text,
+                ok=record.ok,
+                reason=record.reason,
+                hook=record.hook,
+                hook_event=record.hook_event,
+                decision=record.decision,
+                attempt=self.attempt,
+            ),
+        )
+        if not record.ok:
+            pool._update(self.worker_id, activity=pool._redact(_first_line(record.text)))
+        await pool._emit_kernel_event(
+            pool._event(
+                SubagentEventKind.HOOK_DECIDED,
+                self.worker_id,
+                ok=record.ok,
+                fields={
+                    "hook": record.hook,
+                    "hook_event": record.hook_event,
+                    "decision": record.decision,
+                    "reason": record.reason,
+                    **pool._display_fields("text", record.text, _MAX_DISPLAY_RESULT_CHARS),
+                },
+            )
+        )
+
     def finished(self, result: SubagentResult, *, stopped: bool) -> None:
         status = "done" if result.ok else "stopped" if stopped else "failed"
         summary = _first_line(result.text) if result.ok else result.error
@@ -1377,6 +1428,14 @@ def _completion_text(completion: object) -> str:
 
 
 # ── worker ────────────────────────────────────────────────────────────────────
+
+
+class WorkerHookFailure(Exception):
+    """A ``fail_closed`` start or stop hook failed, so the worker fails (SUBAGENT-34)."""
+
+    def __init__(self, failure: HookFailure) -> None:
+        super().__init__(failure.message)
+        self.failure = failure
 
 
 @dataclass(frozen=True, slots=True)
@@ -1688,6 +1747,8 @@ class SubagentWorker:
         self._history: WorkerHistory | None = None
         #: A finished worker's conversation this attempt resumes, if it does.
         self._resumed: WorkerHistory | None = None
+        #: This attempt's start/stop hooks, built on first use (SUBAGENT-34).
+        self._hook_runner: WorkerHookRunner | None = None
 
     @property
     def history(self) -> WorkerHistory | None:
@@ -1805,6 +1866,103 @@ class SubagentWorker:
             workspace=outcome.workspace,
         )
 
+    def _worker_hooks(self) -> WorkerHookRunner | None:
+        """This attempt's hooks, or ``None`` when none applies (SUBAGENT-34).
+
+        The hook module is imported only when the session registered a hook that
+        matches this worker's role, so a session without hooks pays nothing.
+        """
+        if self._hook_runner is not None:
+            return self._hook_runner
+        settings = self._subagent_settings
+        if settings is not None and not settings.hooks:
+            return None
+        registered = self._subagent_registry.hooks()
+        if not registered:
+            return None
+        from agenthicc.subagents.hooks import (
+            SubagentHookContext,
+            WorkerHookRunner,
+            matching_hooks,
+        )
+
+        matched = matching_hooks(registered, self._task.agent_type)
+        if not matched:
+            return None
+        progress = self._progress
+        workspace = self._workspace_access.scope.primary_root if self._workspace_access else None
+        base = SubagentHookContext(
+            event="start",
+            pool_id=self._pool_id,
+            worker_id=self._task.task_id,
+            label=self.label,
+            agent_type=self._task.agent_type,
+            attempt=progress.attempt if progress is not None else 1,
+            depth=self._depth,
+            task=self._task.task_description,
+            workflow=self._task.workflow.definition.name if self._task.workflow else "",
+            workspace=str(workspace) if workspace is not None else "",
+        )
+        self._hook_runner = WorkerHookRunner(
+            matched,
+            base,
+            evidence=self._hook_evidence,
+            sink=progress,
+            redact=progress._pool._redact if progress is not None else str,
+        )
+        return self._hook_runner
+
+    async def _git_changes(self) -> tuple[str, ...] | None:
+        """The paths git recorded this worker changing so far, or ``None`` without a worktree."""
+        if self._pool_isolation is None or self._worker_workspace is None:
+            return None
+        try:
+            harvest = await self._pool_isolation.harvest(self._worker_workspace.task_id)
+        except (OSError, RuntimeError):
+            log.warning("could not read %s's worktree changes for a hook", self.label)
+            return None
+        return harvest.changed_paths
+
+    async def _hooked_start(self, message: str) -> str:
+        """*message* with the context this attempt's start hooks add (SUBAGENT-34)."""
+        hooks = self._worker_hooks()
+        if hooks is None:
+            return message
+        outcome = await hooks.start(message)
+        if outcome.closed is not None:
+            raise WorkerHookFailure(outcome.closed)
+        return message + outcome.block
+
+    async def _hooked_stop(self, *, can_extend: bool) -> StopRefusal | None:
+        """Run the stop hooks; the refusal to honour with one extra run, if any (SUBAGENT-34)."""
+        hooks = self._worker_hooks()
+        if hooks is None:
+            return None
+        outcome = await hooks.stop(can_extend=can_extend)
+        if outcome.closed is not None:
+            raise WorkerHookFailure(outcome.closed)
+        return outcome.refusal
+
+    async def _hook_evidence(self) -> StopEvidence:
+        """What the runtime has observed so far, for a stop hook (never model text)."""
+        from agenthicc.subagents.hooks import StopEvidence
+
+        git_changed = await self._git_changes()
+        changed = (
+            git_changed if git_changed is not None else tuple(dict.fromkeys(self._changed_paths))
+        )
+        return StopEvidence(
+            tool_calls=tuple(self._tool_calls),
+            changed_paths=changed,
+            blocked_calls=tuple(self._blocked_calls),
+            turns=self._turns,
+            successful_mutations=len(self._successful_mutations),
+            successful_executions=len(self._successful_executions),
+            completion_evidence=self._spec.completion_evidence,
+            has_success_evidence=self._has_success_evidence() or bool(changed),
+            extra_run_used=False,
+        )
+
     async def run(self) -> SubagentResult:
         """Execute the task; return SubagentResult regardless of success/failure."""
         from agenthicc.background.terminals import bind_foreground_offer
@@ -1834,6 +1992,8 @@ class SubagentWorker:
                 reset_current_workspace_access(token)
         if self._registration_failures:
             result = replace(result, tool_registration_failures=self._registration_failures)
+        if self._hook_runner is not None and self._hook_runner.notes:
+            result = replace(result, hook_notes=self._hook_runner.notes)
         return result
 
     def _record_refusal(self, tool: str, code: str) -> None:
@@ -2081,6 +2241,22 @@ class SubagentWorker:
                 **self._evidence_fields(),
                 partial=bool(self._last_completed_text),
                 stop_reason="cancelled",
+                undelivered_messages=await self._undelivered_message_count(),
+            )
+        except WorkerHookFailure as exc:
+            # A fail_closed hook failed: the worker fails with the hook's named reason.
+            return SubagentResult(
+                task_id=self._task.task_id,
+                agent_type=self._task.agent_type,
+                label=self.label,
+                ok=False,
+                text=self._last_completed_text,
+                error=exc.failure.message,
+                duration_ms=(time.monotonic() - t0) * 1_000,
+                **self._evidence_fields(),
+                partial=bool(self._last_completed_text),
+                stop_reason=exc.failure.error_code,
+                error_code=exc.failure.error_code,
                 undelivered_messages=await self._undelivered_message_count(),
             )
         except Exception as exc:  # noqa: BLE001
@@ -2690,7 +2866,8 @@ class SubagentWorker:
         # memory is snapshotted (empty) before each attempt and restored on a
         # transient error so runner.run() re-adds the user message cleanly.
         try:
-            await _run_with_retry(self._task.task_description)
+            # SUBAGENT-34: the start hooks' context joins the attempt's first message.
+            await _run_with_retry(await self._hooked_start(self._task.task_description))
             # A clarification request keeps this worker alive while the parent
             # answers through the continuation tools.  Reuse the private
             # memory on the follow-up provider turn; never replay the parent
@@ -2755,6 +2932,23 @@ class SubagentWorker:
                     # The normal post-run fallback below still exposes the
                     # executed tools and changed paths.
                     result["text"] = ""
+            if not self._limit_stop and not self._unexecuted_tool_call:
+                # SUBAGENT-34: the worker is about to complete. A user's stop hook may
+                # refuse once; that sends the worker back for exactly one visible,
+                # counted, recorded extra run on its own memory. Every provider turn of
+                # the run is added to ``turns``; a second refusal is recorded, not obeyed.
+                refusal = await self._hooked_stop(can_extend=True)
+                if refusal is not None and self._hook_runner is not None:
+                    from agenthicc.subagents.hooks import extra_run_message
+
+                    self._hook_runner.mark_extra_run()
+                    earlier_text = result["text"]
+                    result["text"] = ""
+                    await _run_with_retry(extra_run_message(refusal))
+                    if not result["text"].strip():
+                        result["text"] = earlier_text
+                    if not self._limit_stop:
+                        await self._hooked_stop(can_extend=True)
         finally:
             if usage_tracker is not None:
                 usage_tracker.finalize("completed" if result["text"] else "failed")
@@ -2847,6 +3041,7 @@ class WorkflowWorker(SubagentWorker):
         intent = self._task.task_description
         if self._task.context:
             intent += f"\n\nWorker context: {self._task.context}"
+        intent = await self._hooked_start(intent)
         self._workflow_receipt = await execute_worker_workflow(
             scope.worker_runtime,
             selected,
@@ -2865,7 +3060,16 @@ class WorkflowWorker(SubagentWorker):
             observe=self._observe_workflow_tool,
             control_tools=self._nested_spawn_tools(tools),
         )
+        # A workflow run has no worker conversation to send back to, so a refusal is
+        # recorded and surfaced rather than honoured (SUBAGENT-34).
+        await self._hooked_stop(can_extend=False)
         return self._workflow_receipt.result.summary
+
+    async def _git_changes(self) -> tuple[str, ...] | None:
+        selected = self._task.workflow
+        if selected is not None and selected.definition.invocation.publishes:
+            return None  # Publication reads staged sources directly from the worker.
+        return await super()._git_changes()
 
     async def _harvest(self) -> None:
         selected = self._task.workflow

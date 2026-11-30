@@ -1451,6 +1451,7 @@ state the table does not name:
 | `stop_requested` | — | `subagent_worker_stop_requested` | `stop_requested` | — |
 | `message_delivered` | — | — | `message_delivered` | — |
 | `message_acknowledged` | — | — | `message_acknowledged` | — |
+| `hook_decided` (a start or stop hook; see [Start and stop hooks](#start-and-stop-hooks)) | `SubagentHookDecided` | — | `hook_decided` | — |
 | `worker_finished` | `SubagentCompleted` | `subagent_worker_done` | `finished` | done |
 | `worker_failed` | `SubagentFailed` | `subagent_worker_failed` | `finished` | failed, stopped |
 | `pool_finished` | `SubagentPoolCompleted` | `subagent_pool_done` | — (`pool.json`) | — |
@@ -1519,6 +1520,121 @@ projection-only and never stored, so they cannot contribute, and the timeline
 replays what happened without re-deriving pool state. `partial` is true when a
 transcript was compacted.
 
+## Start and stop hooks
+
+A user can put a rule between a worker and its report. Two lifecycle hooks run
+on every attempt of every worker: **start** (before the first provider turn; it
+may add context) and **stop** (when the worker is about to complete; it allows,
+allows with a note, or refuses once). The design is
+SUBAGENT-34 (`prds/subagents-nov/`).
+`docs/guides/hooks.md` explains why this is not a tool hook.
+
+A hook is a `SubagentHook` exported from an extension file, next to
+`SUBAGENT_TYPES`:
+
+```python
+# .agenthicc/tools/gates.py  (or ~/.agenthicc/tools/gates.py)
+import asyncio
+from agenthicc.subagents import StartDecision, StopDecision, SubagentHook
+
+
+class TestsMustPass(SubagentHook):
+    name = "tests-must-pass"
+    agent_types = ("implementer",)   # fnmatch on the role; () = every worker
+    timeout_s = 120                  # per call; default 30, at most 600
+
+    async def on_subagent_start(self, ctx):
+        return StartDecision.add_context("Run `uv run pytest tests/unit -q` before you finish.")
+
+    async def on_subagent_stop(self, ctx):
+        if not ctx.evidence.has_success_evidence:
+            return StopDecision.allow()          # nothing changed: nothing to test
+        proc = await asyncio.create_subprocess_exec(
+            "uv", "run", "pytest", "tests/unit", "-q", "-x",
+            cwd=ctx.workspace,                   # the worker's own worktree, if it has one
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        out, _ = await proc.communicate()
+        if proc.returncode != 0:
+            return StopDecision.refuse("pytest fails:\n" + out.decode()[-1500:])
+        return StopDecision.note("unit tests pass")
+
+
+SUBAGENT_HOOKS = [TestsMustPass()]
+```
+
+### What a hook may do
+
+| Call | Decision | Effect |
+|---|---|---|
+| start | `StartDecision.proceed()` | Nothing. |
+| start | `StartDecision.add_context(text)` | `text` (at most 4,000 characters per hook, 8,000 in all) is appended to the attempt's first message inside a block that says it was written by the operator's hook, not by the parent. |
+| stop | `StopDecision.allow()` | The worker completes. |
+| stop | `StopDecision.note(text)` | The worker completes; `text` appears in the parent's evidence footer (`hooks tests-must-pass: unit tests pass`), not in the worker's text. |
+| stop | `StopDecision.refuse(reason)` | The worker is sent back for **one** extra run on its own conversation. |
+
+The stop hook is called with `ctx.evidence`, a `StopEvidence`: the tools the
+worker called, the paths it changed (git's list, in a worktree), the calls the
+runtime refused, its turns so far, how many mutating and executing calls
+succeeded, its role's `completion_evidence` rule, whether that rule is met, and
+whether the extra run was already used. It never contains what the worker said:
+success is what the runtime observed, not what the model claims.
+
+### The extra run is visible, counted, bounded and recorded
+
+- **Visible.** The refusal is a `hook_decided` line in the worker's transcript
+  (and its overlay), with the hook's name and the reason, and the extra run
+  starts from a message marked as written by the operator's hook.
+- **Counted.** The extra run's provider turns are added to the worker's `turns`
+  (the figure the evidence footer, the journal and a future limit use), and to
+  the usage ledger, like any other turn.
+- **Bounded.** One extra run per attempt. After it every stop hook runs once
+  more; a second refusal is recorded as `refuse_not_honoured`, noted in the
+  footer, and the worker completes with its runtime-observed outcome. A hook can
+  never loop a worker.
+- **Recorded.** A `SubagentHookDecided` kernel projection event and the
+  transcript line, so `replay_pool` shows the same thing.
+
+The runtime still adds no turn of its own: a mutating worker that only talks
+fails `missing_mutation`, and only a hook you wrote can ask for another run.
+
+### When a hook misbehaves
+
+A call that raises, runs past its `timeout_s` or returns the wrong type is
+reported with a named reason (`hook_error`, `hook_timeout`, `hook_malformed`),
+in the transcript and the kernel event. By default the hook **fails open**: a
+start hook adds no context, and a stop hook allows, with a footer note that the
+completion was not checked. Set `fail_closed = True` on a hook that is a gate:
+the worker then fails with `error_code` `start_hook_failed` or
+`stop_hook_failed`, naming the hook and the reason, and keeps its partial text.
+A stop request or parent cancellation always ends a hook call. Nothing waits
+for a hung hook beyond its timeout.
+
+### Scope, trust and policy
+
+- **Which workers.** Every worker: any role, nested workers, workers started by
+  a workflow phase, and in foreground, background, headless and detached
+  sessions, because they all use the session's registry. The matcher is the
+  `agent_types` patterns. Each attempt (first, retry, continuation) runs start
+  and stop once; a pinned workflow worker (`workflow` task) takes the start
+  context in its intent and runs stop hooks, but has no conversation to send
+  back, so a refusal is recorded and noted, not honoured; use `retry_subagent`.
+- **Order.** Registration order: user-global files, then project files, each
+  directory in filename order. A hook with the same `name` as an earlier one
+  replaces it (a project hook overrides a user one). Hooks run one at a time.
+  The first refusal ends a stop pass; notes accumulate.
+- **Trust.** Hooks load through the tool plugin loader, so a project file under
+  `.agenthicc/tools/` is imported only after `agenthicc trust add <file>`, and
+  an edit voids the record. Hooks run with your permissions, not inside the
+  workspace sandbox, like any tool plugin.
+- **Policy.** A hook is handed read-only data and returns text. It receives no
+  policy, tool list or approval service. The context and the extra run are
+  messages to the worker, which still runs under its own policy, tool surface
+  and approvals: a refusal that says "write the file" does not unblock a
+  worker whose mode blocks writes.
+- **Switch.** `[subagents] hooks = false` removes every hook for the session.
+- **Reload.** Hooks load at session start, as `SUBAGENT_TYPES` do.
+
 ## Custom roles and aggregators
 
 Register a role with a fresh registry and pass that registry to the factory:
@@ -1540,7 +1656,8 @@ registry.register(
 )
 ```
 
-For repository plugins, export `SUBAGENT_TYPES` from a Python file under
+For repository plugins, export `SUBAGENT_TYPES` (and, for lifecycle rules,
+`SUBAGENT_HOOKS`; see [Start and stop hooks](#start-and-stop-hooks)) from a Python file under
 `.agenthicc/tools/` or `~/.agenthicc/tools/`. Session discovery registers those
 specs into that session's registry, rather than mutating a process-wide registry.
 Direct plugin code that registers into `DEFAULT_REGISTRY` remains a deprecated

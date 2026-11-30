@@ -2055,6 +2055,7 @@ def test_an_event_without_a_version_argument_stays_valid() -> None:
     assert set(EVENT_SCHEMA_VERSIONS) == {
         "SubagentCompleted",
         "SubagentFailed",
+        "SubagentHookDecided",
         "SubagentPoolCompleted",
         "SubagentPoolStarted",
         "SubagentStarted",

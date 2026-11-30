@@ -98,6 +98,19 @@ Rules the pool enforces:
   continuing parent's current one. It is bounded by the finished-pool handles
   (`MAX_FINISHED_POOL_HANDLES`) and by the process: no history is rebuilt from
   transcripts, which are redacted, truncated display records.
+- **Start and stop hooks.** `subagents/hooks.py` is the contract
+  (`SubagentHook`, `StartDecision`, `StopDecision`, `StopEvidence`) and the
+  bounded, failure-isolated runner. Hooks are registered in the session's
+  `SubagentTypeRegistry` by `SUBAGENT_HOOKS` in a trusted tool-plugin file, so
+  they reach every pool, nested pool, workflow phase and background or headless
+  session the registry reaches. `SubagentWorker._execute` appends a start hook's
+  context to the attempt's first message and, when the run has ended with a final
+  answer, runs the stop hooks with the runtime's evidence; a refusal is one extra
+  `runner.run()` on the worker's own memory (counted in `turns`, recorded as a
+  `hook_decided` transcript line and a `SubagentHookDecided` projection event).
+  A pinned workflow worker records a refusal it cannot honour. Hooks return text
+  only and never see a policy, so they cannot widen one. lauren-ai's `ToolHook`
+  is unchanged; it cannot carry these points (see `docs/guides/hooks.md`).
 - **Limits.** `SubagentSettings` in `config.py` bounds depth, tasks,
   concurrency, active pools and workers, and sets `spawn_mode` and `isolation`.
 
