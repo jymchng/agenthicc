@@ -127,7 +127,6 @@ against the current source before implementing them.
 - [PRD-263 — Patch-Oriented Repair and Lifetime-Correct Smoke Imports for `create_workflow`](prd-263-create-workflow-patch-repair-and-smoke-import-lifetime.md)
 - [PRD-267 — An `--effort` Flag, an `/effort` Command, and an Ordered Effort Ladder (implemented)](prd-267-effort-cli-flag-and-slash-command.md)
 - [PRD-268 — Use a ChatGPT Plan (Including Its Codex Allowance) Through Sign in with ChatGPT (proposed)](prd-268-chatgpt-plan-sign-in-provider.md)
-- [PRD-269 — Run Claude on Anthropic Profile Credentials, and State What a Claude Subscription Can and Cannot Do (proposed)](prd-269-claude-profile-credentials-and-subscription-policy.md)
 - [PRD-270 — A Finished Background Terminal Reaches the Foreground Agent, and the Agent Is Told It Will (implemented)](prd-270-background-terminal-completion-contract.md)
 - [PRD-271 — create_workflow Authors One Module per Phase, Not One Large runner.py (implemented)](prd-271-create-workflow-phase-module-layout.md)
 - [PRD-272 — Editable Phase Plans, at Design Time in create_workflow and at Run Time in Generated Workflows (implemented, in part)](prd-272-editable-phase-plans.md)
