@@ -78,7 +78,7 @@ class DocReview(WorkflowPlugin):
 '''
 
 _BROKEN_SOURCE = '''\
-"""doc_review — first attempt, with a dangling transition edge."""
+"""First attempt: named for a different workflow, so it is unloadable."""
 
 from __future__ import annotations
 
@@ -86,10 +86,10 @@ from agenthicc.workflows.plugin import PhaseSpec, WorkflowPlugin
 
 
 class DocReview(WorkflowPlugin):
-    name = "doc_review"
+    name = "other_review"
     description = "Draft a document, then review it."
     mode_bindings = []
-    phases = [PhaseSpec(name="draft", next="reviewww")]
+    phases = [PhaseSpec(name="draft")]
 '''
 
 _TARGET = "runner.py"
@@ -450,7 +450,7 @@ async def test_e2e_broken_file_is_rejected_regenerated_and_accepted(
     written = (tmp_path / ".agenthicc" / "workflows" / "doc_review" / "runner.py").read_text(
         encoding="utf-8"
     )
-    assert "reviewww" not in written
+    assert "other_review" not in written
 
 
 async def test_e2e_a_wrong_approval_cannot_finish_the_run(

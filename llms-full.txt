@@ -4361,7 +4361,6 @@ def validate_workflow_file(
     *,
     expected_name: str = "",
     root: Path | None = None,
-    strict_cache_contract: bool = False,
     available_integrations: Mapping[str, object] | None = None,
     authored: bool = False,
 ) -> ValidationReport
@@ -4380,13 +4379,16 @@ Optional phases may be imported lazily; module import failures are reported.
 The candidate imports run in a bounded Bubblewrap subprocess. A platform
 without Bubblewrap returns an AST report with `validation="static_only"`.
 
-Every validation that reads the package's sources also runs `check_layout` on
-them, including the `static_only` one. No argument turns it on or off. Its
-findings are appended to `warnings`, each prefixed `layout:`, and the report's
-`layout` category is `pass` or `warning`; they never reach `errors` and never
-change `ok`. A report that fails before the plugin is inspected (unreadable
-path, no `runner.py`, a syntax error, a failed import, no plugin) has no
-`layout` category.
+Validation has one mode and it advises (PRD-276): every check always runs and no
+argument turns one off. A finding is a warning in `warnings`; `errors` holds only
+the findings that make the package unloadable (no `runner.py`, a syntax error, a
+symlink or a path outside the project, an import that raises, no plugin of the
+approved name, a runner the smoke run cannot construct, a custom runner whose
+checkpoint codec does not round-trip its context). `ok` is False only for those,
+and only they stop publication. Layout findings (`check_layout`, PRD-271) are
+warnings prefixed `layout:`; the report's `layout` category is `pass` or
+`warning`. The warnings an approved package carried are recorded as
+`accepted_warnings` in the publication receipt and listed in the summary.
 
 ### ValidationReport
 
@@ -4409,7 +4411,7 @@ class ValidationReport:
     def to_dict(self) -> dict[str, object]
 ```
 
-`ok` is True only when `errors` is empty. `render()` returns the numbered report
+`ok` is True only when `errors` is empty; `result` is `PASS`, `WARNING` or `FAIL`. `render()` returns the numbered report
 block injected into the validating agent's system prompt. `categories["layout"]`
 is only ever `"pass"` or `"warning"`, and `evidence["layout"]` lists each layout
 finding's `code` and `path`.

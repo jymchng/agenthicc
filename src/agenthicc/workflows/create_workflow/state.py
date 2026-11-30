@@ -147,7 +147,13 @@ class CreateWorkflowContext:
     @property
     def summary(self) -> str:
         if self.state is CreateWorkflowState.COMPLETE:
-            return f"Validated workflow {self.workflow_name!r}. {self.validation_summary}".strip()
+            text = f"Validated workflow {self.workflow_name!r}. {self.validation_summary}".strip()
+            accepted = self.publication.get("accepted_warnings")
+            if isinstance(accepted, list) and accepted:
+                text += f"\nAccepted warnings ({len(accepted)}):\n" + "\n".join(
+                    f"- {item}" for item in accepted if isinstance(item, str)
+                )
+            return text
         return self.fail_reason or self.suggestion
 
     @property

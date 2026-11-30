@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — create_workflow validation has one mode, and it advises (PRD-276)
+
+- **No strictness switch.** `validate_workflow_file` lost its `strict_cache_contract` parameter.
+  Every check always runs: checkpoint topology, error recovery, phase lifecycle, transition tools,
+  prompt cache, capabilities, optional integrations, question policy, phase metadata and the
+  PRD-271 layout checks.
+- **Findings are warnings.** The report's `result` is `PASS`, `WARNING` or `FAIL`, and a warning no
+  longer blocks `approve_workflow`. The validating agent reads the warnings and decides.
+- **Only an unloadable package fails**, and `errors` holds only those findings: no `runner.py`, a
+  syntax error, a symlink or a path outside the project, an import that raises, no plugin of the
+  approved name, a runner the smoke run cannot construct, or a custom runner whose checkpoint
+  codec does not round-trip its context.
+- **Accepted warnings are recorded.** The publication receipt carries `accepted_warnings`, and the
+  summary phase lists each one for the user.
+
 ### Changed — create_workflow authors one module per phase (PRD-271)
 
 - **The instructions ask for a package, not one large `runner.py`.** The design and generation

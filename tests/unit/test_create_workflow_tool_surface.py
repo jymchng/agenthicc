@@ -531,7 +531,6 @@ async def test_the_template_passes_strict_authored_validation(tmp_path: Path) ->
         str(package),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
         authored=True,
     )
     assert report.ok, report.render()

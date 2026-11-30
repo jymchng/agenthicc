@@ -1004,7 +1004,6 @@ def make_package_check_tools(
             lease.target_path,
             expected_name=lease.workflow_name,
             root=Path(lease.workspace_root),
-            strict_cache_contract=True,
             available_integrations=available_integrations(),
             authored=True,
         )

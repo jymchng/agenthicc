@@ -338,7 +338,6 @@ def test_the_template_validates_with_no_warning(tmp_path: Path) -> None:
         str(package),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
         authored=True,
     )
     assert report.ok, report.render()
@@ -660,12 +659,9 @@ def test_no_argument_turns_the_layout_check_on_or_off() -> None:
         assert not [name for name in parameters if "layout" in name or "lenient" in name]
 
 
-@pytest.mark.parametrize("strict", [False, True])
-def test_every_validation_reports_the_layout(tmp_path: Path, strict: bool) -> None:
+def test_every_validation_reports_the_layout(tmp_path: Path) -> None:
     package = write_single_file_package(tmp_path / "release_check")
-    report = validate_workflow_file(
-        str(package), expected_name="release_check", root=tmp_path, strict_cache_contract=strict
-    )
+    report = validate_workflow_file(str(package), expected_name="release_check", root=tmp_path)
     assert report.ok, report.render()
     assert report.categories["layout"] == "warning"
     assert len(_layout_warnings(report)) == 6
@@ -726,13 +722,12 @@ def test_a_4000_line_runner_validates_with_layout_warnings(tmp_path: Path) -> No
         str(package),
         base=tmp_path,
         expected_name="release_check",
-        strict_cache_contract=True,
         authored=True,
     )
 
     assert report.ok, report.render()
     assert report.errors == ()
-    assert report.categories["result"] == "pass"
+    assert report.categories["result"] == "warning"
     assert report.categories["layout"] == "warning"
     assert "fail" not in report.categories.values(), report.categories
     warnings = _layout_warnings(report)
@@ -748,9 +743,9 @@ def test_a_4000_line_runner_validates_with_layout_warnings(tmp_path: Path) -> No
     assert f"layout: runner.py is {line_count:,} lines" in warnings[-1]
 
     rendered = report.render()
-    assert "result: PASS" in rendered
+    assert "result: WARNING" in rendered
     assert "layout=warning" in rendered
-    assert f"warnings ({len(warnings)}):" in rendered
+    assert f"warnings ({len(warnings)}) " in rendered
     assert "errors (" not in rendered
 
 
@@ -774,7 +769,7 @@ async def test_a_package_with_layout_warnings_is_approved_and_staged(tmp_path: P
     categories = ctx.validation_evidence["categories"]
     assert isinstance(categories, dict)
     assert categories["layout"] == "warning"
-    assert categories["result"] == "pass"
+    assert categories["result"] == "warning"
     # The approved candidate is sealed for publication with the warning on record.
     assert ctx.publication["status"] == "staged"
     assert ctx.publication["validation_categories"]["layout"] == "warning"  # type: ignore[index]
@@ -799,13 +794,14 @@ def test_the_layout_category_has_exactly_two_statuses() -> None:
         "single_file",
         "undeclared_phase_module",
         "large_module",
-        "single_file_with_a_contract_error",
+        "single_file_that_is_unloadable",
     ],
 )
 def test_the_layout_category_is_only_ever_pass_or_warning(tmp_path: Path, case: str) -> None:
     package = tmp_path / "release_check"
     expected_ok = True
     expected_layout = "warning"
+    expected_name = "release_check"
     if case == "template":
         write_template_package(package)
         expected_layout = "pass"
@@ -830,28 +826,22 @@ def test_the_layout_category_is_only_ever_pass_or_warning(tmp_path: Path, case: 
         )
         write_package(package, files)
     else:
-        write_single_file_package(
-            package,
-            [
-                (
-                    '    description = "Plan release checks, run them, then report."',
-                    '    description = ""',
-                )
-            ],
-        )
+        # The workflow is not the one that was approved: nothing to register.
+        write_single_file_package(package)
+        expected_name = "some_other_workflow"
         expected_ok = False
 
-    report = validate_workflow_file(
-        str(package), expected_name="release_check", root=tmp_path, strict_cache_contract=True
-    )
+    report = validate_workflow_file(str(package), expected_name=expected_name, root=tmp_path)
 
     assert report.categories["layout"] in _STATUSES
     assert report.categories["layout"] == expected_layout, report.render()
     assert report.ok is expected_ok, report.render()
     # The result follows the errors alone, and no error is a layout finding.
     assert report.ok is (not report.errors)
-    assert report.categories["result"] == ("pass" if report.ok else "fail")
-    assert not [error for error in report.errors if "layout" in error.lower()]
+    assert report.categories["result"] == (
+        "fail" if not report.ok else "warning" if report.warnings else "pass"
+    )
+    assert not [error for error in report.errors if error.startswith("layout")]
     layout = _layout_warnings(report)
     assert bool(layout) is (expected_layout == "warning")
     assert len(layout) == len(report.evidence["layout"])  # type: ignore[arg-type]
@@ -865,5 +855,5 @@ def test_the_layout_category_is_only_ever_pass_or_warning(tmp_path: Path, case: 
     if not expected_ok:
         # A failing report still lists the layout as advice, after its errors.
         rendered = report.render()
-        assert rendered.index("errors (") < rendered.index("warnings (")
-        assert report.categories["plugin"] == "fail"
+        assert rendered.index("unloadable (") < rendered.index("warnings (")
+        assert report.errors and "some_other_workflow" in report.errors[0]

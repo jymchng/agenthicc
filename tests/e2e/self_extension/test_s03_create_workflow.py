@@ -183,14 +183,14 @@ async def test_failed_validation_returns_and_discards_the_candidate(
 ) -> None:
     context = authored_session.context
     context.cfg.workflows["authoring"] = {"max_repair_cycles": 0}
-    invalid = _SOURCE.replace('when_to_use="Summarize fixture evidence."', 'when_to_use=""')
+    invalid = _SOURCE + "\ndef broken(:\n"
     source = _queue_authoring(authored_session, script, candidate=invalid)
     script.expect(
         "receive the validation failure",
         lambda request: (
             request.contains("[WORKFLOW RETURN]")
             and request.contains("Status: failed")
-            and request.contains("invocation.when_to_use")
+            and request.contains("syntax error")
         ),
         reply("The invalid candidate was discarded."),
     )

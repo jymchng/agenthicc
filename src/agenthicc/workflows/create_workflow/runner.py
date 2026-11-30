@@ -22,9 +22,10 @@ own custom workflows.  Its shape is deliberately the same as ``code_plan``:
 The one place the runner adds judgement of its own is VALIDATE: the generated
 file is imported and checked deterministically (see
 :mod:`agenthicc.workflows.create_workflow.validation`) *before* the agent votes,
-and an ``approve_workflow`` call is re-routed back to GENERATE when that check
-failed.  A broken workflow can therefore never be accepted, however confident
-the agent is.
+and an ``approve_workflow`` call is re-routed back to GENERATE when the package is
+unloadable.  Every other finding is a warning (PRD-276): the validating agent
+reads it and decides, and the warnings it accepted are recorded in the
+publication receipt and the summary.
 """
 
 from __future__ import annotations
@@ -1010,7 +1011,6 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             lease.target_path,
             expected_name=ctx.workflow_name,
             root=root,
-            strict_cache_contract=True,
             available_integrations=ctx.dependency_summary,
             authored=True,
         )
@@ -1038,14 +1038,22 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
                 report,
                 ok=False,
                 errors=(*report.errors, *smoke.errors),
+                warnings=(*report.warnings, *smoke.warnings),
                 categories={**report.categories, "smoke": "fail", "result": "fail"},
             )
         else:
+            merged = (*report.warnings, *smoke.warnings)
             report = dataclasses.replace(
                 report,
+                warnings=merged,
                 categories={
                     **report.categories,
-                    "smoke": "static_only" if smoke.validation == "static_only" else "pass",
+                    "smoke": "static_only"
+                    if smoke.validation == "static_only"
+                    else "warning"
+                    if smoke.warnings
+                    else "pass",
+                    "result": "warning" if merged else "pass",
                 },
             )
         findings = tuple(
@@ -1142,7 +1150,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             text: str = (
                 (
                     f"The generated workflow is at {report.path or ctx.generated_path}. "
-                    f"Deterministic validation says: {'PASS' if report.ok else 'FAIL'}. "
+                    f"Deterministic validation says: {report.result}. "
                     "Decide with approve_workflow() or reject_workflow()."
                 )
                 if attempt == 1
@@ -1281,6 +1289,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             "catalog_snapshot_id": str(ctx.authoring_snapshot.get("snapshot_id", "")),
             "catalog_version": str(ctx.authoring_snapshot.get("catalog_version", "")),
             "validation_categories": validation_categories,
+            "accepted_warnings": self._accepted_warnings(ctx),
         }
         validation_artifact = ctx.artifacts.get("validate")
         if validation_artifact is not None:
@@ -1290,6 +1299,12 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             handle.attach_context(ctx)
             handle.save_checkpoint(reason="canonical_validation_approved")
         return CreateWorkflowState.SUMMARIZE
+
+    @staticmethod
+    def _accepted_warnings(ctx: CreateWorkflowContext) -> list[str]:
+        """The advisory findings the approved package carried (PRD-276), in report order."""
+        raw = ctx.validation_evidence.get("warnings", [])
+        return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else []
 
     async def _summarize(self, ctx: CreateWorkflowContext) -> CreateWorkflowState:
         """Run a read-only summary turn, returning FAILED if that turn errors."""
@@ -1303,6 +1318,13 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             f"What was generated: {ctx.generation_summary or '(see conversation)'}\n"
             f"Validation verdict: {ctx.validation_summary or 'approved'}"
         )
+        accepted = self._accepted_warnings(ctx)
+        if accepted:
+            text += (
+                f"\n\nWarnings accepted at publication ({len(accepted)}); list every one in "
+                "your summary so the user sees what was accepted:\n"
+                + "\n".join(f"- {warning}" for warning in accepted)
+            )
         try:
             mode = self._declared_mode("summarize")
             await self._run_turn(
@@ -1331,6 +1353,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
                     "workflow_name": ctx.workflow_name,
                     "path": ctx.generated_path,
                     "publication": dict(ctx.publication),
+                    "accepted_warnings": self._accepted_warnings(ctx),
                     "repair_count": ctx.repair_budget.used,
                 },
             )

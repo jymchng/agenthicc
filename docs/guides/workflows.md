@@ -959,13 +959,24 @@ and inspects the package against the `WorkflowPlugin` contract in a subprocess.
   instruction-file reads, cache-contract violations, and invalid transition
   decorator order or handoff-helper contracts;
 
-Unreachable phases, unknown `agent_type` or `output_schema` values, and a
-filename that differs from the workflow name are reported as warnings.
+Validation has one mode and it advises (PRD-276): every check always runs, and
+a finding is a warning. Only a package that cannot be loaded fails: no
+`runner.py`, a syntax error, a symlink or a path outside the project, an import
+that raises, no plugin of the approved name, a runner the smoke run cannot
+construct, or a custom runner whose checkpoint codec does not round-trip its
+context. The other findings above (phase-graph faults, resume and error
+handling, cache contract, transition tools, unreachable phases, unknown
+`agent_type` or `output_schema` values, a filename that differs from the
+workflow name) are warnings. The report's `result` is `PASS`, `WARNING` or
+`FAIL`.
 
 That report is injected into the validating agent's prompt as evidence. The agent
 still has to call `approve_workflow` or `reject_workflow` — the transition is
-always a tool call — but **an approval is overridden when the report failed**, and
-the run loops back to `generate` with the concrete errors attached.
+always a tool call — but **an approval is overridden when the package is
+unloadable**, and the run loops back to `generate` with the concrete errors
+attached. Warnings do not block approval: the agent reads them and decides. The
+ones it approved over are recorded as `accepted_warnings` in the publication
+receipt and listed in the summary the user reads.
 
 #### Layout warnings
 

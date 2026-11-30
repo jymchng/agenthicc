@@ -751,7 +751,6 @@ async def test_show_workflow_template_is_the_custom_runner_shape(
         str(path),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
     assert strict_report.ok, strict_report.render()
     assert strict_report.cache_contract == "contract-native"
@@ -818,10 +817,9 @@ async def test_strict_validation_catches_factory_local_tool_control_mistakes(
         str(path),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
-    assert not report.ok
-    assert any("bare decorator" in error for error in report.errors)
+    assert report.ok
+    assert any("bare decorator" in error for error in report.warnings)
 
 
 @pytest.mark.parametrize(
@@ -879,11 +877,10 @@ async def test_strict_validation_enforces_summary_only_recording_transitions(
         str(path),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
 
-    assert not report.ok
-    assert any(expected in error for error in report.errors), report.render()
+    assert report.ok
+    assert any(expected in error for error in report.warnings), report.render()
 
 
 async def test_prompt_cache_inspection_describes_contract_and_template() -> None:
@@ -911,7 +908,7 @@ async def test_prompt_cache_inspection_describes_contract_and_template() -> None
     assert "ask_user" in template["files"]["contract.py"]
 
 
-def test_strict_cache_validation_rejects_dynamic_or_guessing_runner(tmp_path: Path) -> None:
+def test_cache_validation_warns_about_a_dynamic_or_guessing_runner(tmp_path: Path) -> None:
     source = """
 from agenthicc.workflows.code_plan.runner import CodePlanRunner
 from agenthicc.workflows.plugin import PhaseSpec, WorkflowPlugin
@@ -938,12 +935,14 @@ class BadWorkflow(WorkflowPlugin):
         str(path),
         expected_name="bad_cache",
         root=tmp_path,
-        strict_cache_contract=True,
     )
+    # The runner has no checkpoint codec, which is unloadable (PRD-276, PRD-279);
+    # the cache findings are advice reported beside it.
     assert not report.ok
-    assert report.cache_contract == "invalid"
-    assert any("immutable literal policy" in error for error in report.errors)
-    assert any("ask_user" in error for error in report.errors)
+    assert any("checkpoint codec" in error for error in report.errors)
+    assert report.cache_contract == "warning"
+    assert any("immutable literal policy" in warning for warning in report.warnings)
+    assert any("ask_user" in warning for warning in report.warnings)
 
 
 def test_generated_runner_validation_rejects_resume_restart(tmp_path: Path) -> None:
@@ -979,10 +978,9 @@ class RestartWorkflow(WorkflowPlugin):
         str(path),
         expected_name="restart_workflow",
         root=tmp_path,
-        strict_cache_contract=False,
     )
-    assert not report.ok
-    assert any("silently restarts" in error for error in report.errors)
+    assert report.ok
+    assert any("silently restarts" in error for error in report.warnings)
 
 
 def test_generated_runner_validation_rejects_swallowed_exceptions(tmp_path: Path) -> None:
@@ -1007,10 +1005,9 @@ class SwallowRunner(BaseWorkflowRunner):
         str(path),
         expected_name="demo",
         root=tmp_path,
-        strict_cache_contract=True,
     )
-    assert not report.ok
-    assert any("silently returning" in error for error in report.errors)
+    assert report.ok
+    assert any("silently returning" in error for error in report.warnings)
 
 
 def test_generated_runner_validation_rejects_disabling_resumability(tmp_path: Path) -> None:
@@ -1028,10 +1025,9 @@ def test_generated_runner_validation_rejects_disabling_resumability(tmp_path: Pa
         str(path),
         expected_name="demo",
         root=tmp_path,
-        strict_cache_contract=True,
     )
-    assert not report.ok
-    assert any("recoverable=False" in error for error in report.errors)
+    assert report.ok
+    assert any("recoverable=False" in error for error in report.warnings)
 
 
 async def test_describe_runner_pattern_lists_every_required_element() -> None:
@@ -1186,7 +1182,7 @@ def test_validation_accepts_a_correct_file(tmp_path: Path) -> None:
     report = validate_workflow_file(str(path), expected_name="demo", root=tmp_path)
     assert report.ok
     assert report.errors == ()
-    assert report.warnings == ()
+    assert not [warn for warn in report.warnings if warn.startswith("layout:")]
     assert report.plugin_names == ("demo",)
     assert report.phase_names == ("one", "two")
 
@@ -1257,8 +1253,8 @@ def test_validation_rejects_an_abstract_runner(tmp_path: Path) -> None:
     )
     path = _write(tmp_path, "demo.py", source)
     report = validate_workflow_file(str(path), expected_name="demo", root=tmp_path)
-    assert not report.ok
-    assert any("is abstract" in err and "resume" in err for err in report.errors)
+    assert report.ok
+    assert any("is abstract" in err and "resume" in err for err in report.warnings)
 
 
 def test_validation_accepts_a_runner_that_extends_code_plan(tmp_path: Path) -> None:
@@ -1304,7 +1300,7 @@ class Demo(WorkflowPlugin):
     path = _write(tmp_path, "demo.py", source)
     report = validate_workflow_file(str(path), expected_name="demo", root=tmp_path)
     assert report.ok, report.render()
-    assert report.warnings == (), report.render()
+    assert report.errors == (), report.render()
 
 
 # ── validation: plugin contract ───────────────────────────────────────────────
@@ -1328,15 +1324,15 @@ def test_validation_warns_when_filename_does_not_match_workflow(tmp_path: Path) 
 def test_validation_rejects_builtin_names(tmp_path: Path, reserved: str) -> None:
     path = _write(tmp_path, f"{reserved}.py", _GOOD_SOURCE.replace('"demo"', f'"{reserved}"'))
     report = validate_workflow_file(str(path), expected_name=reserved, root=tmp_path)
-    assert not report.ok
-    assert any("builtin workflow" in err for err in report.errors)
+    assert report.ok
+    assert any("builtin workflow" in err for err in report.warnings)
 
 
 def test_validation_requires_a_description(tmp_path: Path) -> None:
     path = _write(tmp_path, "demo.py", _GOOD_SOURCE.replace('"A demo workflow."', '""'))
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("description is empty" in err for err in report.errors)
+    assert report.ok
+    assert any("description is empty" in err for err in report.warnings)
 
 
 def test_validation_requires_list_mode_bindings(tmp_path: Path) -> None:
@@ -1344,8 +1340,8 @@ def test_validation_requires_list_mode_bindings(tmp_path: Path) -> None:
         tmp_path, "demo.py", _GOOD_SOURCE.replace("mode_bindings = []", 'mode_bindings = "Plan"')
     )
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("mode_bindings must be a list" in err for err in report.errors)
+    assert report.ok
+    assert any("mode_bindings must be a list" in err for err in report.warnings)
 
 
 def test_validation_reports_build_params_failure(tmp_path: Path) -> None:
@@ -1354,8 +1350,8 @@ def test_validation_reports_build_params_failure(tmp_path: Path) -> None:
     )
     path = _write(tmp_path, "demo.py", source)
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("build_params({}) raised KeyError" in err for err in report.errors)
+    assert report.ok
+    assert any("build_params({}) raised KeyError" in err for err in report.warnings)
 
 
 def test_validation_reports_build_params_wrong_return_type(tmp_path: Path) -> None:
@@ -1364,8 +1360,8 @@ def test_validation_reports_build_params_wrong_return_type(tmp_path: Path) -> No
     )
     path = _write(tmp_path, "demo.py", source)
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("not a WorkflowParams" in err for err in report.errors)
+    assert report.ok
+    assert any("not a WorkflowParams" in err for err in report.warnings)
 
 
 # ── validation: phase graph ───────────────────────────────────────────────────
@@ -1374,15 +1370,15 @@ def test_validation_reports_build_params_wrong_return_type(tmp_path: Path) -> No
 def test_validation_rejects_dangling_transition_edges(tmp_path: Path) -> None:
     path = _write(tmp_path, "demo.py", _GOOD_SOURCE.replace('next="two"', 'next="nowhere"'))
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("next='nowhere'" in err for err in report.errors)
+    assert report.ok
+    assert any("next='nowhere'" in err for err in report.warnings)
 
 
 def test_validation_rejects_duplicate_phase_names(tmp_path: Path) -> None:
     path = _write(tmp_path, "demo.py", _GOOD_SOURCE.replace('name="two"', 'name="one"'))
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("repeats the phase name" in err for err in report.errors)
+    assert report.ok
+    assert any("repeats the phase name" in err for err in report.warnings)
 
 
 def test_validation_rejects_non_phasespec_entries(tmp_path: Path) -> None:
@@ -1390,8 +1386,8 @@ def test_validation_rejects_non_phasespec_entries(tmp_path: Path) -> None:
         tmp_path, "demo.py", _GOOD_SOURCE.replace('PhaseSpec(name="two", on_reject="one")', '"two"')
     )
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("not a PhaseSpec" in err for err in report.errors)
+    assert report.ok
+    assert any("not a PhaseSpec" in err for err in report.warnings)
 
 
 def test_validation_rejects_non_positive_max_turns(tmp_path: Path) -> None:
@@ -1401,24 +1397,24 @@ def test_validation_rejects_non_positive_max_turns(tmp_path: Path) -> None:
         _GOOD_SOURCE.replace('name="one", next="two"', 'name="one", next="two", max_turns=0'),
     )
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("max_turns=0" in err for err in report.errors)
+    assert report.ok
+    assert any("max_turns=0" in err for err in report.warnings)
 
 
 def test_validation_rejects_non_list_phases(tmp_path: Path) -> None:
     source = _GOOD_SOURCE.split("    phases = [")[0] + '    phases = "one"\n'
     path = _write(tmp_path, "demo.py", source)
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("must be a list of PhaseSpec" in err for err in report.errors)
+    assert report.ok
+    assert any("must be a list of PhaseSpec" in err for err in report.warnings)
 
 
 def test_validation_rejects_empty_phases_with_default_runner(tmp_path: Path) -> None:
     source = _GOOD_SOURCE.split("    phases = [")[0] + "    phases = []\n"
     path = _write(tmp_path, "demo.py", source)
     report = validate_workflow_file(str(path), root=tmp_path)
-    assert not report.ok
-    assert any("phases is empty" in err for err in report.errors)
+    assert report.ok
+    assert any("phases is empty" in err for err in report.warnings)
 
 
 def test_validation_only_warns_about_empty_phases_with_a_custom_runner(tmp_path: Path) -> None:
@@ -1490,7 +1486,7 @@ def test_report_render_fail_numbers_errors_and_warnings() -> None:
         plugin_names=("demo",),
     ).render()
     assert "result: FAIL" in text
-    assert "errors (2)" in text
+    assert "unloadable (2)" in text
     assert "1. first bad thing" in text
     assert "2. second bad thing" in text
     assert "warnings (1)" in text
@@ -2602,3 +2598,20 @@ async def test_edits_after_approval_require_a_fresh_workflow_verdict(tmp_path: P
     assert await runner._validate(ctx) is CreateWorkflowState.SUMMARIZE
     assert len(reports) == 2
     assert ctx.validation_summary == "Reviewed the exact package"
+
+
+async def test_validate_approves_over_warnings_and_records_them(tmp_path: Path) -> None:
+    runner = _validating_runner(tmp_path)
+    ctx = _authoring_context(tmp_path)
+
+    async def turn(_text: str, **kwargs: object) -> None:
+        await _call(kwargs["tools"], "approve_workflow", "accepting the advice")
+
+    runner._run_turn = turn  # type: ignore[method-assign]
+    assert await runner._validate(ctx) is CreateWorkflowState.SUMMARIZE
+    warnings = ctx.validation_evidence["warnings"]
+    assert isinstance(warnings, list) and warnings, "the fixture must carry a warning"
+    assert runner._accepted_warnings(ctx) == warnings
+    assert ctx.validation_evidence["errors"] == []
+    assert ctx.artifacts["validate"].metadata["ok"] is True
+    assert "result: WARNING" in ctx.validation_report

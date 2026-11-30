@@ -104,7 +104,7 @@ class DocReview(WorkflowPlugin):
 '''
 
 _BROKEN_SOURCE = '''\
-"""doc_review — first attempt with a dangling edge."""
+"""First attempt: the plugin is named for a different workflow, so it is unloadable."""
 
 from __future__ import annotations
 
@@ -112,10 +112,10 @@ from agenthicc.workflows.plugin import PhaseSpec, WorkflowPlugin
 
 
 class DocReview(WorkflowPlugin):
-    name = "doc_review"
+    name = "other_review"
     description = "Draft a document, then review it."
     mode_bindings = []
-    phases = [PhaseSpec(name="draft", next="reviewww")]
+    phases = [PhaseSpec(name="draft")]
 '''
 
 
@@ -369,7 +369,6 @@ async def test_cache_stable_template_round_trips_through_real_validator(tmp_path
         str(package),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
     assert report.ok, report.render()
     assert report.cache_contract == "contract-native"
@@ -552,6 +551,7 @@ def test_validation_reimports_after_the_file_is_repaired(tmp_path: Path) -> None
     path.write_text(_BROKEN_SOURCE, encoding="utf-8")
     first = validate_workflow_file(str(path), expected_name="doc_review", root=tmp_path)
     assert not first.ok
+    assert any("other_review" in error for error in first.errors)
 
     path.write_text(_GENERATED_SOURCE, encoding="utf-8")
     second = validate_workflow_file(str(path), expected_name="doc_review", root=tmp_path)

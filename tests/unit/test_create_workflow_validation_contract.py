@@ -31,8 +31,8 @@ def test_authored_workflow_needs_an_invocation_description(
         str(path), expected_name="doc_review", root=tmp_path, authored=True
     )
 
-    assert not report.ok
-    assert any("invocation.when_to_use" in error for error in report.errors)
+    assert report.ok
+    assert any("invocation.when_to_use" in error for error in report.warnings)
     if static_only:
         assert report.validation == "static_only"
 
@@ -53,11 +53,10 @@ def test_strict_validation_rejects_a_second_agents_reader(tmp_path: Path) -> Non
         str(package),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
 
-    assert not report.ok
-    assert any("AGENTS.md" in error for error in report.errors)
+    assert report.ok
+    assert any("AGENTS.md" in error for error in report.warnings)
 
 
 def test_unrelated_plugin_error_does_not_corrupt_cache_contract_status(tmp_path: Path) -> None:
@@ -75,13 +74,12 @@ def test_unrelated_plugin_error_does_not_corrupt_cache_contract_status(tmp_path:
         str(package),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
 
-    assert not report.ok
+    assert report.ok
     assert report.cache_contract == "contract-native"
-    assert report.categories["plugin"] == "fail"
-    assert any("description is empty" in error for error in report.errors)
+    assert report.categories["plugin"] == "warning"
+    assert any("description is empty" in warning for warning in report.warnings)
 
 
 def test_malformed_phase_collection_is_reported_without_validator_crash(tmp_path: Path) -> None:
@@ -101,8 +99,8 @@ class Broken(WorkflowPlugin):
 
     report = validate_workflow_file(str(path), expected_name="broken", root=tmp_path)
 
-    assert not report.ok
-    assert any("phases must be a list" in error for error in report.errors)
+    assert report.ok
+    assert any("phases must be a list" in error for error in report.warnings)
 
 
 def test_validator_allows_imports_from_any_module(tmp_path: Path) -> None:
@@ -139,7 +137,6 @@ if False:
         str(package),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
     )
 
     assert report.ok, report.render()
@@ -209,7 +206,6 @@ def test_required_unavailable_optional_integration_is_actionable(tmp_path: Path)
         str(path),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
         available_integrations={
             "browser": {
                 "selected": True,
@@ -220,9 +216,9 @@ def test_required_unavailable_optional_integration_is_actionable(tmp_path: Path)
         },
     )
 
-    assert not report.ok
+    assert report.ok
     assert report.categories["optional_dependencies"] == "fail"
-    assert any("uv sync --extra cloakbrowser" in error for error in report.errors)
+    assert any("uv sync --extra cloakbrowser" in error for error in report.warnings)
     assert "binary_missing" in str(report.evidence["optional_integrations"])
 
 
@@ -247,7 +243,6 @@ def test_required_unavailable_optional_integration_can_use_declared_fallback(
         str(path),
         expected_name="release_check",
         root=tmp_path,
-        strict_cache_contract=True,
         available_integrations={
             "browser": {
                 "selected": True,
