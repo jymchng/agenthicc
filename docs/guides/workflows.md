@@ -271,6 +271,41 @@ expected_tool=)` at the top of each attempt, and
 `fail_reason`. A runner that sets any other `fail_reason` text still gets the
 error row, with that text.
 
+### How `goal_flow` spends its attempts
+
+`goal_flow` tells two kinds of unfinished attempt apart by what the runtime saw
+the agent do, not by what the agent said:
+
+| The attempt ended with | It is continued with | Budget it uses |
+|---|---|---|
+| No tool run (the agent only talked) | "You have not called `<tool>`. If the work is done, call it now; if it is not, continue the work and call it when it is." | `max_phase_attempts` (default 5) |
+| At least one tool run or file change | "Continue the work. Call `<tool>` when this phase is complete." | A separate budget of three times `max_phase_attempts` (default 15) |
+
+So an agent that is still working when a turn reaches its limit keeps going,
+and one that will never call the tool still stops after five tries. The
+transcript shows `⟳ implement: continuing (2 of 15); …` for the first kind and
+`⟳ implement: attempt 2 of 5; …` for the second.
+
+Set the budget in the configuration; an invalid value means 5 and the most is 20:
+
+```toml
+[workflows.goal_flow]
+max_phase_attempts = 8
+```
+
+When a budget is used up in an interactive session, `goal_flow` asks once
+before giving up: **Keep trying** (the phase starts again with a fresh budget,
+at most three times for one goal and phase), **Skip this goal** (offered while
+a goal is being implemented or verified; it uses the same skip as
+`skip_phase`), or **Stop and save the run**. No answer, a cancelled question,
+and every headless, background or replayed session mean stop: the run pauses
+with its reason, which now ends with how far it got, for example
+`…; goals: 3 verified, 1 active, 2 pending`.
+
+`agenthicc.workflows.phase_attempts` provides this for any runner:
+`PhaseAttempts` is the loop of a phase (`open`, `begin()`, `reminder(call)`,
+`reason()`), and `ask_before_giving_up()` asks the question.
+
 ### Workflow errors are saved before the TUI returns to idle
 
 All workflow setup, phase, provider, tool, timeout, cancellation, and other
