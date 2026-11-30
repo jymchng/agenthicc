@@ -164,7 +164,13 @@ class PoolIsolation:
         so it is never mistaken for the worker's own edits.
 
         All-or-nothing: when any worktree cannot be created or prepared, those
-        already created are removed and :class:`IsolationError` names the cause.
+        this call already created are removed (earlier ones stay) and
+        :class:`IsolationError` names the cause. A pool may call this again for a
+        task that starts later, so a dependent's worktree begins from the work
+        its dependencies already applied (SUBAGENT-29) and is prepared like the
+        first ones; worktrees made by earlier calls are not touched again. The
+        snapshot waits for any patch being applied, so it never reads a
+        half-applied workspace.
         """
         plan = BootstrapPlan(include=IncludeSelection())
         if self._bootstrap:
@@ -175,9 +181,15 @@ class PoolIsolation:
             except BootstrapError as exc:
                 raise IsolationError(str(exc)) from exc
         try:
-            base = await asyncio.to_thread(self._manager.snapshot_commit)
+            async with self._apply_lock:
+                base = await asyncio.to_thread(self._manager.snapshot_commit)
         except WorktreeError as exc:
             raise IsolationError(f"could not snapshot the workspace: {exc}") from exc
+        created: list[str] = []
+
+        async def _remove_created() -> None:
+            await self.cleanup(frozenset(t for t in self._records if t not in created))
+
         try:
             for task_id in task_ids:
                 record = await asyncio.to_thread(
@@ -188,24 +200,25 @@ class PoolIsolation:
                     require_clean=False,
                 )
                 self._records[task_id] = record
+                created.append(task_id)
             included = {
                 task_id: await asyncio.to_thread(
-                    copy_included, self.repository, Path(record.path), plan.include
+                    copy_included, self.repository, Path(self._records[task_id].path), plan.include
                 )
-                for task_id, record in self._records.items()
+                for task_id in created
             }
             if plan.setup is not None:
-                await self._run_setup(plan)
+                await self._run_setup(plan, created)
         except BootstrapError as exc:
-            await self.cleanup(frozenset())
+            await _remove_created()
             raise IsolationError(str(exc)) from exc
         except asyncio.CancelledError:
-            await self.cleanup(frozenset())  # setup can run for minutes; leave nothing behind
+            await _remove_created()  # setup can run for minutes; leave nothing behind
             raise
         except Exception as exc:
-            await self.cleanup(frozenset())
+            await _remove_created()
             raise IsolationError(f"could not create a worker worktree: {exc}") from exc
-        if plan.setup_note:
+        if plan.setup_note and plan.setup_note not in self._notes:
             self._notes.append(plan.setup_note)
         workspaces: dict[str, WorkerWorkspace] = {}
         for task_id in task_ids:
@@ -229,8 +242,8 @@ class PoolIsolation:
             self._trust_store = EnvironmentTrustStore()
         return self._trust_store
 
-    async def _run_setup(self, plan: BootstrapPlan) -> None:
-        """Run the trusted setup in every new worktree at once, then record the result.
+    async def _run_setup(self, plan: BootstrapPlan, task_ids: Sequence[str]) -> None:
+        """Run the trusted setup in each of *task_ids*' new worktrees at once, then record the result.
 
         Cancelling the pool's start stops the commands. The worktree's state
         after setup becomes its base commit.
@@ -250,7 +263,7 @@ class PoolIsolation:
                     cancel,
                 )
             )
-            for task_id, record in self._records.items()
+            for task_id, record in ((t, self._records[t]) for t in task_ids)
         }
         try:
             await asyncio.gather(*pending.values())
@@ -258,7 +271,8 @@ class PoolIsolation:
             cancel.set()
             await asyncio.gather(*pending.values(), return_exceptions=True)
             raise
-        for task_id, record in list(self._records.items()):
+        for task_id in task_ids:
+            record = self._records[task_id]
             head = await asyncio.to_thread(
                 self._manager.commit_all, Path(record.path), "agenthicc subagent environment setup"
             )

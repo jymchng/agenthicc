@@ -266,6 +266,7 @@ def build_commented_config_template() -> str:
     )
     _comment(lines, 'allowed_models = ["model-id", "openai/other-model"]')
     _field(lines, "allow_call_overrides", False)
+    _comment(lines, 'provider_profiles = ["cheap-openai"]  # saved [providers.*] a task may name')
     _field(lines, "max_depth", 1, "workers cannot delegate at the default depth")
     _field(lines, "max_tasks", 64, "maximum tasks admitted by one pool")
     _field(lines, "max_concurrent", 16, "hard ceiling; spawn_subagents defaults to 16")

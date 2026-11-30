@@ -39,9 +39,11 @@ from agenthicc.subagents.communication import (
     make_parent_communication_tools,
     registry_for_session,
 )
+from agenthicc.subagents.dependencies import validate_dependencies
 from agenthicc.subagents.directory import PoolDirectory
 from agenthicc.subagents.spawn_mode import SpawnMode, background_receipt_text, current_spawn_mode
 from agenthicc.subagents.policy import SubagentExecutionPolicy
+from agenthicc.subagents.providers import ProviderRefusal, ProviderRoute
 from agenthicc.tools.surface import ToolSurface
 from agenthicc.subagents.pool import (
     SubagentTask,
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
     from agenthicc.kernel.processor import EventProcessor
     from agenthicc.memory.journal import ConversationJournal
     from agenthicc.plugins.registry import ToolRegistry
+    from agenthicc.subagents.providers import ProviderRouter
     from agenthicc.tools.base import ToolLike
     from agenthicc.runners.retry import RetryConfig
     from agenthicc.runners.usage_ledger import UsageLedger
@@ -96,6 +99,99 @@ def _model_allowed(model: str, provider: str, allowed_models: frozenset[str] | N
     return model in allowed_models or f"{provider}/{model}" in allowed_models
 
 
+def _checked_model(
+    raw: str, provider: str, allowed_models: frozenset[str] | None
+) -> tuple[str | None, str]:
+    """Validate a model named by the call or by one task: ``(model, "")`` or ``(None, error)``.
+
+    The model must be an identifier on the session provider (a provider
+    qualifier, when present, must name that provider) and must pass the
+    operator's ``subagents.allowed_models``.
+    """
+    model = raw.strip()
+    if not model or not _MODEL_ID.fullmatch(model):
+        return None, "model must be a model identifier"
+    from agenthicc.config import SUPPORTED_PROVIDERS
+
+    model_provider, separator, model_id = model.partition("/")
+    if separator and model_provider.casefold() in SUPPORTED_PROVIDERS:
+        if model_provider.casefold() != provider.casefold():
+            return None, (
+                f"model provider {model_provider!r} does not match session provider {provider!r}"
+            )
+        model = model_id
+    if not _model_allowed(model, provider, allowed_models):
+        return None, (
+            f"model {model!r} is not in subagents.allowed_models: "
+            f"{', '.join(sorted(allowed_models or ()))}"
+        )
+    return model, ""
+
+
+async def _provider_ceiling(
+    profiles: list[str],
+    policy: SubagentExecutionPolicy | None,
+    approvals: "ApprovalBroker | None",
+) -> dict[str, object] | None:
+    """Apply the Safe/Plan/Yolo ceiling to sending work to another provider, or ``None`` to go on.
+
+    Sending a task and its context to a provider is outbound network use, so the
+    session's mode decides: Plan blocks it, Safe asks the person once for the
+    profiles named, Yolo allows it. With no approval channel an ask is a refusal.
+    A call with no mode policy (no capability hooks at all) has no ceiling.
+    """
+    if policy is None:
+        return None
+    network = "network"
+    if network in policy.blocked_capabilities:
+        return {
+            "ok": False,
+            "status": "refused",
+            "error_code": "provider_blocked_by_mode",
+            "error": (
+                f"{policy.mode_name} mode blocks sending work to another provider "
+                f"({', '.join(profiles)})"
+            ),
+        }
+    if network not in policy.approval_required:
+        return None
+    declined: dict[str, object] = {
+        "ok": False,
+        "status": "refused",
+        "error_code": "provider_not_approved",
+        "error": (
+            f"{policy.mode_name} mode asks before sending work to another provider "
+            f"({', '.join(profiles)}) and it was not approved"
+        ),
+    }
+    if approvals is None:
+        return declined
+    from agenthicc.tools.approval import ApprovalRequest
+
+    response = await approvals.request_approval(
+        ApprovalRequest(
+            tool_name="spawn_subagents",
+            tool_use_id="",
+            tool_input={"provider_profiles": list(profiles)},
+            capabilities=frozenset({network}),
+            event=asyncio.Event(),
+            reason=(
+                f"{policy.mode_name} mode asks before sending worker tasks to another provider "
+                f"({', '.join(profiles)})."
+            ),
+        )
+    )
+    return None if response.allowed else declined
+
+
+def _checked_effort(raw: str) -> tuple[str | None, str]:
+    """Validate an effort named by the call or by one task: ``(effort, "")`` or ``(None, error)``."""
+    effort = raw.strip().casefold()
+    if effort not in _EFFORTS:
+        return None, f"effort must be one of {', '.join(_EFFORTS)}"
+    return effort, ""
+
+
 class _SpawnTaskInput(TypedDict):
     """Structured task input accepted by ``spawn_subagents``.
 
@@ -114,6 +210,19 @@ class _SpawnTaskInput(TypedDict):
     context: str | None
     workflow: str | None
     params: dict[str, str] | None
+    #: SUBAGENT-28: this task's own model and effort. Both need the operator's
+    #: ``subagents.allow_call_overrides`` and follow the rules of the call-wide
+    #: ``model`` and ``effort``, which they override for this task only.
+    model: str | None
+    effort: str | None
+    #: SUBAGENT-29: a name other tasks of this call can depend on, and the names
+    #: of the tasks that must succeed before this one starts. ``id`` defaults to
+    #: ``task-<position>``.
+    id: str | None
+    depends_on: list[str] | None
+    #: SUBAGENT-30: a saved provider profile, named in ``subagents.provider_profiles``,
+    #: this task's worker runs on. The model sees profile names, never credentials.
+    provider: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +260,7 @@ def make_spawn_subagents_tool(
     parent_pool_id: str = "",
     ancestry: tuple[tuple[str, str], ...] = (),
     owner_lineage: tuple[str, ...] = (),
+    provider_router: "ProviderRouter | None" = None,
 ) -> Callable[..., object]:
     """Return a ``spawn_subagents`` @tool()-decorated function.
 
@@ -321,6 +431,14 @@ def make_spawn_subagents_tool(
                    - context (str, optional): Additional background context.
                    - workflow (str, optional): Run an eligible named workflow.
                    - params (mapping, optional): String parameters for that workflow.
+                   - id (str, optional): A name for this task (default task-<position>).
+                   - provider (str, optional): a saved provider profile to run this worker on;
+                     offered only when the operator lists profiles in subagents.provider_profiles.
+                   - depends_on (list of str, optional): ids of tasks of this call that must
+                     succeed first; their results are passed in. A task whose dependency
+                     fails does not start.
+                   - model (str, optional): Model for this task; operator-enabled only.
+                   - effort (str, optional): Reasoning effort for this task; operator-enabled only.
             max_concurrent: Maximum number of subagents running at once; it must not exceed the configured pool limit.
             model: Optional model override; available only when the operator enables it.
             effort: Optional reasoning-effort override; available only when enabled.
@@ -359,38 +477,14 @@ def make_spawn_subagents_tool(
             }
         call_model: str | None = None
         if model is not None:
-            call_model = model.strip()
-            if not call_model or not _MODEL_ID.fullmatch(call_model):
-                return {"ok": False, "error": "model must be a model identifier"}
-            from agenthicc.config import SUPPORTED_PROVIDERS
-
-            model_provider, separator, model_id = call_model.partition("/")
-            if separator and model_provider.casefold() in SUPPORTED_PROVIDERS:
-                if model_provider.casefold() != provider.casefold():
-                    return {
-                        "ok": False,
-                        "error": (
-                            f"model provider {model_provider!r} does not match session provider "
-                            f"{provider!r}"
-                        ),
-                    }
-                call_model = model_id
-            if not _model_allowed(call_model, provider, _allowed_models):
-                return {
-                    "ok": False,
-                    "error": (
-                        f"model {call_model!r} is not in subagents.allowed_models: "
-                        f"{', '.join(sorted(_allowed_models or ()))}"
-                    ),
-                }
+            call_model, model_error = _checked_model(model, provider, _allowed_models)
+            if call_model is None:
+                return {"ok": False, "error": model_error}
         call_effort: str | None = None
         if effort is not None:
-            call_effort = effort.strip().casefold()
-            if call_effort not in _EFFORTS:
-                return {
-                    "ok": False,
-                    "error": f"effort must be one of {', '.join(_EFFORTS)}",
-                }
+            call_effort, effort_error = _checked_effort(effort)
+            if call_effort is None:
+                return {"ok": False, "error": effort_error}
 
         if not isinstance(tasks, list):
             return {"ok": False, "error": "tasks must be a list of task objects"}
@@ -459,19 +553,91 @@ def make_spawn_subagents_tool(
                     "ok": False,
                     "error": f"Unknown agent type {agent_type!r}. Known types: {known}",
                 }
+            raw_provider = raw_mapping.get("provider")
+            task_provider: str | None = None
+            task_route: ProviderRoute | None = None
+            if raw_provider is not None:
+                if not isinstance(raw_provider, str) or not raw_provider.strip():
+                    return {"ok": False, "error": f"tasks[{i}].provider must be a profile name"}
+                task_provider = raw_provider.strip()
+                if provider_router is None or not provider_router.allowed:
+                    return {
+                        "ok": False,
+                        "status": "refused",
+                        "error_code": "provider_not_allowed",
+                        "error": (
+                            f"tasks[{i}].provider: workers cannot use another provider; an "
+                            "operator must list profiles in subagents.provider_profiles first"
+                        ),
+                    }
+                chosen = provider_router.route(task_provider)
+                if isinstance(chosen, ProviderRefusal):
+                    return {
+                        "ok": False,
+                        "status": "refused",
+                        "error_code": chosen.code,
+                        "error": f"tasks[{i}].provider: {chosen.message}",
+                    }
+                task_route = chosen
+            # The call-wide model names a model of the session provider, so it never
+            # crosses to a worker on another one; the effort ladder is shared.
+            task_model = call_model if task_route is None else None
+            task_effort = call_effort
+            for field_name in ("model", "effort"):
+                raw_value = raw_mapping.get(field_name)
+                if raw_value is None:
+                    continue
+                if not _allow_call_overrides:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"tasks[{i}].{field_name}: per-task model and effort overrides are "
+                            "disabled; an operator must enable subagents.allow_call_overrides "
+                            "first."
+                        ),
+                    }
+                if not isinstance(raw_value, str):
+                    return {"ok": False, "error": f"tasks[{i}].{field_name} must be a string"}
+                if field_name == "model":
+                    task_model, task_error = _checked_model(
+                        raw_value,
+                        task_route.provider if task_route is not None else provider,
+                        _allowed_models,
+                    )
+                    rejected = task_model is None
+                else:
+                    task_effort, task_error = _checked_effort(raw_value)
+                    rejected = task_effort is None
+                if rejected:
+                    return {"ok": False, "error": f"tasks[{i}].{field_name}: {task_error}"}
+            raw_id = raw_mapping.get("id")
+            if raw_id is not None and not isinstance(raw_id, str):
+                return {"ok": False, "error": f"tasks[{i}].id must be a string"}
+            task_id = raw_id.strip() if raw_id is not None else f"task-{i}"
+            raw_needs = raw_mapping.get("depends_on")
+            if raw_needs is not None and (
+                not isinstance(raw_needs, list)
+                or not all(isinstance(item, str) for item in raw_needs)
+            ):
+                return {"ok": False, "error": f"tasks[{i}].depends_on must be a list of task ids"}
+            needs = tuple(item.strip() for item in raw_needs) if raw_needs else ()
             subagent_tasks.append(
                 SubagentTask(
-                    task_id=f"task-{i}",
+                    task_id=task_id,
                     agent_type=agent_type,
                     task_description=task_desc,
                     context=context,
+                    model=task_model,
+                    effort=task_effort,
+                    depends_on=needs,
+                    provider=task_provider,
                 )
             )
             workflow_name = raw_mapping.get("workflow")
             if workflow_name is not None:
                 if not isinstance(workflow_name, str) or not workflow_name.strip():
                     return {"ok": False, "error": f"tasks[{i}].workflow must be a name"}
-                requested_workflows[f"task-{i}"] = (
+                requested_workflows[task_id] = (
                     workflow_name.strip(),
                     raw_mapping.get("params"),
                 )
@@ -480,6 +646,20 @@ def make_spawn_subagents_tool(
 
         if not subagent_tasks:
             return {"ok": False, "error": "tasks list is empty", **pool_metadata}
+        graph_refusal = validate_dependencies(
+            [task.task_id for task in subagent_tasks],
+            {task.task_id: task.depends_on for task in subagent_tasks},
+            frozenset(requested_workflows),
+        )
+        if graph_refusal is not None:
+            return {
+                "ok": False,
+                "status": "refused",
+                "error_code": graph_refusal.code,
+                "error": f"{graph_refusal.code}: {graph_refusal.message}",
+                "task_ids": list(graph_refusal.task_ids),
+                **pool_metadata,
+            }
 
         # SUBAGENT-13: refuse a type that cannot do its job in this session
         # before any worker, panel row, ledger entry or provider call exists.
@@ -570,7 +750,7 @@ def make_spawn_subagents_tool(
                 spec,
                 parent_model=parent_model,
                 default_model=default_model,
-                call_model=call_model,
+                task_model=None,
             )
             context_window = _worker_context_window(worker_model, execution_settings)
             memory_tokens = _worker_memory_tokens(
@@ -588,7 +768,7 @@ def make_spawn_subagents_tool(
                 "effort": _worker_effort(
                     spec,
                     default_effort=_settings.default_effort,
-                    call_effort=call_effort,
+                    task_effort=None,
                     provider_options=provider_options or {},
                 ),
                 "context": memory_tokens,
@@ -606,8 +786,6 @@ def make_spawn_subagents_tool(
             "default_context": _settings.default_context,
             "allowed_models": sorted(_allowed_models) if _allowed_models is not None else None,
             "allow_call_overrides": _allow_call_overrides,
-            "call_model": call_model,
-            "call_effort": call_effort,
             "depth": pool_depth,
             "max_depth": _settings.max_depth,
             "max_tasks": task_ceiling,
@@ -616,6 +794,15 @@ def make_spawn_subagents_tool(
             "types": effective_routing,
         }
         routing_policy["tool_surface_generation"] = spawn_surface.generation
+        used_profiles = sorted({task.provider for task in subagent_tasks if task.provider})
+        if used_profiles and provider_router is not None:
+            # The profile, its provider and its model only: never a credential.
+            routes = {
+                name: (route.provider, route.model)
+                for name in used_profiles
+                if isinstance(route := provider_router.route(name), ProviderRoute)
+            }
+            routing_policy["provider_routes"] = routes
         fp = _tasks_fingerprint(
             subagent_tasks,
             policy_revision=(spawn_policy.policy_revision if spawn_policy else ""),
@@ -708,6 +895,11 @@ def make_spawn_subagents_tool(
                 **pool_metadata,
             }
 
+        if used_profiles:
+            ceiling = await _provider_ceiling(used_profiles, spawn_policy, approval_svc)
+            if ceiling is not None:
+                return {**ceiling, **pool_metadata}
+
         pool = SubagentPool(
             tasks=subagent_tasks,
             parent_runner=parent_runner,
@@ -733,8 +925,6 @@ def make_spawn_subagents_tool(
             default_model=default_model,
             default_effort=_settings.default_effort,
             default_context=_settings.default_context,
-            call_model=call_model,
-            call_effort=call_effort,
             execution_settings=execution_settings,
             allowed_models=_allowed_models,
             depth=pool_depth,
@@ -748,6 +938,7 @@ def make_spawn_subagents_tool(
             subagent_settings=_settings,
             max_workers=_settings.max_workers,
             stop_grace_s=_settings.stop_grace_s,
+            provider_router=provider_router,
         )
         from agenthicc.memory.journal import persist_journal_record
         from agenthicc.runners.agent_turn_context import (
@@ -950,7 +1141,12 @@ def make_spawn_subagents_tool(
         }
 
     metadata = cast("ToolMeta", vars(spawn_subagents)[TOOL_META])
-    _augment_type_schema(metadata, _registry, allow_call_overrides=_allow_call_overrides)
+    _augment_type_schema(
+        metadata,
+        _registry,
+        allow_call_overrides=_allow_call_overrides,
+        provider_profiles=provider_router.allowed if provider_router is not None else (),
+    )
     base_description = metadata.description
     from agenthicc.runners.workflow_execution_context import current_workflow_run_id
     from agenthicc.subagents.phase import current_phase_pools
@@ -1087,15 +1283,34 @@ def _tasks_fingerprint(
     reuse stale output.  The explicit object shape also makes future key
     additions less error-prone than positional tuples.
     """
+    needed = {name for item in tasks for name in item.depends_on}
     entries: list[dict[str, object]] = [
         {
             "type": agent_type,
             "task": task,
             "context": context,
+            # The task's own routing (SUBAGENT-28), resolved against the call-wide values.
+            "model": model,
+            "effort": effort,
+            # The graph (SUBAGENT-29): only a task in an edge is named, so a call
+            # without dependencies keeps its order-insensitive, position-free hash.
+            "id": task_id,
+            "depends_on": list(depends_on),
+            "provider": provider_profile,
             "type_policy_revision": (type_policy_revisions or {}).get(agent_type, ""),
         }
-        for agent_type, task, context in sorted(
-            (item.agent_type, item.task_description, item.context) for item in tasks
+        for agent_type, task, context, model, effort, task_id, depends_on, provider_profile in sorted(
+            (
+                item.agent_type,
+                item.task_description,
+                item.context,
+                item.model or "",
+                item.effort or "",
+                item.task_id if item.depends_on or item.task_id in needed else "",
+                item.depends_on,
+                item.provider or "",
+            )
+            for item in tasks
         )
     ]
     entries.append({"policy_revision": policy_revision})
@@ -1246,6 +1461,7 @@ def _augment_type_schema(
     registry: SubagentTypeRegistry,
     *,
     allow_call_overrides: bool,
+    provider_profiles: tuple[str, ...] = (),
 ) -> None:
     """Add the session's type enum and operator-enabled routing inputs."""
     parameters = metadata.parameters
@@ -1287,8 +1503,47 @@ def _augment_type_schema(
     required = item_schema.get("required")
     if isinstance(required, list):
         item_schema["required"] = [
-            name for name in required if name not in {"context", "workflow", "params"}
+            name
+            for name in required
+            if name
+            not in {
+                "context",
+                "workflow",
+                "params",
+                "model",
+                "effort",
+                "id",
+                "depends_on",
+                "provider",
+            }
         ]
+    if not allow_call_overrides:
+        item_properties.pop("model", None)
+        item_properties.pop("effort", None)
+    else:
+        task_model_schema = item_properties.get("model")
+        if isinstance(task_model_schema, dict):
+            task_model_schema["description"] = (
+                "Operator-enabled model for this task; overrides the call's model and must "
+                "match the active provider and allow-list."
+            )
+        task_effort_schema = item_properties.get("effort")
+        if isinstance(task_effort_schema, dict):
+            task_effort_schema["enum"] = list(_EFFORTS)
+            task_effort_schema["description"] = (
+                "Operator-enabled reasoning effort for this task; overrides the call's effort."
+            )
+    if not provider_profiles:
+        item_properties.pop("provider", None)
+    else:
+        provider_schema = item_properties.get("provider")
+        if isinstance(provider_schema, dict):
+            provider_schema["enum"] = list(provider_profiles)
+            provider_schema["description"] = (
+                "Run this task's worker on a saved provider profile instead of the session "
+                "provider. The task and its context are sent to that provider; its model is the "
+                "profile's unless the task names one. The worker cannot spawn its own pool."
+            )
     type_schema = item_properties.get("type")
     if isinstance(type_schema, dict):
         type_schema["enum"] = _known_type_names(registry)

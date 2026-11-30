@@ -5318,6 +5318,7 @@ class SubagentSettings:
     default_context: int | None = None
     allowed_models: tuple[str, ...] | None = None
     allow_call_overrides: bool = False
+    provider_profiles: tuple[str, ...] = ()  # saved [providers.*] a task may run on (SUBAGENT-30)
     max_depth: int = 1
     max_tasks: int = 64
     max_concurrent: int = 16
@@ -6300,7 +6301,13 @@ late registrations do not alter an existing session.
 class SubagentTask
 ```
 
-Fields: `task_id`, `agent_type`, `task_description`, `context`.
+Fields: `task_id`, `agent_type`, `task_description`, `context`, plus the optional
+per-task routing `model` and `effort` (SUBAGENT-28), `provider` (SUBAGENT-30: a saved profile named in `subagents.provider_profiles`
+that the worker runs on; the task never carries a credential), `depends_on` (SUBAGENT-29:
+the ids of the tasks of the same pool that must succeed first; their results
+become this task's context, and a failed dependency fails the task with
+`error_code="dependency_failed"`), and the workflow fields `workflow` and
+`workflow_refusal`.
 
 ### SubagentResult
 
@@ -7051,25 +7058,26 @@ Correlated continuation handle containing the pool broker and live task.
 ### run_pool
 
 ```python
-def run_pool(tasks: 'list[SubagentTask]', parent_runner: 'AgentRunnerBase', parent_model: 'str', tool_surface: 'ToolSurface', max_concurrent: 'int' = 4, app_state: 'AppState | None' = None, processor: 'EventProcessor | None' = None, conv_store: 'ConversationStore | None' = None, registry: 'SubagentTypeRegistry' = <agenthicc.subagents.types.SubagentTypeRegistry object at 0x7df3d2626120>, tool_registry: 'ToolRegistry | None' = None, usage_ledger: "'UsageLedger | None'" = None, conversation_id: 'str' = '', parent_run_id: 'str' = '', provider_options: 'Mapping[str, object] | None' = None, approval_svc: "'ApprovalService | None'" = None, workspace_access: "'WorkspaceAccessPolicy | None'" = None, conversation_journal: "'ConversationJournal | None'" = None, task_fingerprint: 'str' = '', policy: 'SubagentExecutionPolicy | None' = None, communication: 'AgentMessageBroker | None' = None, provider: 'str' = 'unknown', default_model: 'str' = '', default_effort: 'str' = '', default_context: 'int | None' = None, call_model: 'str | None' = None, call_effort: 'str | None' = None, execution_settings: 'ExecutionSettings | None' = None, allowed_models: 'frozenset[str] | None' = None) -> 'AggregatedResult'
+def run_pool(tasks: 'list[SubagentTask]', parent_runner: 'AgentRunnerBase', parent_model: 'str', tool_surface: 'ToolSurface', max_concurrent: 'int' = 4, app_state: 'AppState | None' = None, processor: 'EventProcessor | None' = None, conv_store: 'ConversationStore | None' = None, registry: 'SubagentTypeRegistry' = <agenthicc.subagents.types.SubagentTypeRegistry object at 0x7df3d2626120>, tool_registry: 'ToolRegistry | None' = None, usage_ledger: "'UsageLedger | None'" = None, conversation_id: 'str' = '', parent_run_id: 'str' = '', provider_options: 'Mapping[str, object] | None' = None, approval_svc: "'ApprovalService | None'" = None, workspace_access: "'WorkspaceAccessPolicy | None'" = None, conversation_journal: "'ConversationJournal | None'" = None, task_fingerprint: 'str' = '', policy: 'SubagentExecutionPolicy | None' = None, communication: 'AgentMessageBroker | None' = None, provider: 'str' = 'unknown', default_model: 'str' = '', default_effort: 'str' = '', default_context: 'int | None' = None, execution_settings: 'ExecutionSettings | None' = None, allowed_models: 'frozenset[str] | None' = None) -> 'AggregatedResult'
 ```
 
 Create a SubagentPool and run it. Convenience wrapper; it forwards provider,
-model/effort/context defaults and overrides, execution settings, and the model
-allowlist to workers.
+model/effort/context defaults, execution settings, and the model allowlist to
+workers. A task's own `model` and `effort` travel on its `SubagentTask`.
 
 ### make_spawn_subagents_tool
 
 ```python
-def make_spawn_subagents_tool(parent_runner: 'AgentRunnerBase', parent_model: str, tool_source: SubagentToolSelection | Callable[[], SubagentToolSelection], max_concurrent: int | None = None, app_state: 'AppState | None' = None, processor: 'EventProcessor | None' = None, conv_store: 'ConversationStore | None' = None, registry: agenthicc.subagents.types.SubagentTypeRegistry | None = None, retry_config: 'RetryConfig | None' = None, usage_ledger: 'UsageLedger | None' = None, conversation_id: str = '', parent_run_id: str = '', provider_options: collections.abc.Mapping[str, object] | None = None, approval_svc: 'ApprovalService | None' = None, workspace_access: 'WorkspaceAccessPolicy | None' = None, conversation_journal: 'ConversationJournal | None' = None, provider: str = 'unknown', execution_settings: 'ExecutionSettings | None' = None, subagent_settings: 'SubagentSettings | None' = None, default_model: str = '', allowed_models: frozenset[str] | None = None, parent_depth: int = 0, parent_pool_id: str = '', ancestry: tuple[tuple[str, str], ...] = (), owner_lineage: tuple[str, ...] = ()) -> collections.abc.Callable[..., object]
+def make_spawn_subagents_tool(parent_runner: 'AgentRunnerBase', parent_model: str, tool_source: SubagentToolSelection | Callable[[], SubagentToolSelection], max_concurrent: int | None = None, app_state: 'AppState | None' = None, processor: 'EventProcessor | None' = None, conv_store: 'ConversationStore | None' = None, registry: agenthicc.subagents.types.SubagentTypeRegistry | None = None, retry_config: 'RetryConfig | None' = None, usage_ledger: 'UsageLedger | None' = None, conversation_id: str = '', parent_run_id: str = '', provider_options: collections.abc.Mapping[str, object] | None = None, approval_svc: 'ApprovalService | None' = None, workspace_access: 'WorkspaceAccessPolicy | None' = None, conversation_journal: 'ConversationJournal | None' = None, provider: str = 'unknown', execution_settings: 'ExecutionSettings | None' = None, subagent_settings: 'SubagentSettings | None' = None, default_model: str = '', allowed_models: frozenset[str] | None = None, parent_depth: int = 0, parent_pool_id: str = '', ancestry: tuple[tuple[str, str], ...] = (), owner_lineage: tuple[str, ...] = (), provider_router: 'ProviderRouter | None' = None) -> collections.abc.Callable[..., object]
 ```
 
 Return a ``spawn_subagents`` @tool()-decorated function. It receives the active
 provider, execution/subagent settings, resolved operator default model and model
 allowlist for worker routing. Type ``model``, ``effort`` and ``context`` values
 are resolved against operator defaults and inherited parent values; explicit
-``model: inherit`` selects the parent model. Per-call model/effort overrides are
-hidden and rejected unless ``subagents.allow_call_overrides`` is enabled.
+``model: inherit`` selects the parent model. Per-call and per-task model/effort
+overrides (a task's own value wins over the call's) are hidden and rejected
+unless ``subagents.allow_call_overrides`` is enabled.
 Worker context is clamped to the selected model window, provider/model are
 recorded in usage accounting, and effective routing participates in resume
 fingerprints. The tool description tags each type with what it can do in this

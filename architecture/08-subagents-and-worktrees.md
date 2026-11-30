@@ -16,6 +16,8 @@ judged by what the runtime observed it do, not by what it says.
 | `subagents/directory.py` | Which workers may message which, across pools |
 | `subagents/delivery.py` | Runtime-authored notices: finished workers, questions, updates, finished terminals |
 | `subagents/phase.py` | Ownership of pools admitted by a workflow phase |
+| `subagents/providers.py` | `ProviderRouter`: the operator-listed provider profiles a worker may run on |
+| `subagents/dependencies.py` | Validation of a pool's task graph and the context a dependent receives |
 | `subagents/isolation.py` | One git worktree per file-changing worker |
 | `subagents/bootstrap.py` | Preparing each pool worktree: `.worktreeinclude` copies and trusted setup |
 | `subagents/spawn_mode.py` | Foreground or background spawn, and the background receipt |
@@ -62,6 +64,25 @@ Rules the pool enforces:
 - **Evidence.** Success is runtime-observed (`completion_evidence`). A worker
   that only narrates fails at once with a named reason (`missing_mutation`,
   `missing_action`). There is no hidden corrective turn.
+- **Routing is per task.** A task may carry its own `model` and `effort`
+  (SUBAGENT-28). `spawn_subagents` validates them once, against the session
+  provider and `subagents.allowed_models`, and resolves the call-wide value into
+  each task; the pool and worker read only the task. Nothing else is a per-task
+  option.
+- **Another provider is opt-in per profile.** `subagents.provider_profiles` lists
+  saved profiles; a task may name one (SUBAGENT-30). `ProviderRouter` resolves it
+  through the `/model` path, `spawn_subagents` applies the Safe/Plan/Yolo ceiling
+  (network capability) and the worker takes the profile's transport, model and
+  request options. Credentials stay in the router's execution settings and
+  transport; tasks, prompts, events and fingerprints carry only the profile name.
+- **Dependencies are one fan-out only.** A task may name `depends_on` tasks of
+  the same call (SUBAGENT-29). The graph is validated before any worker exists
+  (cycles, unknown ids, duplicates: `subagents/dependencies.py`). At run time a
+  waiting task holds no semaphore slot; it starts when every dependency
+  succeeded and receives their results as untrusted context, or fails with
+  `dependency_failed`. A dependent's worktree is cut when it starts, so it sees
+  what its dependencies applied. It is not a workflow engine: phases, approvals
+  and resumption stay in `workflows/`.
 - **Policy only narrows.** `subagents/policy.py` snapshots the effective policy
   at spawn. Mode, phase, skill, type and depth restrictions apply.
 - **Continuing a finished worker.** `continue_subagent` runs a new attempt of a

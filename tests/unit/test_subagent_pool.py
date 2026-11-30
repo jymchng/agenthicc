@@ -1015,14 +1015,14 @@ class TestSubagentWorkerRouting:
             effort="high",
         )
         call_worker = SubagentWorker(
-            task=SubagentTask("t3", "call_override_worker", "inspect"),
+            task=SubagentTask(
+                "t3", "call_override_worker", "inspect", model="call-model", effort="low"
+            ),
             spec=call_spec,
             index=1,
             parent_runner=SimpleNamespace(_transport=object()),
             parent_model="parent-model",
             tool_surface=ToolSurface(0, tuple([])),
-            call_model="call-model",
-            call_effort="low",
         )
 
         overridden = await self._run_with_capture(monkeypatch, call_worker)
@@ -1366,8 +1366,10 @@ class TestSpawnSubagentsTool:
             )
 
         assert result["ok"] is True
-        assert captured["call_model"] == "routed-model"
-        assert captured["call_effort"] == "high"
+        # The call-wide values become each task's own (SUBAGENT-28).
+        assert [(task.model, task.effort) for task in captured["tasks"]] == [
+            ("routed-model", "high")
+        ]
 
     def test_tool_schema_uses_dynamic_registry_names(self) -> None:
         from agenthicc.subagents.tool import make_spawn_subagents_tool

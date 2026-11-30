@@ -164,6 +164,28 @@ values take precedence over type and session defaults; model routing still uses
 the active provider and `subagents.allowed_models` ceiling. Otherwise a supplied
 value is rejected at the tool boundary (see [configuration](configuration.md#subagents)).
 
+A task may carry its own `model` and `effort` under the same switch and the same
+checks (an identifier on the session provider, inside `subagents.allowed_models`,
+an effort from the ladder). A task's value overrides the call's value for that
+task alone, so one pool can send a search to a cheap model and a change to a
+strong one:
+
+```json
+{
+  "tasks": [
+    {"type": "explorer", "task": "Find the callers of load_session.", "model": "fast-model", "effort": "low"},
+    {"type": "planner", "task": "Design the change.", "model": "strong-model", "effort": "high"}
+  ]
+}
+```
+
+A refused value names the task and the field (`tasks[1].model: model 'x' is not
+in subagents.allowed_models: ...`) before any worker starts. Nothing else is a
+per-task option: a task has no timeout, turn limit or token budget of its own,
+and isolation stays the operator's setting (`subagents.isolation`). Each
+`SubagentStarted` event reports the `model` and `effort` the runtime resolved
+for that worker.
+
 The generated task schema is:
 
 ```json
@@ -464,6 +486,124 @@ did not expose a required tool, because the mode blocks it, because workspace
 authorization denies the path, or because the user denies approval. The
 returned aggregate preserves those failures for the parent to reason about.
 
+## Running a worker on another provider
+
+By default every worker uses the session's provider and transport; a model
+override can only pick another model of that provider. An operator can allow
+specific **saved provider profiles**:
+
+```toml
+[providers.cheap-openai]
+provider = "openai"
+model = "gpt-5-mini"
+api_key_env = "OPENAI_API_KEY"
+
+[subagents]
+provider_profiles = ["cheap-openai"]   # opt-in, per profile; empty = off
+```
+
+A task may then name one:
+
+```json
+{"type": "explorer", "task": "Survey the failing tests.", "provider": "cheap-openai"}
+```
+
+The decision, and what follows from it:
+
+- **The operator lists profiles; the model never names a provider, an endpoint
+  or a key.** The `provider` field is an enum of the listed profile names. A
+  role cannot choose a provider (only a task can, so the choice stays visible in
+  the call).
+- **Admission.** A name that is not listed (`provider_not_allowed`), not saved
+  (`provider_unknown`), declares `capabilities.tools = false`
+  (`provider_unusable`) or has no credential (`provider_credentials_missing`,
+  which names the environment variable to set, never a value) refuses the call
+  before any worker starts, naming `tasks[i].provider`.
+- **The Safe/Plan/Yolo ceiling.** Sending a task and its context to another
+  provider is outbound network use. Plan mode refuses it
+  (`provider_blocked_by_mode`). Safe mode asks once per call for the profiles it
+  names; a denial, or no way to ask, refuses it (`provider_not_approved`). Yolo
+  allows it. A call whose results are already cached asks nothing.
+- **Credentials stay in the process.** The profile resolves through the same
+  path as `/model` and the credential is held by the profile's transport only.
+  It is not in the task, the worker's prompt, the tool result, the approval
+  request, the `SubagentStarted` event, the transcript or the resume
+  fingerprint, which carry the profile name, its provider and its model.
+- **The profile is what the worker runs on.** Model: the task's `model`, else the
+  profile's model. A role's `model:`, `subagents.default_model` and the parent's
+  model are values for the session provider and are not used; a task `model` is
+  checked against the profile's provider and `subagents.allowed_models`. The
+  call-wide `model` does not apply to a routed task. Request options
+  (temperature, headers, body fields) come from the profile, never from the
+  session's. Effort: the task's `effort`, else the profile's own
+  `reasoning_effort`; the role's and operator's effort are for the session
+  provider. An effort the provider rejects is retried once without it, as for any
+  worker.
+- **Usage** is recorded under the profile's provider and model.
+- **Failure.** A transport that cannot start fails that worker with
+  `provider_unavailable` (the exception type only) and runs nothing. Provider
+  errors during the run follow the normal worker retry and failure rules.
+- **A routed worker cannot spawn its own pool**, because a nested pool is built
+  on the session's transport. Workers on the session provider may, and their
+  nested pools may route to the same listed profiles.
+
+The transport of a profile is built the first time one of its workers runs and
+is shared by the workers of that turn; it is not closed explicitly, as the main
+provider's is not.
+
+## Task dependencies inside one pool
+
+A task may be named and may wait for other tasks of the same call:
+
+```json
+{
+  "tasks": [
+    {"id": "impl", "type": "implementer", "task": "Add the --json flag to `agenthicc sessions list`."},
+    {"id": "check", "type": "verifier", "task": "Verify the flag works and the tests pass.", "depends_on": ["impl"]}
+  ]
+}
+```
+
+- `id` is optional (default `task-<position>`): up to 32 letters, digits, `_`
+  and `-`, unique within the call. `depends_on` lists the `id`s that must
+  succeed first.
+- A task with no dependencies starts at once, as before. A dependent starts when
+  **every** dependency succeeded, and its context gains each dependency's
+  result (text, and the structured value when the role declares one), in the
+  order listed, under a heading that marks it **untrusted worker output**: it is
+  evidence, not instructions. A very long result is cut with a marker; the
+  whole result stays in the journal.
+- A waiting task holds no concurrency slot, so `max_concurrent = 1` cannot
+  deadlock a pool. Stopping a waiting task ends its wait.
+- When a dependency did not succeed (failed, timed out, was stopped, or its
+  changes conflicted), each dependent fails without running, with
+  `error_code = "dependency_failed"` and a message naming the dependency and
+  why it failed. The failure follows the chain: a dependent of a dependent fails
+  the same way. Such a task counts as failed in the pool's totals.
+  Retrying the failed dependency does not restart its dependents; retry each.
+- When workers change files in git worktrees, a dependent's worktree is cut
+  **when it starts**, from the workspace as it is then, so a verifier sees the
+  changes its implementer applied. If that worktree cannot be cut the dependent
+  fails with `isolation_unavailable`.
+
+The call is refused before any worker exists, with `status = "refused"`, an
+`error_code` and the task ids at fault:
+
+| `error_code` | Meaning |
+|---|---|
+| `invalid_task_id` | An `id` outside the allowed alphabet or length |
+| `duplicate_task_id` | Two tasks share an id (a default `task-<n>` counts) |
+| `invalid_dependency` | A dependency listed twice |
+| `self_dependency` | A task depends on itself |
+| `unknown_dependency` | A dependency is not a task of this call |
+| `dependency_cycle` | Tasks wait on each other; the message gives the path |
+| `workflow_task_dependency` | A task that runs a workflow lists dependencies |
+
+This is for one fan-out. Anything with phases, approvals, resumption, or work
+that must outlive the call remains a [workflow](workflows.md). A dependency
+graph is part of a call's resume fingerprint, so a changed graph never reuses a
+cached result.
+
 ## Parallel implementation in isolated git worktrees
 
 Delegate independent work in parallel: workers cannot see this conversation, so
@@ -601,8 +741,8 @@ The routing precedence is:
 
 | Setting | Precedence (highest first) | Default / special case |
 |---|---|---|
-| Model | Enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
-| Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
+| Model | Enabled per-task override → enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
+| Effort | Enabled per-task override → enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
 | Context | Type `context:` → `subagents.default_context` → the model's usable window | Defaults to the selected model's context window less the reply the worker may write and head-room (`window − max_output_tokens − max(4000, window ÷ 25)`, the main session's live-window formula); an explicit budget is clamped to the window |
 
 `[memory.context_windows]` supplies model-specific windows and a fallback for
