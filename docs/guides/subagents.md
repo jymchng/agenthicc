@@ -512,8 +512,10 @@ behaviour:
 Limits to know about:
 
 - A worktree contains tracked and untracked files but not git-ignored ones, so a
-  `.venv` or `node_modules` is absent. A worker that runs tests there uses the
-  project's on-demand tooling (for example `uv run`).
+  `.venv`, `node_modules` or `.env` is absent unless the project brings it in
+  ([Preparing a worktree from the project](#preparing-a-worktree-from-the-project)).
+  Without that, a worker that runs tests there uses the project's on-demand
+  tooling (for example `uv run`).
 - Isolation binds the *workspace policy*, not a sandbox. A worker in Yolo mode
   that is given an absolute path inside your repository can still write there;
   tell workers to use relative paths. Safe mode asks first, and Plan mode denies.
@@ -530,6 +532,62 @@ Limits to know about:
   it never runs in your workspace instead.
 - After a crash, `git worktree list` and `git worktree prune` find and clear
   orphaned worktrees; `git branch --list 'agenthicc/*'` lists their branches.
+
+### Preparing a worktree from the project
+
+Two project files prepare each pool worktree before its worker starts. Both are
+opt-in by the project and both are switched off by the operator setting
+`subagents.worktree_bootstrap = false`, which restores the bare checkout.
+
+**`.worktreeinclude`** at the repository root lists git-ignored files to copy
+into every worktree, one git glob pathspec per line (`#` starts a comment):
+
+```text
+# what the tests need
+.env
+config/*.local
+certs/
+```
+
+- Patterns are relative to the repository root. `*` does not cross `/`; use `**`
+  for that. A trailing `/` means everything below the directory.
+- Only files git itself reports as ignored (`.gitignore`, `.git/info/exclude`,
+  your global excludes) are copied. A listed file that is tracked is checked out
+  by git anyway; one that matches nothing is ignored.
+- A pattern may not be absolute, name `..` or `.git`, start with `:` `!` or `~`,
+  or contain a backslash. Symlinks and other non-regular files are skipped, never
+  followed. A file larger than 8 MiB, more than 256 files, or more than 32 MiB in
+  all is an error, not a partial copy. An invalid list refuses the pool (below).
+- Copies keep the owner's permission bits (a `0600` secret stays `0600`) and drop
+  group/other write. They stay git-ignored in the worktree, so a worker's edit
+  to one is never harvested or applied back, and they are deleted with the
+  worktree. A worktree that is *kept* (a conflict, or a failed worker that
+  changed something) keeps its copies too: remove it with `git worktree remove`
+  when you are done, and treat `~/.agenthicc/worktrees/` as holding your secrets
+  if you list any. Copying does not widen what a worker may read: the workspace
+  policy already lets it read the same files in your checkout.
+- Do not list dependency directories (`.venv`, `node_modules`): a copied
+  virtualenv is not relocatable and thousands of files exceed the limits. Install
+  them with a setup step.
+
+**`.agenthicc/environment.toml`** `[[setup]]` steps, the manifest of
+[worktree environments](worktree-environments.md), run in every worktree after
+the copy. They run only when the exact manifest digest is trusted
+(`agenthicc worktrees trust . --confirm`), inside Bubblewrap, under that
+system's timeouts, network declarations and caches. What setup produces is
+committed as the worktree's base, so it is never reported or applied as the
+worker's own work.
+
+| Situation | Result |
+|---|---|
+| No manifest, or no setup steps | Nothing runs. |
+| Manifest not trusted (or edited since it was trusted) | Setup is skipped, workers still run isolated, and the digest ends with a `=== Note ===` saying the manifest is not trusted. |
+| Setup step fails, times out or is cancelled | The pool is not isolated: with `subagents.isolation = "worktree"` it is refused with the step and its output; with `auto` it runs shared and the digest note says why. Nothing is left behind. |
+| Bubblewrap missing | Fails closed: the setup is not run (`sandbox_unavailable`) and the row above applies. It never runs unsandboxed. |
+| Manifest or `.worktreeinclude` unreadable or invalid | The same refusal, naming the line or error. |
+| Project git-ignores `.agenthicc/` | The reviewed manifest is copied into the worktree before setup; the worktree's copy must match the reviewed digest. |
+
+A retry's fresh worktree is prepared the same way as the first attempt's.
 
 ## Memory and provider calls
 

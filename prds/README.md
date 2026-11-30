@@ -227,6 +227,7 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-19 — Background session handoff with live subagents](subagents-nov/SUBAGENT-19-live-subagent-background-handoff.md)
 - [SUBAGENT-20 — Capability gaps and proposed enhancements, with evidence from five other harnesses (study)](subagents-nov/SUBAGENT-20-capability-gaps-and-enhancements.md)
 - [SUBAGENT-24 — A retried file-changing worker gets a fresh worktree (implemented)](subagents-nov/SUBAGENT-24-fresh-worktree-for-a-retried-worker.md)
+- [SUBAGENT-25 — Git-ignored files and a trusted setup step in pool worktrees (implemented)](subagents-nov/SUBAGENT-25-pool-worktree-bootstrap.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)
 

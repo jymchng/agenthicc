@@ -5330,6 +5330,7 @@ class SubagentSettings:
     spawn_mode: SpawnMode = "background"
     on_clarification: Literal["queue", "fail"] | None = None
     isolation: Literal["auto", "worktree", "shared"] = "auto"
+    worktree_bootstrap: bool = True
 
     def on_clarification_for(self, *, interactive: bool) -> Literal["queue", "fail"]: ...
     depth_limits: Mapping[int, SubagentDepthLimit]

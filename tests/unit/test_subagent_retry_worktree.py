@@ -256,3 +256,24 @@ async def test_a_retry_that_cannot_get_its_worktree_is_refused_not_run_shared(
     assert pool.lifecycle("BETA").attempt == attempt  # type: ignore[union-attr]
     assert active_pool(pool.pool_id) is None
     assert _worktrees(repo) == [str(repo)]
+
+
+async def test_a_retry_worktree_is_prepared_from_the_project_like_the_first_attempt(
+    repo: Path,
+) -> None:
+    (repo / ".gitignore").write_text(".env\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore .env")
+    (repo / ".worktreeinclude").write_text(".env\n")
+    (repo / ".env").write_text("TOKEN=abc\n")
+    transport = _ByTask(
+        {"ALPHA": [_write("alpha.py", "A\n", "a"), _final("Wrote.")], "BETA": [_final("Later.")]}
+    )
+    pool = _pool(repo, transport, ["ALPHA", "BETA"])
+    await pool.run()
+    transport.add("BETA", _write("beta.py", "B\n", "b"), _final("Wrote."))
+
+    retried = await pool.retry_worker("BETA")
+
+    assert retried is not None and retried.ok is True
+    assert all(".env" in names for _, names in transport.seen["BETA"])  # both attempts

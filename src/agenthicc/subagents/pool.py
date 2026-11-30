@@ -3495,6 +3495,7 @@ class SubagentPool:
                         session_id=self._conversation_id,
                         pool_id=self.pool_id,
                         worktree_root=root / ".agenthicc" / "worktrees" if required else None,
+                        bootstrap=settings.worktree_bootstrap if settings is not None else True,
                     )
                     workspaces = await created.prepare([task.task_id for task in working])
                     isolation = created
@@ -3528,6 +3529,8 @@ class SubagentPool:
             return
         self._isolation, self._workspaces = isolation, workspaces
         self._isolated_tasks.update(workspaces)
+        if not retry and isolation.notes:
+            self._isolation_note = " ".join(filter(None, (self._isolation_note, *isolation.notes)))
 
     async def _release_isolation(self) -> None:
         """Remove this pool's worktrees, keeping those holding unapplied work."""
