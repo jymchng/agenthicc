@@ -127,18 +127,31 @@ def _redact_output(value: str) -> str:
     return _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}={_REDACTION}", value)
 
 
-def completion_guidance(terminal_id: str, *, lifecycle: str, notified: bool) -> str:
+def completion_guidance(
+    terminal_id: str, *, lifecycle: str, notified: bool, worker: bool = False
+) -> str:
     """Tell the model whether it will hear when *terminal_id* ends (PRD-270).
 
     ``notified`` is whether the calling turn's notice source announces this
     terminal.  The wording must stay true for the turn that reads it: a model
     told to wait, waits, and one promised a notice that never comes stalls.
+
+    ``worker`` is whether the turn belongs to a background session that stays
+    alive, idle, for its one-shot terminals and then ends (COMM-06).  Such a
+    session does not wait for a service and stops it when the agent finishes, so
+    a service's receipt must not say it keeps running.
     """
 
     if not notified:
         return (
             "No completion notice is delivered in this context. Call "
             f'wait_terminal(terminal_id="{terminal_id}") when you need the result.'
+        )
+    if lifecycle == "service" and worker:
+        return (
+            f"{terminal_id} runs as a service only while this background session does. The "
+            "session does not wait for a service: it stops it when you end your turn. You "
+            "will be notified automatically if it exits sooner. Do not wait for it to finish."
         )
     if lifecycle == "service":
         return (
@@ -763,11 +776,14 @@ class TerminalManager:
         lifecycle: str = "oneshot",
         readiness: Mapping[str, object] | None = None,
         notified: bool = False,
+        worker: bool = False,
     ) -> dict[str, object]:
         """Start an owned process and return a stable handle immediately.
 
         ``notified`` is whether the calling turn will be told when the process
-        ends; the receipt states it (see :func:`completion_guidance`).
+        ends, and ``worker`` whether that turn belongs to a background session
+        that ends with the agent's turn; the receipt states both (see
+        :func:`completion_guidance`).
         """
 
         try:
@@ -913,7 +929,9 @@ class TerminalManager:
             "tool_call_id": tool_call_id,
             "lifecycle": lifecycle,
             "completion_notice": notified,
-            "message": completion_guidance(terminal_id, lifecycle=lifecycle, notified=notified),
+            "message": completion_guidance(
+                terminal_id, lifecycle=lifecycle, notified=notified, worker=worker
+            ),
         }
         if readiness is not None:
             result.update(await self.wait_readiness(terminal_id, readiness))

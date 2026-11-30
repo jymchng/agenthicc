@@ -105,6 +105,7 @@ audit names the source that proves it.
 - [COMM-03 — Deliver parent and peer mail to a worker at a tool boundary (implemented)](agent-comms-nov/COMM-03-tool-boundary-delivery-to-workers.md)
 - [COMM-04 — Address workers across pools and nesting levels (implemented)](agent-comms-nov/COMM-04-cross-pool-and-nested-worker-addressing.md)
 - [COMM-05 — Let an agent message another agenthicc session (implemented; on by default)](agent-comms-nov/COMM-05-model-facing-inter-session-messaging.md)
+- [COMM-06 — A background session stays alive, idle, for its terminals and wakes the agent when one ends (implemented)](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md)
 
 ### MCP series — MCP capabilities in agenthicc (proposed)
 
