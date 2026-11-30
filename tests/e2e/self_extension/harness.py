@@ -153,6 +153,21 @@ def tool_call(name: str, arguments: dict[str, object], *, use_id: str = "") -> C
     )
 
 
+def tool_calls(calls: list[tuple[str, dict[str, object]]]) -> Completion:
+    """Construct one scripted model response that calls several tools in order."""
+    return Completion(
+        id="wfc-tool-calls",
+        model="offline",
+        content="",
+        tool_calls=[
+            ToolCall(tool_use_id=f"wfc-{number}-{name}", name=name, input=arguments)
+            for number, (name, arguments) in enumerate(calls)
+        ],
+        stop_reason="tool_use",
+        usage=TokenUsage(input_tokens=1, output_tokens=1),
+    )
+
+
 @dataclass(slots=True)
 class AuthoredSession:
     context: SessionContext

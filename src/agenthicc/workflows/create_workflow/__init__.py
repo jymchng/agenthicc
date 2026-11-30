@@ -7,7 +7,14 @@ Structure mirrors ``agenthicc.workflows.code_plan``:
 * :mod:`.phase_tools` — the ``@tool()`` closures that are the *only* way a phase
   can transition.
 * :mod:`.inspection_tools` — read-only tools exposing the real authoring API.
+* :mod:`.prompts` — the one definition of every phase prompt.
+* :mod:`.toolsets` — the one definition of every phase's tool list.
+* :mod:`.template` — the multi-file workflow package the author is shown to
+  copy, one module per phase.
 * :mod:`.validation` — deterministic import-and-check of the generated package.
+* :mod:`.layout` — the always-on, warnings-only check of a generated package's
+  layout. ``.template`` and ``.layout`` are imported where they are used, not
+  here, so they load only when a template is shown or a package is validated.
 * :mod:`.runner` — the outer state machine and its per-phase inner loops.
 * :mod:`.definition` — the :class:`CreateWorkflow` plugin and its params.
 """
@@ -15,7 +22,11 @@ Structure mirrors ``agenthicc.workflows.code_plan``:
 from __future__ import annotations
 
 from agenthicc.workflows.create_workflow.definition import CreateWorkflow, CreateWorkflowParams
-from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
+from agenthicc.workflows.create_workflow.inspection_tools import (
+    make_inspection_tools,
+    make_package_check_tools,
+    make_session_tools,
+)
 from agenthicc.workflows.create_workflow.phase_tools import (
     make_design_tools,
     make_generation_tools,
@@ -80,6 +91,8 @@ __all__ = [
     "make_generation_tools",
     "make_validation_tools",
     "make_inspection_tools",
+    "make_package_check_tools",
+    "make_session_tools",
     "AUTHORING_CATALOG_VERSION",
     "AuthoringSnapshotCache",
     "AuthoringSnapshot",

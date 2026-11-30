@@ -1,7 +1,7 @@
 ---
 title: "PRD-276: create_workflow Validation Has One Mode, and It Advises"
-status: Proposed
-version: 0.1.0
+status: Implemented
+version: 0.2.0
 created: 2026-11-29
 scope: "the generated-workflow validator as a whole: removing its strict/lenient switch so every check always runs, and reporting findings as warnings that do not reject a package"
 related_prds:
@@ -152,3 +152,16 @@ classification table.
 - How often a real authoring run today is rejected by a contract error that a
   human would have accepted. No authoring history was examined.
 - The effect on the repair budget when the report can no longer fail.
+
+## 9. Implementation record
+
+Implemented as version 0.2.0 with the section 4 recommendation (the owner's
+choice on the unloadable floor was not recorded, so the recommended seven stay
+failures; the classification is one place in `validation.py`).
+
+- `strict_cache_contract` is deleted; `grep -rn strict_cache_contract src/ tests/ docs/` finds nothing.
+- `ValidationReport.errors` holds only unloadable findings; `warnings` holds the rest; `result` is `PASS`, `WARNING` or `FAIL`.
+- The publication receipt and the summary carry `accepted_warnings` (`create_workflow/runner.py`, `state.py`).
+- The generation and validation prompts name resume and checkpoint warnings as "should fix", still advisory.
+- Tests moved to the single behaviour; the e2e and integration fixtures that used a dangling edge as the "broken" file now use a plugin named for a different workflow, which is unloadable.
+- Not verified: how the repair budget behaves in real runs now that most findings cannot fail a report.

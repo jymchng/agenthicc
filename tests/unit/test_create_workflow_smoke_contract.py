@@ -10,9 +10,14 @@ import pytest
 from agenthicc.tools.capabilities import ToolCapability, get_tool_capabilities
 from agenthicc.tools.base import tool_name
 from agenthicc.workflows.create_workflow.authoring import PENDING_MARKER_NAME
-from agenthicc.workflows.create_workflow.inspection_tools import _RUNNER_EXAMPLE
 from agenthicc.workflows.create_workflow.smoke import _fake_config, run_generated_workflow_smoke
 from agenthicc.workflows.loader import load_python_workflows
+from tests.workflow_templates import (
+    template_files,
+    write_package,
+    write_single_file_package,
+    write_template_package,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -20,11 +25,8 @@ pytestmark = pytest.mark.unit
 def test_custom_runner_smoke_allows_any_import_and_exercises_fake_runtime(
     tmp_path: Path,
 ) -> None:
-    workflow = tmp_path / "release_check"
-    workflow.mkdir()
-    source = (
-        _RUNNER_EXAMPLE
-        + """
+    files = template_files()
+    files["runner.py"] += """
 
 if False:
     import subprocess
@@ -45,8 +47,7 @@ if False:
     import playwright.async_api
     import agenthicc.tools.cloakbrowser
 """
-    )
-    (workflow / "runner.py").write_text(source, encoding="utf-8")
+    workflow = write_package(tmp_path / "release_check", files)
     (workflow / PENDING_MARKER_NAME).write_text("{}", encoding="utf-8")
 
     report = run_generated_workflow_smoke(
@@ -61,10 +62,26 @@ if False:
     assert statuses["record_only_transition"] == "pass"
 
 
+def test_a_workflow_in_one_runner_file_still_passes_the_smoke_contract(tmp_path: Path) -> None:
+    # The layout is advice: a hand-written or older package that keeps every
+    # phase in runner.py loads and runs exactly as before (PRD-271).
+    workflow = write_single_file_package(tmp_path / "release_check")
+    (workflow / PENDING_MARKER_NAME).write_text("{}", encoding="utf-8")
+
+    report = run_generated_workflow_smoke(
+        workflow,
+        expected_name="release_check",
+        root=tmp_path,
+    )
+    assert report.ok is True, report.render()
+    statuses = {check.category: check.status for check in report.checks}
+    assert statuses["static_validation"] == "pass"
+    assert statuses["fake_runtime"] == "pass"
+    assert statuses["failure_finalization"] == "pass"
+
+
 async def test_multiroute_smoke_uses_selected_tool_outcome(tmp_path: Path) -> None:
-    workflow = tmp_path / "release_check"
-    workflow.mkdir()
-    (workflow / "runner.py").write_text(_RUNNER_EXAMPLE, encoding="utf-8")
+    workflow = write_template_package(tmp_path / "release_check")
     plugins = load_python_workflows(workflow, source="test")
     plugin = next(item for item in plugins if item.name == "release_check")
     config = _fake_config()

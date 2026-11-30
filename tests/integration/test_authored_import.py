@@ -114,7 +114,6 @@ def test_executable_inspection_bounds_run_time_and_output(
         {
             "path": f"/workspace/{package.name}",
             "expected_name": package.name,
-            "strict_cache_contract": False,
         },
         timeout=4,
     )

@@ -31,6 +31,11 @@ from agenthicc.tui.conversation_store import AppState as TUIAppState
 from agenthicc.workflows.config import WorkflowConfig
 from agenthicc.workflows.create_workflow import CreateWorkflow, CreateWorkflowRunner
 from agenthicc.workflows.registry import build_workflow_registry
+from tests.workflow_templates import (
+    design_plan_calls,
+    single_file_runner_source,
+    template_files,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -77,7 +82,7 @@ class DocReview(WorkflowPlugin):
 '''
 
 _BROKEN_SOURCE = '''\
-"""doc_review — first attempt, with a dangling transition edge."""
+"""First attempt: named for a different workflow, so it is unloadable."""
 
 from __future__ import annotations
 
@@ -85,10 +90,10 @@ from agenthicc.workflows.plugin import PhaseSpec, WorkflowPlugin
 
 
 class DocReview(WorkflowPlugin):
-    name = "doc_review"
+    name = "other_review"
     description = "Draft a document, then review it."
     mode_bindings = []
-    phases = [PhaseSpec(name="draft", next="reviewww")]
+    phases = [PhaseSpec(name="draft")]
 '''
 
 _TARGET = "runner.py"
@@ -121,23 +126,41 @@ def _tool_use(index: int, name: str, payload: dict) -> Completion:
     )
 
 
-def _script(*steps: tuple[str, dict] | str) -> MockTransport:
+def _tool_uses(index: int, calls: list[tuple[str, dict]]) -> Completion:
+    """A tool_use completion invoking several tools in one model response."""
+    return Completion(
+        id=f"c{index}",
+        model="mock-model",
+        content="",
+        tool_calls=[
+            ToolCall(tool_use_id=f"tc-{index}-{number}", name=name, input=payload)
+            for number, (name, payload) in enumerate(calls)
+        ],
+        stop_reason="tool_use",
+        usage=TokenUsage(input_tokens=10, output_tokens=5),
+    )
+
+
+def _script(*steps: tuple[str, dict] | list[tuple[str, dict]] | str) -> MockTransport:
     """Queue *steps* onto a MockTransport.
 
-    A ``(tool_name, payload)`` tuple becomes a tool_use completion; a plain
-    string becomes an end_turn text completion.
+    A ``(tool_name, payload)`` tuple becomes a tool_use completion; a list of
+    them becomes one completion that calls every tool; a plain string becomes an
+    end_turn text completion.
     """
     mock = MockTransport()
     for index, step in enumerate(steps):
         if isinstance(step, tuple):
             mock.queue_response(_tool_use(index, step[0], step[1]))
+        elif isinstance(step, list):
+            mock.queue_response(_tool_uses(index, step))
         else:
             mock.queue_response(_text(index, step))
     return mock
 
 
-_DESIGN_STEPS: tuple[tuple[str, dict] | str, ...] = (
-    ("finalize_design", {"design": "draft → review", "workflow_name": "doc_review"}),
+_DESIGN_STEPS: tuple[list[tuple[str, dict]] | str, ...] = (
+    design_plan_calls(("draft", "review"), "doc_review", "draft → review"),
     "The design is finalized.",
 )
 
@@ -233,7 +256,7 @@ async def test_e2e_authors_a_workflow_end_to_end(app_state, processor, tmp_path,
     assert set(ctx.artifacts) == {"design", "generate", "validate", "summarize"}
 
     # The design phase captured the approved design and name via tool calls only.
-    assert ctx.design == "draft → review"
+    assert ctx.design.startswith("draft → review")
     assert ctx.workflow_name == "doc_review"
 
     # The generation phase really wrote the file through the real write tool.
@@ -279,29 +302,40 @@ async def test_e2e_generated_workflow_is_immediately_loadable(
     assert built is not None
 
 
+@pytest.mark.parametrize("layout", ["one_module_per_phase", "single_runner_file"])
 async def test_e2e_authored_workflow_ships_and_runs_its_own_state_machine(
-    app_state, processor, untrusted_project, monkeypatch
+    app_state, processor, untrusted_project, monkeypatch, layout
 ):
-    """The shape create_workflow now demands is authored, loaded, and executed.
+    """The shape create_workflow asks for is authored, loaded, and executed.
 
-    The generated file is the runner example the design phase hands the agent, so
-    this asserts the encouraged shape actually works end to end: the loader
-    discovers it, `build_runner()` returns its own runner, and that runner's
-    typed state machine drives its phases to a terminal state.
+    ``one_module_per_phase`` writes the package the design phase hands the agent
+    (PRD-271): one ``write_file`` per module, ``runner.py`` last. It is validated
+    with no warning. ``single_runner_file`` writes the same workflow as one
+    ``runner.py``: the layout check reports it, and only as warnings, so it is
+    approved, published, discovered and run all the same.
     """
     monkeypatch.chdir(untrusted_project)
-    from agenthicc.workflows.create_workflow.inspection_tools import _RUNNER_EXAMPLE
-
-    target = "runner.py"
+    files = (
+        template_files()
+        if layout == "one_module_per_phase"
+        else {"runner.py": single_file_runner_source()}
+    )
     mock = _script(
-        (
-            "finalize_design",
-            {"design": "plan → verify → report, with a runner", "workflow_name": "release_check"},
+        design_plan_calls(
+            ("plan", "verify", "report"),
+            "release_check",
+            "plan → verify → report, with a runner",
+            # The fields the template's PhaseSpecs declare, so the plan matches the code.
+            {
+                "plan": {"max_turns": 10},
+                "verify": {"mode": "Yolo"},
+                "report": {"max_turns": 4},
+            },
         ),
         "Design finalized.",
-        ("write_file", {"path": target, "content": _RUNNER_EXAMPLE}),
+        [("write_file", {"path": path, "content": source}) for path, source in files.items()],
         ("mark_generation_complete", {"summary": "wrote release_check"}),
-        "File written.",
+        "Package written.",
         ("approve_workflow", {"summary": "imports, and the runner matches the design"}),
         "Approved.",
         "Created release_check with its own state-machine runner.",
@@ -312,15 +346,27 @@ async def test_e2e_authored_workflow_ships_and_runs_its_own_state_machine(
     await processor.drain()
 
     assert app_state.workflow_run().status == "complete"
-    assert ctx.artifacts["validate"].metadata["ok"] is True
-    assert ctx.artifacts["validate"].metadata["warnings"] == []
+    metadata = ctx.artifacts["validate"].metadata
+    assert metadata["ok"] is True
+    assert metadata["errors"] == []
+    if layout == "one_module_per_phase":
+        assert metadata["warnings"] == []
+        assert metadata["categories"]["layout"] == "pass"
+    else:
+        assert metadata["categories"]["layout"] == "warning"
+        assert len(metadata["warnings"]) == 6
+        assert all(warning.startswith("layout: ") for warning in metadata["warnings"])
+        assert "fail" not in metadata["categories"].values()
 
-    source = (
-        untrusted_project / ".agenthicc" / "workflows" / "release_check" / "runner.py"
-    ).read_text(encoding="utf-8")
-    assert "class ReleaseState(Enum)" in source
-    assert "while not state.is_terminal" in source
-    assert "match state:" in source
+    package = untrusted_project / ".agenthicc" / "workflows" / "release_check"
+    written = {
+        path.relative_to(package).as_posix(): path.read_text(encoding="utf-8")
+        for path in package.rglob("*.py")
+    }
+    assert written == files
+    assert "class ReleaseCheckRunner(CodePlanRunner)" in written["runner.py"]
+    assert "while not state.is_terminal" in written["runner.py"]
+    assert "match state:" in written["runner.py"]
 
     # The registry discovers it and build_runner() returns the file's own runner.
     assert ctx.authored_run is not None
@@ -415,7 +461,7 @@ async def test_e2e_broken_file_is_rejected_regenerated_and_accepted(
     written = (tmp_path / ".agenthicc" / "workflows" / "doc_review" / "runner.py").read_text(
         encoding="utf-8"
     )
-    assert "reviewww" not in written
+    assert "other_review" not in written
 
 
 async def test_e2e_a_wrong_approval_cannot_finish_the_run(

@@ -1,7 +1,7 @@
 ---
 title: "PRD-271: create_workflow Authors One Module per Phase, Not One Large runner.py"
-status: Proposed
-version: 0.3.0
+status: Implemented
+version: 0.4.0
 created: 2026-11-29
 scope: "the package layout create_workflow instructs for a generated workflow: where phase prompts, transition tools, gates and phase methods live. Prompts and the example carry the instruction; the validator checks the layout in one always-on mode and only ever warns"
 related_prds:
@@ -259,3 +259,55 @@ Still open:
   cross-phase gates may need shared helpers in a `gates.py`; the contract allows
   it but no example was built.
 - Whether `make_youtube_short` passes today's validation, in any layout.
+
+## 9. Implementation record
+
+Implemented as version 0.4.0, on top of PRD-273, in one commit.
+
+### 9.1 What shipped
+
+| Item | Where |
+|---|---|
+| The layout contract stated to the author (`runner.py` entry point, `state.py`, `contract.py`, `phases/<phase>.py` exporting `PROMPT`, `make_tools`, `run`, optional `gate`); the "same file" wording and the chunked `append_file` procedure are gone; generation writes whole modules, `runner.py` last | `src/agenthicc/workflows/create_workflow/prompts.py` |
+| `show_workflow_template()` returns the seven-file package (`files`, `write_order`); `describe_runner_pattern()` returns `package_layout` and `phase_module_interface`; the two large built-in runners are no longer offered as layouts to copy | `create_workflow/inspection_tools.py`, `create_workflow/template.py` |
+| Always-on, warnings-only layout check: missing phase module, phase prompts / transition-tool factories / gates left in `runner.py`, `runner.py` over 600 lines, any file over 800 (with its largest definitions). `layout_status` returns only `pass` or `warning` | `create_workflow/layout.py` |
+| The check runs on every validation, including the static-only report, as the `layout` category and `evidence["layout"]`; findings go into `warnings` with a `layout:` prefix and are added after every other warning. `STABLE_PROMPT_NAMES` is shared with the existing cache-contract check | `create_workflow/validation.py` |
+| Documentation | `docs/guides/workflows.md`, `docs/guides/custom-workflows-and-config.md`, `skills/authoring-workflows/SKILL.md`, `README.md`, `llms.txt`, `llms-full.txt`, `CHANGELOG.md` |
+
+### 9.2 Tests
+
+`tests/unit/test_create_workflow_layout.py` (new; 54 cases in total in that run) covers
+the prompts and tool output, the template (interface, no runner import, no
+finding, validates with no warning), each warning, the size limits, the static
+report, a 4,000-line `runner.py` that validates and is approved and staged with
+warnings, and that the `layout` category is only ever `pass` or `warning`.
+`tests/workflow_templates.py` and `tests/fixtures/create_workflow/` supply the
+package and the single-file layout. Existing create_workflow unit, integration
+and e2e tests that assumed one `runner.py` template were updated.
+
+### 9.3 Differences from the proposal
+
+- The decided size numbers (600 and 800 lines) and prompts-with-the-phase were
+  taken as recommended.
+- The shipped template is a three-phase package of seven files, with
+  `phases/__init__.py`; `gate()` appears in one phase only.
+- The layout checks are one function over a mapping of path to source
+  (`check_layout`), so PRD-276 can keep them when it rewrites the rest of the
+  validator.
+
+### 9.4 Not shipped
+
+| Item | Reason |
+|---|---|
+| One advisory mode for the rest of the validator | PRD-276 |
+| Migrating `make_youtube_short` | Decided: leave it |
+| A shared `gates.py` example for cross-phase gates | Section 8: allowed by the contract, no example built |
+| Any change to the loader, checkpoint format or phase lifecycle | Section 4 |
+
+### 9.5 Not verified
+
+- A live model's response to the new instructions.
+- That `make_youtube_short` loads or validates: it is not in this repository
+  and was not run. The loader is unchanged, and the built-in workflows' tests
+  that were run are listed in the commit report.
+- Windows.

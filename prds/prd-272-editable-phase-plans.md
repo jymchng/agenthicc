@@ -1,7 +1,7 @@
 ---
 title: "PRD-272: Editable Phase Plans, at Design Time in create_workflow and at Run Time in Generated Workflows"
-status: Proposed
-version: 0.1.0
+status: Implemented, in part
+version: 0.2.0
 created: 2026-11-29
 scope: "whether and how an executing agent may create, read, update and delete phases: (A) the phases of the workflow being designed inside create_workflow, and (B) the planned work units of a generated workflow while it runs, as goal_flow does"
 related_prds:
@@ -234,3 +234,22 @@ Part B:
   measured.
 - `goal_flow`'s mechanism was read, not exercised, for this study.
 - The size of the helper in Part B is not estimated.
+
+## 10. Implementation record
+
+Implemented as version 0.2.0, after PRD-273, PRD-271 and PRD-276.
+
+| Item | Where |
+|---|---|
+| Part A: `PhasePlan` with add, update, remove, transitions, defects, finalize, receipts, payload codec | `create_workflow/plan.py` |
+| Part A: the seven design tools; `finalize_design(summary, workflow_name)` | `create_workflow/phase_tools.py`, `toolsets.py` |
+| Part A: the plan on the context and in the checkpoint; a post-design checkpoint without one is refused | `create_workflow/state.py`, `workflows/checkpoint.py` |
+| Part A: conformance of phases, order, edges, role, mode, turn limit and gate, as warnings naming the phase (PRD-276 makes every contract finding advisory, so criterion 4's "fails" is "warns") | `create_workflow/validation.py`, `plan.py` |
+| Part B: `WorkPlan` and the six tools; `describe_work_plan_helper()` teaches it | `workflows/phase_plan.py`, `create_workflow/inspection_tools.py` |
+
+Not done: criterion 5, opening a published workflow's plan and regenerating one
+module. Section 7 recommends new workflows first and editing second, because it
+needs the trust and republication path. `goal_flow` is untouched (criterion 6).
+
+Tests: `tests/unit/test_create_workflow_plan.py`, `tests/unit/test_phase_plan.py`, and the
+design-phase tests in `tests/unit/test_create_workflow.py`.

@@ -4319,12 +4319,15 @@ without a control tool are told that the generic runner applies their declared
 graph after the turn.
 
 Design is read-only and records a structured handoff through
-`finalize_design(design, workflow_name)`. Generate keeps the
+`finalize_design(summary, workflow_name)`. Generate keeps the
 current session mode and writes to the runner-derived canonical
-package `.agenthicc/workflows/<name>/` with optional workflow-local tools and
-helpers beside `runner.py`. The runner creates a run-owned pending marker before
-exposing package-scoped writers; `mark_generation_complete(summary)` has no path
-argument. Validate checks the exact pending package through an explicit
+package `.agenthicc/workflows/<name>/`: `runner.py` as the entry point, and each
+phase in a module of its own under `phases/` (see `check_layout` below). The
+runner creates a run-owned pending marker before
+exposing package-scoped file tools; `mark_generation_complete(summary)` has no path
+argument. Besides writing, the generation agent can `list_files()`,
+`replace_in_file(path, old, new)` and `delete_file(path)` inside the package, and
+run `validate_workflow_cache_contract()` on it before handing over. Validate checks the exact pending package through an explicit
 candidate boundary, then runs a bounded fake-provider contract smoke. The
 executable checks run inside Bubblewrap with a read-only workspace, private
 network namespace, wall-clock bound, and bounded output. When Bubblewrap is
@@ -4494,13 +4497,19 @@ unset so the phase retries.
 def make_design_tools(
     design_event: asyncio.Event,
     design_data: dict[str, object],
+    plan: PhasePlan,
     exit_event: asyncio.Event | None = None,
 ) -> list[ToolLike]
 ```
 
-Returns `finalize_design(design, workflow_name)` and, when supplied an
-`exit_event`, `exit_create_workflow(suggestion)`. The transition validates a
-nonempty design and the workflow identifier before recording the handoff.
+Returns the phase-plan editors `add_phase`, `update_phase`, `remove_phase`,
+`set_transition`, `remove_transition` and `show_phase_plan`, then
+`finalize_design(summary, workflow_name)` and, when supplied an `exit_event`,
+`exit_create_workflow(suggestion)`. The editors change *plan* (the run's
+`ctx.phase_plan`) in place. `finalize_design` validates the summary and the
+workflow identifier, and is refused while the plan has an unknown transition
+target, no start phase, an unreachable phase or no ending phase; it then records
+the plan rendered with the summary as the design.
 
 ### make_generation_tools
 
@@ -4508,12 +4517,13 @@ nonempty design and the workflow identifier before recording the handoff.
 def make_generation_tools(
     generate_event: asyncio.Event,
     generate_data: dict[str, object],
+    lease: AuthoringLease,
 ) -> list[ToolLike]
 ```
 
-Returns `mark_generation_complete(summary, path)`, which records the summary and
-the exact path the agent wrote. The runner validates that path itself; the tool
-performs no filesystem access.
+Returns `mark_generation_complete(summary)`. It takes no path: the runner owns
+the canonical target. The tool scans the leased package, refuses when it has no
+`runner.py` or is unsafe, and records the summary and the package manifest.
 
 ### make_validation_tools
 
@@ -4545,8 +4555,9 @@ def validate_workflow_file(
     *,
     expected_name: str = "",
     root: Path | None = None,
-    strict_cache_contract: bool = False,
     available_integrations: Mapping[str, object] | None = None,
+    authored: bool = False,
+    phase_plan: PhasePlan | None = None,
 ) -> ValidationReport
 ```
 
@@ -4562,6 +4573,20 @@ resolve). Unreachable phases, unknown `agent_type` or `output_schema` values, an
 Optional phases may be imported lazily; module import failures are reported.
 The candidate imports run in a bounded Bubblewrap subprocess. A platform
 without Bubblewrap returns an AST report with `validation="static_only"`.
+
+Validation has one mode and it advises (PRD-276): every check always runs and no
+argument turns one off. A finding is a warning in `warnings`; `errors` holds only
+the findings that make the package unloadable (no `runner.py`, a syntax error, a
+symlink or a path outside the project, an import that raises, no plugin of the
+approved name, a runner the smoke run cannot construct, a custom runner whose
+checkpoint codec does not round-trip its context). `ok` is False only for those,
+and only they stop publication. Layout findings (`check_layout`, PRD-271) are
+warnings prefixed `layout:`; the report's `layout` category is `pass` or
+`warning`. With `phase_plan`, the plugin's phases and edges are compared with the
+approved design and each difference is a `plan:` warning naming its phase (category
+`plan`): phases, order, `next`/`on_reject`/`on_error` edges, `agent_type`, `mode_override`,
+`max_turns`, and a designed gate with no `gate(runner, ctx)` in `phases/<name>.py`. The warnings an approved package carried are recorded as
+`accepted_warnings` in the publication receipt and listed in the summary.
 
 ### ValidationReport
 
@@ -4584,8 +4609,169 @@ class ValidationReport:
     def to_dict(self) -> dict[str, object]
 ```
 
-`ok` is True only when `errors` is empty. `render()` returns the numbered report
-block injected into the validating agent's system prompt.
+`ok` is True only when `errors` is empty; `result` is `PASS`, `WARNING` or `FAIL`. `render()` returns the numbered report
+block injected into the validating agent's system prompt. `categories["layout"]`
+is only ever `"pass"` or `"warning"`, and `evidence["layout"]` lists each layout
+finding's `code` and `path`.
+
+### PhasePlan
+
+```python
+@dataclass
+class PhasePlan:
+    phases: list[PlanPhase]
+    receipts: list[PlanReceipt]
+    revision: int
+    summary: str
+
+    def add_phase(self, name: str, objective: str, *, role: str = "auto", mode: str = "",
+                  max_turns: int = 20, after: str = "", gate: bool = False,
+                  notes: str = "") -> PlanReceipt
+    def update_phase(self, name: str, *, objective: str = "", role: str = "",
+                     mode: str | None = None, max_turns: int = 0,
+                     gate: bool | None = None, notes: str | None = None) -> PlanReceipt
+    def remove_phase(self, name: str, reason: str) -> PlanReceipt
+    def set_transition(self, phase: str, outcome: str, target: str) -> PlanReceipt
+    def remove_transition(self, phase: str, outcome: str) -> PlanReceipt
+    def defects(self) -> list[str]
+    def finalize(self, summary: str) -> str
+    def to_payload(self) -> dict[str, object]
+    @classmethod
+    def from_payload(cls, payload: object) -> PhasePlan
+```
+
+`agenthicc.workflows.create_workflow.plan`. The structured design the design phase
+edits (PRD-272). It holds `PlanPhase` records (name, objective, role, mode,
+`max_turns`, `PlanTransition` outcomes, gate flag, notes), at most 32 phases, and
+the last 128 `PlanReceipt` edits. `defects()` names each unknown target, a missing
+start phase, an unreachable phase and a plan with no ending phase; `finalize()`
+raises `PlanError` (with `error` and `fix`) while any exist. The context carries it
+as `ctx.phase_plan` and the checkpoint stores it.
+
+### conformance_findings
+
+```python
+def conformance_findings(
+    plan: PhasePlan,
+    phase_names: Sequence[str],
+    phase_edges: Mapping[str, Mapping[str, str]] | None,
+) -> list[str]
+```
+
+Compares a generated plugin's phases, order, `next`/`on_reject`/`on_error` edges,
+`agent_type`, `mode_override` and `max_turns` with the plan; every finding names its
+phase. `None` specs (a static-only validation) skip everything but names and order.
+
+### WorkPlan
+
+```python
+@dataclass
+class WorkPlan:
+    units: list[WorkUnit]
+    receipts: list[PlanReceipt]
+    revision: int
+
+    def append(self, text: str) -> PlanReceipt
+    def insert(self, index: int, text: str) -> PlanReceipt
+    def postpone(self, unit_id: str, reason: str) -> PlanReceipt
+    def bring_forward(self, unit_id: str, reason: str) -> PlanReceipt
+    def skip(self, unit_id: str, reason: str) -> PlanReceipt
+    def delete(self, unit_id: str, reason: str) -> PlanReceipt
+    def next_unit(self) -> WorkUnit | None
+    def start(self, unit_id: str) -> None
+    def complete(self, unit_id: str, evidence: str) -> None
+    def render(self) -> str
+    def to_payload(self) -> dict[str, object]
+    @classmethod
+    def from_payload(cls, payload: object) -> WorkPlan
+```
+
+`agenthicc.workflows.phase_plan`. The opt-in editable list of work units for a
+generated workflow (PRD-272, Part B), modelled on `goal_flow`'s mechanism, which keeps its
+own implementation. Units have stable ids, every mutation commits a receipt with a new
+revision, deletion is logical, `skip` never claims verification, and limits reject rather
+than truncate. `PlanError` carries the `error` and `fix`. Every unit runs the same phase
+code; nothing defines a prompt, a tool or a capability.
+
+### make_work_plan_tools
+
+```python
+def make_work_plan_tools(plan: WorkPlan) -> list[ToolLike]
+```
+
+Returns `append_unit`, `insert_unit`, `postpone_unit`, `bring_forward_unit`,
+`skip_unit` and `delete_unit`, bound to *plan*. A refused call returns `ok: false` with
+`error` and `fix`.
+
+### check_layout
+
+```python
+def check_layout(
+    sources: Mapping[str, str],
+    *,
+    phase_names: Sequence[str],
+    custom_runner: bool,
+    package: bool,
+) -> tuple[LayoutFinding, ...]
+```
+
+`agenthicc.workflows.create_workflow.layout`. Compares a generated workflow's
+files with the layout `create_workflow` asks for:
+
+```text
+runner.py            plugin class, PhaseSpecs, runner class with run(),
+                     resume() and the dispatch loop
+state.py             state enum, context dataclass, checkpoint codec
+contract.py          CACHE_CONTRACT and other stable text
+phases/<phase>.py    PROMPT, make_tools(event, data), run(runner, ctx, memory)
+                     and, when the phase has one, gate(runner, ctx)
+```
+
+`sources` is Python source by package-relative POSIX path. The function reads
+text only and never imports the package. One mode, always on, advice only.
+Findings, in report order:
+
+| `code` | Condition |
+|---|---|
+| `phase_module_missing` | a declared phase has no `phases/<phase>.py` (`phase_module_path(name)`) |
+| `phase_module_incomplete` | that module defines no top-level `run` |
+| `runner_defines_phase_prompts` | `runner.py` writes prompt text out: a constant whose name contains `prompt` (not one of `STABLE_PROMPT_NAMES`), a literal `system_prompt=` in a function, or a literal prompt on a `PhaseSpec` |
+| `runner_defines_transition_tools` | a function in `runner.py` defines or builds a `@tool_control` callable |
+| `runner_defines_gates` | a function in `runner.py` has `gate` as a word of its name (`gate`, `_gate_assets`, `assets_gate`) |
+| `file_too_large` | `runner.py` over `ENTRY_POINT_MAX_LINES` (600), or any other file over `MODULE_MAX_LINES` (800); names the three largest definitions |
+
+The phase-module and `runner.py` checks apply when `package` and
+`custom_runner` are both true. A declarative workflow and a single-file
+workflow are checked for size only. `declared_phase_names(sources)` and
+`declares_custom_runner(sources)` read the phases and the runner from source for
+the `static_only` path, where nothing is imported.
+
+### LayoutFinding
+
+```python
+@dataclass(frozen=True, slots=True)
+class LayoutFinding:
+    code: LayoutCode
+    path: str
+    message: str
+
+    def render(self) -> str            # "layout: <message>"
+    def to_evidence(self) -> dict[str, str]   # {"code": ..., "path": ...}
+```
+
+One piece of layout advice about one file. `layout_status(findings)` returns the
+category, typed `LayoutStatus = Literal["pass", "warning"]`: there is no failing
+status.
+
+### WORKFLOW_TEMPLATE_FILES
+
+`agenthicc.workflows.create_workflow.template.WORKFLOW_TEMPLATE_FILES` maps each
+package-relative path of the `release_check` template to its source, in the
+order to write them: `state.py`, `contract.py`, `phases/__init__.py`,
+`phases/plan.py`, `phases/verify.py`, `phases/report.py`, `runner.py`. It is the
+package `show_workflow_template()` returns. It passes strict authored
+validation with no warning and runs under the smoke harness.
+`WORKFLOW_TEMPLATE_NAME` is `"release_check"`.
 
 ### run_generated_workflow_smoke
 
@@ -4603,24 +4789,126 @@ The `ImportCheck` status is `passed`, `failed`, or `static_only`.
 ### make_inspection_tools
 
 ```python
-def make_inspection_tools(
-    snapshot: AuthoringSnapshot | None = None,
+def make_inspection_tools() -> list[ToolLike]
+```
+
+Creates the twelve stateless, read-only reference tools the design and
+generation phases carry: `describe_phasespec` (every `PhaseSpec` field, type,
+default, and purpose, read live from the dataclass), `list_tool_capabilities`
+(every `ToolCapability`), `list_agent_roles` (every `PhaseRole` and its default
+capabilities), `describe_cloakbrowser_tools`, `describe_playwright_tools`,
+`describe_runner_pattern` (the checklist a generated custom runner must satisfy,
+its `package_layout` and `phase_module_interface`, and when one is required),
+`describe_phase_lifecycle`,
+`show_phase_lifecycle_template`, `describe_transition_tool_pattern` (the canonical
+handoff-tool import and decorator contract), `describe_prompt_cache_contract`,
+`show_workflow_template()` (the complete, known-valid workflow that ships its own
+state-machine runner, as a package with one module per phase: `files` maps each
+path to its source and `write_order` lists them, `runner.py` last) and
+`show_example_workflow()` (the declarative fallback
+with no runner; it takes no argument). They take no session state, cause no side
+effects, and no two return the same payload.
+
+### make_session_tools
+
+```python
+def make_session_tools(snapshot: AuthoringSnapshot) -> list[ToolLike]
+```
+
+Returns `describe_authoring_session()` (the bounded live catalog) and
+`explain_authoring_tool_access(name)` (the availability decision for one tool),
+both closed over one `AuthoringSnapshot`. The runner appends them to the design
+and generation tool lists by this factory, not by position.
+
+### make_package_check_tools
+
+```python
+def make_package_check_tools(
+    lease: AuthoringLease,
+    available_integrations: Callable[[], Mapping[str, object]],
 ) -> list[ToolLike]
 ```
 
-Creates the read-only authoring-surface tools injected into the design
-phase: `describe_phasespec` (every `PhaseSpec` field, type, default, and purpose,
-read live from the dataclass), `list_tool_capabilities` (every `ToolCapability`),
-`list_agent_roles` (every `PhaseRole`), `describe_runner_pattern` (the checklist a
-generated custom runner must satisfy, and when one is required),
-`describe_transition_tool_pattern` (the canonical handoff-tool import and
-decorator contract), and `show_example_workflow(style="runner" | "declarative")` —
-defaulting to a
-complete, known-valid workflow that ships its own state-machine runner. They take
-no session state and cause no side effects. When an effective
-`AuthoringSnapshot` is supplied, two additional read-only tools expose the
-bounded live catalog and explain the availability decision for a named tool:
-`describe_authoring_session()` and `explain_authoring_tool_access(name)`.
+Returns `validate_workflow_cache_contract()`, the generation phase's self-check.
+It takes no path. It verifies the run still owns the leased package, then runs
+`validate_workflow_file` on it with the settings the validation phase uses
+(strict, authored, the session's integration summary). It carries `read` and
+`execute`: Safe asks for approval and Plan blocks it. The design phase does not
+carry it, because no file exists there.
+
+### PHASE_PROMPTS
+
+`agenthicc.workflows.create_workflow.prompts.PHASE_PROMPTS` maps each phase name
+(`design`, `generate`, `validate`, `summarize`) to its system prompt. It is the
+only definition of those prompts: `CreateWorkflow` declares each value as the
+phase's `system_prompt_override` and `CreateWorkflowRunner` sends the same
+string, followed by the run's dynamic context. The design and generation prompts
+state the one-module-per-phase layout and tell the author to write whole
+modules, one `write_file` call each, with `runner.py` last; no prompt tells it
+to put phases, tools or prompts in `runner.py`.
+
+### PHASE_REMINDERS
+
+Maps `design`, `generate` and `validate` to the user text sent when an attempt
+ends without a transition. The summary phase has no transition and no reminder.
+
+### WORKFLOW_DIR
+
+`".agenthicc/workflows"`, the project-local directory the prompts and the runner
+name for a generated package.
+
+### design_toolset
+
+```python
+def design_toolset(
+    design_event: asyncio.Event,
+    design_data: dict[str, object],
+    exit_event: asyncio.Event,
+) -> list[ToolLike]
+```
+
+`agenthicc.workflows.create_workflow.toolsets` is the only place a phase's
+authoring tool list is built. The design list is the reference tools, the five
+`agenthicc.tools.introspect` tools and the design transitions. The runner adds
+the session's project, MCP and memory tools in front and the two session tools
+behind. A create_workflow turn offers its model only the tools in its list, so
+the introspection tools are listed explicitly.
+
+### generation_toolset
+
+```python
+def generation_toolset(
+    lease: AuthoringLease,
+    generate_event: asyncio.Event,
+    generate_data: dict[str, object],
+    *,
+    available_integrations: Callable[[], Mapping[str, object]],
+) -> list[ToolLike]
+```
+
+The reference and introspection tools, `make_scoped_editor_tools` bound to the
+leased package (with `runner.py` protected from deletion),
+`make_package_check_tools` and `make_generation_tools`.
+
+### validation_toolset
+
+```python
+def validation_toolset(
+    lease: AuthoringLease,
+    validate_event: asyncio.Event,
+    validate_data: dict[str, object],
+) -> list[ToolLike]
+```
+
+A scoped `read_file` on the leased package and the two verdict tools.
+
+### summary_toolset
+
+```python
+def summary_toolset() -> list[ToolLike]
+```
+
+Returns an empty list: the summary phase only reports.
 
 ### AuthoringSnapshot and canonical package finalization
 
@@ -4756,6 +5044,31 @@ ownership check verifies the run still owns the root.
 ### make_scoped_reader_tools
 
 Builds the read-only variant with the same root, suffix and size checks.
+
+### make_scoped_editor_tools
+
+```python
+def make_scoped_editor_tools(
+    root: Path,
+    *,
+    suffixes: frozenset[str],
+    max_file_bytes: int,
+    max_files: int,
+    protected: frozenset[str] = frozenset(),
+    verify_owner: Callable[[], object] | None = None,
+) -> list[ToolLike]
+```
+
+Builds the writer tools plus `list_files()`,
+`replace_in_file(path, old, new, replace_all=False)` and `delete_file(path)` over
+one shared root and lock. `list_files` returns each authored file's relative
+path and size, leaving out runner metadata and bytecode. `replace_in_file`
+requires the text to occur exactly once unless `replace_all` is true, and writes
+nothing otherwise (`text_not_found`, `ambiguous_text`). `delete_file` removes one
+regular file and refuses a path in `protected` (`protected_file`). All three
+apply the writers' path, suffix, symlink, size and ownership checks.
+`create_workflow`'s generation phase uses this set; `create_tools` and
+`create_skills` keep the writer set.
 
 ### RepairBudget
 

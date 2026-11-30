@@ -364,6 +364,11 @@ class WorkspaceAccessPolicy:
         "touch_file": (("path", "write"),),
         "make_directory": (("path", "write"),),
         "delete_file": (("path", "delete"),),
+        # The authoring root's scoped revision tools (PRD-273) declare their
+        # paths here so the policy treats them exactly as it treats the
+        # scoped writers that share these names with the built-in file tools.
+        "replace_in_file": (("path", "write"),),
+        "list_files": (("path", "list"),),
         "list_directory": (("path", "list"),),
         "search_files": (("path", "search"),),
         "grep_files": (("path", "search"),),
