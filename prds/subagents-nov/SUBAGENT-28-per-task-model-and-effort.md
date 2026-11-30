@@ -32,8 +32,8 @@ In scope: a task's own `model` and `effort`.
 
 Out of scope, by the owner's decision on #61, and not built:
 
-- a per-task `timeout_s` (the call-wide `timeout_s` and a role's
-  `max_turn_time_s` stay as they are);
+- a per-task `timeout_s`. Subagents have no time limit of any kind, neither
+  per task, per call nor per role (SUBAGENT-31), and none is added here;
 - a per-task `max_turns`;
 - a pool or worker token or cost budget (`subagents/usage.py` keeps saying
   that workers have no limits);
@@ -46,7 +46,8 @@ named failure reason and must keep its changes recoverable" does not arise.
 
 At `8517ab0`:
 
-- `spawn_subagents(tasks, max_concurrent, timeout_s, model, effort)`: `model`
+- `spawn_subagents(tasks, max_concurrent, timeout_s, model, effort)` (the
+  `timeout_s` is removed by SUBAGENT-31): `model`
   and `effort` are call-wide and exist in the schema only when the operator sets
   `subagents.allow_call_overrides`. [Tool](../../src/agenthicc/subagents/tool.py).
 - `SubagentPool` and `SubagentWorker` each took `call_model` and `call_effort`
