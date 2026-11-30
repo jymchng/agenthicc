@@ -3608,7 +3608,10 @@ is no artificial one-megabyte context ceiling.
 
 `agenthicc.workflows.phase_lifecycle` provides `PhaseAnnotation`,
 `PhaseBoundaryError`, `ResumeResolution`, `publish_phase_annotation()`,
-`checkpoint_phase_boundary()`, and `reconcile_phase_cursor()`. `PhaseSpec`
+`checkpoint_phase_boundary()`, `reconcile_phase_cursor()`,
+`announce_phase_retry()` (a visible transcript line for each retried attempt of
+a phase) and `phase_exhausted_reason()` (the standard `fail_reason` for a phase
+that used all its attempts; PRD-274). `PhaseSpec`
 remains the canonical stable graph. A custom runner projects the actual
 phase/index/total, run ID, intent, effective model, iteration, attempt, and
 plan version to AppState and WorkflowRunHandle before each phase turn. These

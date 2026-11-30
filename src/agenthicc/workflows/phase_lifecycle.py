@@ -22,7 +22,9 @@ __all__ = [
     "PhaseAnnotation",
     "PhaseBoundaryError",
     "ResumeResolution",
+    "announce_phase_retry",
     "checkpoint_phase_boundary",
+    "phase_exhausted_reason",
     "publish_phase_annotation",
     "reconcile_phase_cursor",
 ]
@@ -113,6 +115,49 @@ class ResumeResolution:
     source: str
     reconciled: bool
     diagnostic: str = ""
+
+
+class _ConversationSink(Protocol):
+    """The part of the TUI conversation store a retry announcement needs."""
+
+    def append_event(
+        self, kind: str, payload: dict[str, object], *, event_id: str | None = None
+    ) -> object: ...
+
+
+def announce_phase_retry(
+    conversation: _ConversationSink | None,
+    *,
+    phase: str,
+    attempt: int,
+    max_attempts: int,
+    expected_tool: str,
+) -> None:
+    """Show that *phase* is being retried because its transition tool was not called (PRD-274).
+
+    Nothing is shown for the first attempt.  A runner calls this at the top of
+    each attempt of a phase loop, so a user watching sees the budget being
+    spent instead of the agent repeating itself for no visible reason.
+    """
+    if conversation is None or attempt <= 1:
+        return
+    conversation.append_event(
+        "system",
+        {
+            "text": (
+                f"⟳ {phase}: attempt {attempt} of {max_attempts}; {expected_tool}() was not called"
+            )
+        },
+    )
+
+
+def phase_exhausted_reason(phase: str, expected_tool: str, attempts: int) -> str:
+    """The failure reason for a phase that used all its attempts (PRD-274).
+
+    One wording for every runner, so the session can show it as written:
+    ``implement phase never called goal_implemented() in 5 attempts``.
+    """
+    return f"{phase} phase never called {expected_tool}() in {attempts} attempts"
 
 
 def publish_phase_annotation(

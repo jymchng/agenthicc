@@ -1,7 +1,7 @@
 ---
 title: "PRD-274: Say Why a Workflow Stopped When a Phase Runs Out of Attempts"
-status: Proposed
-version: 0.1.0
+status: Implemented (core)
+version: 1.0.0
 created: 2026-11-29
 scope: "what the transcript, the scroll buffer, the agents hub detail page and the pause notice show when a workflow runner returns a failed state without raising, as goal_flow does when a phase's attempts are exhausted"
 related_prds:
@@ -190,3 +190,36 @@ workflows do as well. The session reads that structured record, falling back to
   nothing rests on it rendering conversation events and none being written.
 - Why `failure_retryable` is false for this failure was not traced beyond the
   observed notice text.
+
+## 9. Implementation record
+
+Shipped as 1.0.0.
+
+| Piece | Where |
+|---|---|
+| A durable `error` event when a runner returns failed, with a stable event id | `TUISession._finalize_returned_workflow`, `_workflow_stop_message` in `runners/tui_session.py` |
+| The pause notice mentions a provider only when the handle recorded a provider, a model or a status code | `TUISession._workflow_pause_notice` |
+| `announce_phase_retry`, `phase_exhausted_reason` | `workflows/phase_lifecycle.py` |
+| `goal_flow` calls both at its five phase loops; nothing else in it changed | `workflows/goal_flow/runner.py` |
+
+Tests: `tests/integration/test_workflow_stop_visibility.py` reproduces section 2
+on a real session and asserts criteria 1, 3 and 4, and that a provider failure
+is still described as one.
+
+Differences from the proposal:
+
+- **No separate structured record (section 5.4).** The reason is one standard
+  sentence in `fail_reason`, which the session shows as written. A second
+  record would have duplicated it. A workflow with any other `fail_reason` text
+  gets the same error row (criterion 6).
+- **`goal_flow`'s reason text gained "in 5 attempts".** Saved checkpoints with
+  the old wording still load and display.
+
+Not shipped:
+
+| Item | State |
+|---|---|
+| Visible retries in `code_plan`, `create_workflow` and the other runners (5.3, 5.4) | Not done. Each has its own loop; they still get the durable stop message, which is generic |
+| The `create_workflow` template and runner guide using the helpers (5.4) | Not done; belongs with PRD-271 and PRD-273, which rewrite that guidance |
+| Agents hub row showing the reason (5.1) | The detail page shows the event because it renders conversation events; the one-line row summary was not changed |
+| Criterion 2 (replay and hub detail) | Follows from the event being a conversation event; not separately tested |
