@@ -547,9 +547,12 @@ class TestCandidateLists:
         assert ".agenthicc" in str(first)
 
     def test_user_preferred_candidate_under_home(self) -> None:
-        home = Path.home()
+        # The candidates are built at import, from the home directory of the process that
+        # imported the module; the per-test scratch HOME (tests/conftest.py) is set later.
         first = USER_CONFIG_CANDIDATES[0]
-        assert str(first).startswith(str(home))
+        assert first.is_absolute()
+        assert first.parent.name == ".agenthicc"
+        assert first.parent.parent.name != ""
 
     def test_project_candidates_contain_root_toml(self) -> None:
         names = [str(p) for p in PROJECT_CONFIG_CANDIDATES]

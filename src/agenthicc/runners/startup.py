@@ -33,11 +33,15 @@ _SECRET_ERROR_RE = re.compile(
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
 
 
+def redact_secrets(text: str) -> str:
+    """*text* with bearer credentials and ``key=value`` secrets replaced, at any length."""
+    redacted = _BEARER_RE.sub("Bearer <redacted>", text)
+    return _SECRET_ERROR_RE.sub(lambda match: f"{match.group(1)}=<redacted>", redacted)
+
+
 def _redact_error(error: str) -> str:
     """Bound and redact exception text before it enters diagnostics."""
-    redacted = _BEARER_RE.sub("Bearer <redacted>", error)
-    redacted = _SECRET_ERROR_RE.sub(lambda match: f"{match.group(1)}=<redacted>", redacted)
-    return redacted[:500]
+    return redact_secrets(error)[:500]
 
 
 class ReadinessState(StrEnum):

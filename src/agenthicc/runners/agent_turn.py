@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Final, Literal, TypeVar, cast
 
 from agenthicc.memory.tool_history import repair_non_adjacent_tool_history
 from agenthicc.runners.agent_turn_context import AgentTurnContext
@@ -36,6 +36,14 @@ from agenthicc.runners.failure_kinds import (
     failure_payload,
     plan_error,
     plan_failure_detail,
+)
+from agenthicc.runners.failure_trace import (
+    append_block,
+    cause_types,
+    raise_site,
+    record_advisory_failure,
+    retry_line,
+    traceback_block,
 )
 from agenthicc.runners.prompt_contract import PromptBlock
 from agenthicc.runners.recovery_projection import ToolRecoveryProjector
@@ -338,6 +346,13 @@ def _provider_failure_metadata(
     if status is not None:
         metadata["http_status"] = status
     metadata.update(_provider_error_identifiers(exc))
+    # Where it was raised and what led to it: identifiers only, never exception text.
+    site = raise_site(exc)
+    if site:
+        metadata["raised_at"] = site
+    chain = cause_types(exc)
+    if chain:
+        metadata["caused_by"] = " < ".join(chain)
 
     context = ctx.provider_diagnostic_context or {}
     allowed_context_fields = {
@@ -414,6 +429,22 @@ def _missing_opencode_session_diagnostic(exc: BaseException) -> str | None:
     )
 
 
+#: The failure kinds whose traceback is written to the diagnostics log: the ones the user
+#: cannot act on without it.
+_TRACEBACK_KINDS: Final = frozenset(
+    {FailureKind.INTERNAL.value, FailureKind.PROVIDER_PROTOCOL.value}
+)
+
+
+def _is_provider_protocol_failure(exc: BaseException) -> bool:
+    """Whether *exc* is a provider response its SDK could not read.
+
+    The kind is deterministic: the same provider or proxy answers the same way, so no retry
+    budget (transport or PRD-198) is spent on it.
+    """
+    return classify_turn_failure(exc) is FailureKind.PROVIDER_PROTOCOL
+
+
 def _is_transient_network_error(exc: BaseException) -> bool:
     """Return ``True`` for transient network errors that are safe to retry.
 
@@ -432,6 +463,9 @@ def _is_transient_network_error(exc: BaseException) -> bool:
     plan = plan_error(exc)
     if plan is not None:
         return plan.retryable
+    # A provider SDK that could not read a response will not read it the next time either.
+    if _is_provider_protocol_failure(exc):
+        return False
     # Library-specific timeout / connection error type names.  We deliberately
     # do NOT match the bare builtin ``TimeoutError`` because in Python 3.11+
     # ``asyncio.TimeoutError is TimeoutError`` — matching it would retry
@@ -502,6 +536,8 @@ def _is_permanent_error(exc: BaseException) -> bool:
     plan = plan_error(exc)
     if plan is not None:
         return not plan.retryable
+    if _is_provider_protocol_failure(exc):
+        return True
     try:
         from lauren_ai import _exceptions
 
@@ -542,7 +578,7 @@ def _is_irrecoverable_provider_error(exc: BaseException) -> bool:
     """
     # A ChatGPT plan error never consumes this budget (PRD-268 AC 9): OpenAI's guidance for
     # each of its 4xx answers is to stop, not to send the same request again.
-    if plan_error(exc) is not None:
+    if plan_error(exc) is not None or _is_provider_protocol_failure(exc):
         return False
     status = _http_status_code(exc)
     if status is None or not 400 <= status < 500 or status == 429:
@@ -882,7 +918,7 @@ class _TurnRecoveryEventSink:
         conv_store: object | None,
         on_step_committed: Callable[[str], None],
         on_step_started: Callable[[str], None] | None = None,
-        on_step_retry: Callable[[float], None] | None = None,
+        on_step_retry: Callable[[float, int, int, str], None] | None = None,
     ) -> None:
         self._journal = journal
         self._conv_store = conv_store
@@ -910,7 +946,12 @@ class _TurnRecoveryEventSink:
             # The live retry line counts this retry; the event is the record, and
             # the transcript folds it into the episode's one row (PRD-277).
             if self._on_step_retry is not None:
-                self._on_step_retry(float(_optional_attribute(signal, "delay_s", 0.0) or 0.0))
+                self._on_step_retry(
+                    float(_optional_attribute(signal, "delay_s", 0.0) or 0.0),
+                    int(_optional_attribute(signal, "retry_number", 0) or 0),
+                    int(_optional_attribute(signal, "max_retries", 0) or 0),
+                    str(_optional_attribute(signal, "error_kind", "") or ""),
+                )
             append_event = _optional_attribute(self._conv_store, "append_event", None)
             if callable(append_event):
                 append_event(
@@ -1183,8 +1224,12 @@ class AgentTurnRunner:
             return
         try:
             await closer()
-        except Exception:  # noqa: BLE001  # preserve the original provider failure
-            pass
+        except Exception as close_exc:  # noqa: BLE001  # preserve the original provider failure
+            record_advisory_failure(
+                "agent_turn.close_browser_after_failure",
+                close_exc,
+                session_id=self._ctx.conversation_id,
+            )
 
     # ── step 1: model resolution ──────────────────────────────────────────────
 
@@ -1239,6 +1284,7 @@ class AgentTurnRunner:
             model=_safe_provider_identifier(self._model_id) or "",
             profile=str(metadata.get("profile", "")),
             exception_type=str(metadata.get("exception_type", "")),
+            raised_at=str(metadata.get("raised_at", "")),
             gave_up=gave_up_phrase(episode) if episode is not None else "",
             retry_after_s=_retry_after_seconds(exc) or None,
             timeout_s=(
@@ -1252,6 +1298,58 @@ class AgentTurnRunner:
             if kind is FailureKind.PLAN_UNSUPPORTED
             else "",
         )
+
+    async def _record_traceback(self, exc: BaseException, at: float) -> None:
+        """Write an unexpected failure's traceback to the log its message points at.
+
+        The failure message says ``Run /logs``; without this the log held only stray stderr
+        and the traceback was lost. Redacted, owner-only, and never allowed to hide the
+        failure itself: a write error is only logged.
+        """
+        session_id = self._ctx.conversation_id
+        if not session_id:
+            return
+        from agenthicc.tui.diagnostics import diagnostics_log_path
+
+        try:
+            block = traceback_block(exc, turn_id=self._intent_id, at=at)
+            await asyncio.to_thread(append_block, diagnostics_log_path(session_id), block)
+        except OSError:
+            logger.debug("could not write the failure traceback", exc_info=True)
+
+    def _retry_note(
+        self,
+        scope: str,
+        attempt: int,
+        max_retries: int,
+        delay: float,
+        error_type: str,
+        raised_at: str,
+    ) -> str:
+        """The diagnostics-log line for one scheduled retry (empty without a session)."""
+        if not self._ctx.conversation_id:
+            return ""
+        return retry_line(
+            scope=scope,
+            provider=self._retry_provider(),
+            attempt=attempt,
+            max_retries=max_retries,
+            delay_s=delay,
+            error_type=error_type,
+            raised_at=raised_at,
+            at=time.time(),
+        )
+
+    def _write_retry_note(self, line: str) -> None:
+        """Append a retry line to the session's diagnostics log; a write error is only logged."""
+        if not line:
+            return
+        from agenthicc.tui.diagnostics import diagnostics_log_path
+
+        try:
+            append_block(diagnostics_log_path(self._ctx.conversation_id), line)
+        except OSError:
+            logger.debug("could not write the retry note", exc_info=True)
 
     # ── step 2: kernel event ──────────────────────────────────────────────────
 
@@ -2763,7 +2861,10 @@ class AgentTurnRunner:
         if agent_instance is not None:
             try:
                 meta = active_runner._get_meta(agent_instance)
-            except Exception:  # noqa: BLE001 - compatibility fallback is conservative
+            except Exception as meta_exc:  # noqa: BLE001 - compatibility fallback is conservative
+                record_advisory_failure(
+                    "agent_turn.compaction_agent_meta", meta_exc, session_id=ctx.conversation_id
+                )
                 meta = None
 
         system = getattr(meta, "system", None)
@@ -2775,7 +2876,12 @@ class AgentTurnRunner:
                 schemas = active_runner._get_tool_schemas(meta)
                 if isinstance(schemas, list):
                     tools = schemas
-            except Exception:  # noqa: BLE001 - omit unavailable schema estimate
+            except Exception as schema_exc:  # noqa: BLE001 - omit unavailable schema estimate
+                record_advisory_failure(
+                    "agent_turn.compaction_tool_schemas",
+                    schema_exc,
+                    session_id=ctx.conversation_id,
+                )
                 tools = None
 
         summary = getattr(memory, "summary", None)
@@ -2789,7 +2895,12 @@ class AgentTurnRunner:
                     extra.append(PromptBlock("EARLIER CONVERSATION SUMMARY", summary))
                 try:
                     request_text = contract.render_dynamic_message(agent_text, extra_blocks=extra)
-                except Exception:  # noqa: BLE001 - retain supplied prompt on compatibility failure
+                except Exception as render_exc:  # noqa: BLE001 - retain the supplied prompt
+                    record_advisory_failure(
+                        "agent_turn.compaction_prompt_render",
+                        render_exc,
+                        session_id=ctx.conversation_id,
+                    )
                     request_text = agent_text
         else:
             request_text = agent_text
@@ -3527,7 +3638,11 @@ class AgentTurnRunner:
                 # and the event share one time, so the retry episode this
                 # failure ends lasts as long in both (PRD-277).
                 failed_at = time.time()
-                failure = failure_payload(self._failure_copy(exc, metadata, now=failed_at))
+                failure = failure_payload(
+                    self._failure_copy(exc, metadata, now=failed_at),
+                    raised_at=str(metadata.get("raised_at", "")),
+                    caused_by=str(metadata.get("caused_by", "")),
+                )
                 if missing_session_diagnostic is not None:
                     failure["message"] = "Provider session identity is missing"
                 if error_event_id is not None:
@@ -3536,6 +3651,8 @@ class AgentTurnRunner:
                 payload: dict[str, object] = {**metadata, **failure}
                 if missing_session_diagnostic is not None:
                     payload["detail"] = missing_session_diagnostic
+                if failure.get("kind") in _TRACEBACK_KINDS:
+                    await self._record_traceback(exc, failed_at)
                 ctx.conv_store.append_event(
                     "error", payload, event_id=error_event_id, timestamp=failed_at
                 )
@@ -3594,6 +3711,9 @@ class AgentTurnRunner:
                                     not _is_permanent_error(turn_error)
                                     if turn_error is not None
                                     else True
+                                ),
+                                raised_at=(
+                                    raise_site(turn_error) if turn_error is not None else ""
                                 ),
                             )
                         else:
@@ -3669,6 +3789,7 @@ class AgentTurnRunner:
             on_irrecoverable_retry=self._emit_irrecoverable_retry,
             reset_fns=reset_fns,
             checkpoint_provider=checkpoint_provider,
+            session_id=ctx.conversation_id,
         )
 
     def _configured_provider(self) -> str:
@@ -3709,11 +3830,20 @@ class AgentTurnRunner:
             else None,
         )
 
-    def _note_step_retry(self, delay: float) -> None:
-        """A provider-step retry was scheduled: count it on the live retry line."""
+    def _note_step_retry(
+        self, delay: float, retry_number: int, max_retries: int, error_kind: str
+    ) -> None:
+        """A provider-step retry was scheduled: count it on the live retry line and log it.
+
+        lauren-ai's signal names the exception type only (*error_kind*), so the line has no
+        raise site.
+        """
         store = self._ctx.conv_store
         if store is not None:
             store.begin_step_retry(delay, provider=self._retry_provider())
+        self._write_retry_note(
+            self._retry_note("provider_step", retry_number, max_retries, delay, error_kind, "")
+        )
 
     async def _emit_retry(
         self, attempt: int, max_retries: int, delay: float, exc: BaseException
@@ -3736,19 +3866,14 @@ class AgentTurnRunner:
             }
             self._begin_live_retry("network_retry", payload, attempt, max_retries, delay)
             ctx.conv_store.append_event("network_retry", payload)
-        import logging as _logging
-
-        # The scroll appender is the user-facing notification surface. Keep
-        # the full exception for debug logs rather than printing a nested SDK
-        # repr into the transcript alongside the compact retry event.
-        _logging.getLogger(__name__).debug(
-            "Transient network error on attempt %d/%d, retrying in %.1fs: %s: %s",
-            attempt,
-            max_retries,
-            delay,
-            type(exc).__name__,
-            exc,
-            exc_info=(type(exc), exc, exc.__traceback__),
+        # The scroll appender is the user-facing notification surface; the retry's identifiers
+        # (never the exception text) go to the diagnostics log, which no handler listened to
+        # before, so a session that retried and then failed shows why.
+        await asyncio.to_thread(
+            self._write_retry_note,
+            self._retry_note(
+                "transport", attempt, max_retries, delay, type(exc).__name__, raise_site(exc)
+            ),
         )
         if ctx.processor is not None:
             from agenthicc.kernel import Event
@@ -3789,16 +3914,16 @@ class AgentTurnRunner:
                 payload,
                 event_id=f"{recovery_id}:retry:{attempt}",
             )
-        import logging as _logging
-
-        _logging.getLogger(__name__).debug(
-            "Irrecoverable provider error on recovery retry %d/%d, retrying in %.1fs: %s: %s",
-            attempt,
-            max_retries,
-            delay,
-            type(exc).__name__,
-            exc,
-            exc_info=(type(exc), exc, exc.__traceback__),
+        await asyncio.to_thread(
+            self._write_retry_note,
+            self._retry_note(
+                "provider_recovery",
+                attempt,
+                max_retries,
+                delay,
+                type(exc).__name__,
+                raise_site(exc),
+            ),
         )
         if ctx.processor is not None:
             from agenthicc.kernel import Event

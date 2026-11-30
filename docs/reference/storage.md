@@ -260,7 +260,11 @@ the user submission. The step runner may restore only the current attempt's
 checkpoint. It must not restore a pre-turn snapshot after `step_committed`.
 
 `turn_failed` is terminal bookkeeping for a provider/tool error and does not
-reset or replace the folded messages. `turn_aborted` remains the marker for an
+reset or replace the folded messages. It carries `error_kind` (the exception type) and, when
+known, `raised_at` (`package/module.py:LINE in function`: identifiers only, never exception
+text); the key is optional, so a journal written without it folds as before.
+`step_interrupted` has no `raised_at`, because lauren-ai's step signal names the exception
+type only. `turn_aborted` remains the marker for an
 explicit user cancellation. A partial stream is diagnostic evidence and is
 never serialized as an ordinary assistant message, preventing malformed text
 or incomplete tool JSON from being sent on a later request. All new metadata

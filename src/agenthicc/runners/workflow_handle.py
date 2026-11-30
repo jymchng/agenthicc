@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
+from agenthicc.runners.failure_trace import record_advisory_failure
 from agenthicc.runners.session_conversation import SessionConversation
 from agenthicc.runners.workflow_checkpoint_store import WorkflowCheckpointStore
 from agenthicc.runners.prompt_contract import PromptContract
@@ -756,9 +757,14 @@ class WorkflowRunHandle:
                     "updated_at": time.time(),
                 }
             )
-        except Exception:
+        except Exception as exc:
             # The in-memory fields and UI event still explain the failure when
-            # the filesystem cannot accept even the fallback record.
+            # the filesystem cannot accept even the fallback record; the log says so.
+            record_advisory_failure(
+                "workflow_handle.save_failure_diagnostic",
+                exc,
+                session_id=self.conversation.conversation_id,
+            )
             return
 
     def _prepare_context_for_failure_resume(self) -> None:
@@ -840,8 +846,12 @@ class WorkflowRunHandle:
                     checkpoint = load_checkpoint(self.run_id)
                     if isinstance(checkpoint, WorkflowCheckpoint):
                         return checkpoint
-                except Exception:
-                    pass
+                except Exception as exc:
+                    record_advisory_failure(
+                        "workflow_handle.load_paused_checkpoint",
+                        exc,
+                        session_id=self.conversation.conversation_id,
+                    )
             return None
 
         # Keep the failure checkpoint anchored to the runner's typed cursor.
@@ -956,7 +966,12 @@ class WorkflowRunHandle:
             context = context_from_payload(
                 saved.context, memory=self.conversation.memory, workflow=self.workflow
             )
-        except Exception:  # noqa: BLE001 - an unreadable checkpoint is no resume point
+        except Exception as exc:  # noqa: BLE001 - an unreadable checkpoint is no resume point
+            record_advisory_failure(
+                "workflow_handle.read_saved_checkpoint",
+                exc,
+                session_id=self.conversation.conversation_id,
+            )
             return None
         self.context = context
         self.context_ready = True

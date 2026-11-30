@@ -652,9 +652,40 @@ prefixes, tested against the installed SDKs.
 | `network` | Cannot reach api.anthropic.com. | Check the network or proxy, then send the message again. |
 | `timeout` | anthropic did not answer in 600 s. | Send the message again to retry. |
 | `cancelled` | (an interrupt; no error row) | |
-| `internal` | The turn failed unexpectedly (TypeError). | Run /logs to see the diagnostics log at ~/.agenthicc/logs/<session>.log. |
+| `provider_protocol` | anthropic sent a response the SDK could not read (a non-conforming provider or proxy?), raised at anthropic/lib/streaming/_messages.py:522 in accumulate_event. | Check the provider and its base_url, then run /logs for the traceback at ~/.agenthicc/logs/<session>.log. |
+| `internal` | The turn failed unexpectedly (TypeError at anthropic/lib/streaming/_messages.py:522 in accumulate_event). | Run /logs to see the diagnostics log at ~/.agenthicc/logs/<session>.log. |
 
 An event from an older log has no `kind` and renders its stored message.
+
+An `internal` failure names where it was raised (`module.py:LINE in function`, the innermost
+frame, with no exception text or values) and the error event keeps `raised_at` and
+`caused_by` (the types that led to it). The full traceback, redacted of credentials, is
+appended to that session's diagnostics log, an owner-only file, so `/logs` shows what the
+message points at. A classified failure writes no traceback, except `provider_protocol`.
+
+`provider_protocol` is an `AttributeError`, `KeyError`, `TypeError` or `ValueError` raised
+inside a provider SDK (`anthropic`, `openai`, `litellm`, `ollama`) while it read a response, for
+example a provider or proxy that omits the usage fields the SDK requires. It is not retried:
+the same provider answers the same way, so neither retry budget is spent on it. An error
+raised in agenthicc's or lauren-ai's own code stays `internal`, even when an SDK frame sits
+further out. Every owner reports the same identifiers: the error event, the headless
+`{"type": "error"}` line, a failed turn's exception (which a workflow checkpoint and a
+detached worker read through its message) and the `turn_failed` journal record (`raised_at`)
+carry `kind`, `raised_at` and `caused_by`, never exception text.
+
+What else reaches the diagnostics log, all redacted and bounded, and none of it in the
+transcript:
+
+- One line per scheduled retry (`retry scope=transport provider=anthropic attempt=2/10
+  delay=3.5s error=ReadTimeout at httpx/_exceptions.py:12 in map_exceptions`): provider,
+  attempt, delay, exception type and raise site. A provider-step retry names the type only.
+- A failure that agenthicc swallows on purpose and that hides a real fault (a browser that
+  would not close after a failed turn, a rollback callback that raised, a usage subscriber, a
+  workflow claim or checkpoint that could not be read or released) is recorded once per
+  session and site, as a warning line plus the traceback.
+
+`/status` shows the `Conversation log` (the session's event file) and, once it exists, the
+`Diagnostics log` that failure messages and `/logs` refer to.
 
 A failure that was retried first says so in its message, whatever its kind:
 `Rate limited by openai; gave up after 10 attempts over 17m 15s (121

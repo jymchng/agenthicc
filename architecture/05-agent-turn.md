@@ -121,7 +121,12 @@ is how it is kept out of the parent's notices and Ctrl+B offer.
   transport with agenthicc's policy (`providers/chatgpt/policy.py`) as `ResponsesOptions`, and
   lauren-ai's SDK-level retry is forced to zero for it.
 - `runners/failure_kinds.py` classifies a turn or provider error and supplies
-  the copy the user reads.
+  the copy the user reads. An error raised inside a provider SDK while it read a response is
+  `provider_protocol`, which no retry budget spends on.
+- `runners/failure_trace.py` is the identifiers-only projection of an exception (raise site,
+  cause types) that the error event, headless JSON and the journal carry, and the writer of the
+  redacted, bounded records in the owner-only diagnostics log: an unexpected failure's
+  traceback, one line per scheduled retry, and a swallowed failure once per session and site.
 - Cancellation is propagated through the whole provider and tool loop
   (`_PROPAGATE_TOOL_CANCELLATION`), so Esc stops the turn after the running
   command has cleaned up its child process.

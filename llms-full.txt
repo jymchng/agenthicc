@@ -2476,6 +2476,8 @@ class FailureKind(StrEnum):
     RATE_LIMITED = "rate_limited"; OVERLOADED = "overloaded"; CONTEXT_TOO_LONG = "context_too_long"
     MODEL_NOT_FOUND = "model_not_found"; BILLING = "billing"; NETWORK = "network"
     TIMEOUT = "timeout"; CANCELLED = "cancelled"; INTERNAL = "internal"
+    # a provider SDK could not read a response (a non-conforming provider or proxy); never retried
+    PROVIDER_PROTOCOL = "provider_protocol"
     # ChatGPT plan failures (PRD-268): one message and one action each, never retried
     PLAN_SIGNED_OUT; PLAN_USAGE_DISABLED; PLAN_REAUTH; PLAN_FORBIDDEN
     PLAN_NOT_ELIGIBLE; PLAN_USAGE_LIMIT; PLAN_UNSUPPORTED
@@ -2491,12 +2493,14 @@ class FailureCopy:
 
 MESSAGE_PREFIXES: Mapping[FailureKind, tuple[str, ...]]
 FAILURE_ATTRIBUTE = "_agenthicc_failure"
+FAILURE_FIELDS: tuple[str, ...]   # kind, message, action, raised_at, caused_by: what every owner reports
 def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind: ...
 def status_failure_kind(status: int) -> FailureKind | None: ...   # the HTTP status table alone
+def protocol_failure_package(exc: BaseException) -> str: ...   # the SDK package that raised, or ""
 def failure_copy(kind, *, provider, model="", profile="", exception_type="", gave_up="",
                  retry_after_s=None, timeout_s=None, host="", log_path=None,
-                 detail="") -> FailureCopy: ...   # detail: the parameter of PLAN_UNSUPPORTED
-def failure_payload(copy: FailureCopy) -> dict[str, object]: ...  # kind, message, action
+                 detail="", raised_at="") -> FailureCopy: ...   # detail: PLAN_UNSUPPORTED's parameter
+def failure_payload(copy: FailureCopy, *, raised_at="", caused_by="") -> dict[str, object]: ...
 def failure_host(exc: BaseException) -> str: ...
 def reported_failure(exc: BaseException) -> dict[str, object] | None: ...
 def failure_reason(exc: BaseException) -> str: ...
@@ -2517,13 +2521,25 @@ message. The turn also stores the payload on the exception under
 and `failure_reason` returns its message (else `"Type: text"` for an
 exception agenthicc raised itself), which workflow runners, checkpoints,
 background workers and headless JSON use. Headless prints
-`{"type": "error", "kind", "message", "action", "session_id", "workflow",
-"run_id"}` before the `WorkflowRunCompleted` line, which gains `error_kind`
+`{"type": "error", "kind", "message", "action", "raised_at", "caused_by", "session_id",
+"workflow", "run_id"}` (`raised_at` and `caused_by` only when known: identifiers, never
+exception text) before the `WorkflowRunCompleted` line, which gains `error_kind`
 (`WorkflowExecutionResult.failure` / `error_record()`). `failure_copy(...,
 gave_up=...)` joins the clause of a failure that was retried first to the
 message of any kind but `cancelled` (`Rate limited by openai; gave up after 10
 attempts over 17m 15s (121 requests).`); the action is unchanged. The agent
 turn passes `gave_up_phrase(episode)` for the retry episode the failure ends.
+
+`PROVIDER_PROTOCOL` is an `AttributeError`, `KeyError`, `TypeError` or `ValueError` whose
+innermost frame (skipping the standard library, pydantic and httpx) is in the `anthropic`,
+`openai`, `litellm` or `ollama` package, and that has no kind of its own: the SDK could not read a
+non-conforming provider's or proxy's response. It is deterministic, so
+`_is_transient_network_error` and `_is_irrecoverable_provider_error` refuse it and
+`_is_permanent_error` accepts it. Like `INTERNAL` it writes its redacted traceback to the
+session's diagnostics log (`runners/failure_trace.py`, which also holds `retry_line`, one
+identifiers-only line per scheduled retry, and `record_advisory_failure`, which records a
+deliberately swallowed failure once per session and site at WARNING). A `turn_failed` journal
+record gains `raised_at` when known; readers ignore a record without it.
 
 ### Retry episodes — `agenthicc.tui.retry_episode`
 

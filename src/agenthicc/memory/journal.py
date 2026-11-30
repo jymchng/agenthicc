@@ -680,6 +680,7 @@ class ConversationJournal:
         cursor: int | None = None,
         error_kind: str = "error",
         retryable: bool = False,
+        raised_at: str = "",
     ) -> None:
         """Close a failed turn without rolling back committed conversation state.
 
@@ -687,18 +688,24 @@ class ConversationJournal:
         cancellation is an intentional user action, while a provider/tool
         failure is a durable outcome that must retain the valid messages
         produced before the failure.
+
+        *raised_at* is where the failure was raised (``package/module.py:LINE in function``,
+        :func:`agenthicc.runners.failure_trace.raise_site`): identifiers only, never exception
+        text. The key is written only when known, so a journal written without it, and any
+        reader that ignores it, are unaffected (the record has no schema version to bump).
         """
-        self._write(
-            {
-                "seq": self._seq,
-                "kind": "turn_failed",
-                "turn_id": turn_id,
-                "last_committed_step": last_committed_step,
-                "cursor": cursor if cursor is not None else self._seq,
-                "error_kind": str(error_kind)[:96],
-                "retryable": bool(retryable),
-            }
-        )
+        record: dict[str, object] = {
+            "seq": self._seq,
+            "kind": "turn_failed",
+            "turn_id": turn_id,
+            "last_committed_step": last_committed_step,
+            "cursor": cursor if cursor is not None else self._seq,
+            "error_kind": str(error_kind)[:96],
+            "retryable": bool(retryable),
+        }
+        if raised_at:
+            record["raised_at"] = str(raised_at)[:160]
+        self._write(record)
 
     def step_started(
         self,

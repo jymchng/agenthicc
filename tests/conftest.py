@@ -358,6 +358,28 @@ def _isolate_keybindings(
 
 
 @pytest.fixture(autouse=True)
+def _tests_never_write_the_real_home(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A unit, integration or e2e test's ``~`` is a scratch directory, never the developer's.
+
+    An unexpected turn failure appends its traceback to ``~/.agenthicc/logs/<session>.log``
+    (the log the failure message points at), so any unit test that drives a failing turn with a
+    session id would otherwise leave a file in the real home. Setting ``HOME`` keeps the hint
+    text (``~/.agenthicc/logs/...``) the tests assert on. A test that needs its own home sets
+    ``HOME`` itself, which overrides this one. Retry lines and swallowed-failure records go to
+    the same log, so the integration and e2e suites, which drive agent turns, are covered too.
+    """
+    if not {"unit", "integration", "e2e"} & set(request.node.path.parts):
+        return
+    home = str(tmp_path_factory.mktemp("home"))
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_account_tokens(_signed_out_account_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the token store away from the developer's keyring and home directory.
 
