@@ -589,10 +589,12 @@ retry-classifier typing, the UI and the compliance guards.
   atomic owner-only file and are silent on keyrings; the existing `TokenStore` swallows
   keyring errors into a file fallback, which hides which one is in use. Revisit with
   evidence on blob limits (§15, Q11).
-- **D-6 — ID-token verification through an optional extra (`chatgpt = PyJWT[crypto]`).**
-  OpenAI requires JWKS signature verification; no library is installed. An extra keeps the
-  base install and the module budgets unchanged. Skipping verification is not an option the
-  docs allow.
+- **D-6 — ID-token verification with PyJWT as a base dependency (`PyJWT[crypto]`).**
+  OpenAI requires JWKS signature verification; no library was installed. (Revised
+  2026-11-30: the first version made it an optional `chatgpt` extra; a user hit
+  "needs the chatgpt extra" on a plain install and the extra bought nothing, because the
+  module budgets count imports, not installed packages, and `jwt` is imported only inside
+  sign-in.) Skipping verification is not an option the docs allow.
 - **D-7 — Background consent is explicit and defaults to no.** OpenAI's terms require
   "express consent"; a prompt at login plus an enforcing pre-flight is the least surprising
   reading.
@@ -871,7 +873,7 @@ It is a stand-in, not a recording.
 |---|---|
 | Phase 0 probe (OpenAI SDK direct, redacted markdown report in this section's template) | `scripts/chatgpt_plan_probe.py`, `tests/unit/test_chatgpt_plan_probe.py` |
 | Credential store: host id, per-client `0600` atomic records, `0700` dirs, active account, lock path | `src/agenthicc/providers/chatgpt/store.py` |
-| PKCE `S256`, state/nonce, loopback redirect rules, authorize URL, callback parser, token/refresh/revoke requests, JWKS-backed ID-token verification (optional `chatgpt` extra, `PyJWT[crypto]`) | `.../oauth.py` |
+| PKCE `S256`, state/nonce, loopback redirect rules, authorize URL, callback parser, token/refresh/revoke requests, JWKS-backed ID-token verification (`PyJWT[crypto]`, a base dependency) | `.../oauth.py` |
 | Loopback login: listener bound before the browser, dynamic registration, issued client id saved before the exchange, one restart on `invalid_grant`, scope check, `--no-browser` paste | `.../login.py` |
 | `ChatGPTCredentials.access_token()` (serialized refresh under `InterProcessLock`, terminal vs transient split, failed-persist handling) and `logout` (revoke, retry, clear, keep client id and host id) | `.../credentials.py` |
 | Sign-in state (`signed_out`, `signed_in`, `plan_usage_disabled`, `reauthentication_required`) and the background-consent reader | `.../state.py` |
@@ -967,7 +969,7 @@ Run on a machine of your own with one eligible account (Go, Plus, Pro or Busines
 little plan allowance (about twenty small requests) and never prints a token:
 
 ```bash
-uv sync --extra dev --extra chatgpt --inexact
+uv sync --extra dev --inexact
 uv run python scripts/chatgpt_plan_probe.py login --plan "Plus"       # browser sign-in
 uv run python scripts/chatgpt_plan_probe.py models                    # GET /v1/models shape
 uv run python scripts/chatgpt_plan_probe.py run --model <slug> --plan "Plus" --out probe-report.json

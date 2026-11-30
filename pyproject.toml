@@ -22,6 +22,10 @@ dependencies = [
     "httpx>=0.27",
     "aiohttp>=3.9",
     "jsonschema>=4.23,<5",
+    # PRD-268: verifies the Sign in with ChatGPT ID token against OpenAI's JWKS. A base
+    # dependency, imported only inside `agenthicc provider login chatgpt`, so no session
+    # pays for it at import time.
+    "PyJWT[crypto]>=2.8",
     # MCP-01: the MCP client is part of every install. 1.2.0 added the stdio ``cwd`` and
     # ``env`` arguments the launcher relies on; 1.2.1 is the first release this project
     # locks. ``agenthicc.tools.mcp_availability.REQUIREMENT`` repeats this string, and a
@@ -31,9 +35,6 @@ dependencies = [
 
 [project.optional-dependencies]
 cloud = ["keyring>=25.0"]
-# PRD-268: verifies the Sign in with ChatGPT ID token against OpenAI's JWKS. Imported only
-# by `agenthicc provider login chatgpt`; the base install and its module budgets are unchanged.
-chatgpt = ["PyJWT[crypto]>=2.8"]
 book = ["Pillow>=10"]
 cloakbrowser = ["cloakbrowser==0.5.3"]
 playwright = ["playwright>=1.52,<2"]
@@ -45,7 +46,6 @@ dev = [
     "pytest-cov>=7.1.0",
     "hypothesis>=6.100",
     "pyte>=0.8",
-    "agenthicc[chatgpt]",  # the Sign in with ChatGPT ID-token tests (PRD-268)
     "agenthicc[book]",  # the book builder and TUI screenshot tests render real images
     "keyring>=25.7.0",
     "mypy>=1.15,<2",

@@ -15,7 +15,6 @@ import pytest
 
 from agenthicc.providers.chatgpt import oauth
 from agenthicc.providers.chatgpt.errors import (
-    ChatGPTExtraMissingError,
     ChatGPTLoginError,
 )
 from agenthicc.providers.chatgpt.login import ChatGPTLogin, LoginResult
@@ -370,20 +369,6 @@ async def test_prd268_login_times_out_and_closes_the_listener(
     with socket.socket() as probe:
         probe.settimeout(2)
         assert probe.connect_ex(("127.0.0.1", port)) != 0
-    assert_nothing_usable(store)
-
-
-async def test_prd268_login_without_the_extra_fails_closed_and_stores_no_tokens(
-    tmp_path: Path,
-    fake_siwc: FakeSIWC,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = ChatGPTStore(tmp_path)
-    monkeypatch.setitem(sys.modules, "jwt", None)
-    with pytest.raises(ChatGPTExtraMissingError):
-        await make_login(store, fake_siwc, Browser()).run(
-            new_account=False, background_consent=True
-        )
     assert_nothing_usable(store)
 
 

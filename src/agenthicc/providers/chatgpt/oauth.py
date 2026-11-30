@@ -8,9 +8,8 @@ refresh serialization is :mod:`agenthicc.providers.chatgpt.credentials`.
 Endpoints and field names are OpenAI's published ones (SIWC sign-in guide and
 token reference, fetched 2026-11-29); nothing here was run against OpenAI's
 servers (PRD-268 section 15). The module imports only the standard library at
-import time; ``httpx`` (through ``agenthicc_http_client``) and the optional
-``chatgpt`` extra (PyJWT) are imported where they are used, so the extra is
-needed to sign in and nowhere else.
+import time; ``httpx`` (through ``agenthicc_http_client``) and ``jwt`` (PyJWT) are
+imported where they are used, so they are loaded to sign in and nowhere else.
 
 Two clients share this module. The default is the Sign in with ChatGPT (SIWC) client
 registered dynamically at the first sign-in. The other is **Codex's public client**
@@ -38,7 +37,6 @@ from urllib.parse import urlencode, urlsplit
 
 from agenthicc.providers.chatgpt.errors import (
     ChatGPTAuthError,
-    ChatGPTExtraMissingError,
     ChatGPTLoginError,
     bounded,
 )
@@ -633,19 +631,15 @@ async def verify_id_token(
 ) -> IdTokenClaims:
     """Verify signature (JWKS), issuer, audience, expiry and nonce; return the identity.
 
-    Fails closed: without the optional ``chatgpt`` extra there is no verification and
-    so no sign-in (:class:`ChatGPTExtraMissingError`). The audience must equal the
-    *issued* client id (for the device-code sign-in, :data:`CODEX_CLIENT_ID`). ``sub`` is
-    the identity.
+    Fails closed: any failure to verify is a :class:`ChatGPTLoginError` and no sign-in.
+    The audience must equal the *issued* client id (for the device-code sign-in,
+    :data:`CODEX_CLIENT_ID`). ``sub`` is the identity.
 
     *nonce* is the value the authorize request sent and must come back. The device-code
     flow has no authorize request and so sends none: it passes ``None``, and the nonce is
     then not checked. Signature, issuer, audience and expiry are checked either way.
     """
-    try:
-        import jwt
-    except ImportError as exc:
-        raise ChatGPTExtraMissingError() from exc
+    import jwt  # lazy: PyJWT is a base dependency, but only sign-in loads it
 
     def fail(reason: str) -> ChatGPTLoginError:
         return ChatGPTLoginError(
