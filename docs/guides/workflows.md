@@ -365,13 +365,42 @@ as permission to start another run. A successful transition from `P` to `Q`
 is checkpointed before `Q` begins, so an error after that boundary resumes at
 `Q`, while an error before the boundary resumes at `P`.
 
-If an error happens before a typed context exists, or encoding/storage fails,
-the store writes a mode-600 `recovery-error.json` diagnostic beside the run
-checkpoint when possible. This fallback contains only the run/workflow
-identity, an intent digest, phase location, and sanitized error metadata. It is
-diagnostic-only and is never offered as resumable. The TUI explicitly tells the
-user whether `/workflow resume` is safe instead of silently claiming that a
-failed run was saved.
+If an error happens before a typed context exists, the store writes a mode-600
+`recovery-error.json` diagnostic beside the run checkpoint when possible. This
+fallback contains only the run/workflow identity, an intent digest, phase
+location, and sanitized error metadata. It is diagnostic-only and is never
+offered as resumable. The TUI explicitly tells the user whether
+`/workflow resume` is safe instead of silently claiming that a failed run was
+saved.
+
+#### A checkpoint that cannot be written does not end the run
+
+The pause checkpoint itself can fail to write: the disk is full, or the context
+holds a value its codec cannot encode. That failure is not final.
+
+1. The write is tried once more.
+2. If it fails again and an earlier checkpoint of the run is on disk, the run
+   is `paused` on that checkpoint. The handle goes back to its phase, context
+   and counters, so `/workflow resume` continues from the same place in this
+   process as it would after a restart.
+3. The transcript gets an error row that says so, for example
+   `code_plan: The latest state could not be saved (OSError: [Errno 28] No space
+   left on device); resuming continues from phase 'execute' as of 2026-11-29
+   10:15:02 UTC. /workflow resume <run-id> continues from there.` A headless run
+   reports the same sentence in its result's `error`.
+4. `recovery-error.json` records the sentence and the checkpoint revision it
+   refers to, marked `resumable`. The run is still offered by `/workflow resume`
+   after a restart, and the startup notice repeats the sentence. The next
+   successful save of the run removes the record.
+
+Only a run with no earlier checkpoint at all becomes `failed`. Work done after
+the checkpoint a resume continues from is done again, except tool calls that
+completed: those are replayed from the journal, not repeated.
+
+A failed write at a phase boundary is raised to the same finalizer and handled
+the same way. It no longer switches checkpointing off for the rest of the run.
+A failed *completion* checkpoint is different: the run finished, so its older
+checkpoint is marked diagnostic-only and is not offered for resume.
 
 Error finalization releases the live claim after the checkpoint or fallback is
 durable. A deliberate same-process Esc pause may retain its in-memory owner
@@ -402,6 +431,105 @@ There are two supported authoring levels:
 - A plugin can override `build_runner()` and provide a custom
   `BaseWorkflowRunner`, which is how the built-in `code_plan` workflow and
   composite workflows add specialized behaviour.
+
+### What a resume restores
+
+A resumed run does not continue from the instruction it was executing. It
+re-enters a phase. This table says what comes back, what starts again and what
+is gone.
+
+| | What | How |
+|---|---|---|
+| Restored | The run's typed context | Decoded by the workflow's checkpoint codec |
+| Restored | The phase cursor: phase, index, iteration | From the checkpoint, checked against the workflow's topology |
+| Restored | The conversation | The session journal; a checkpoint only points into it |
+| Restored | Results of tool calls that completed | Replayed from the journal's ledger, not executed again |
+| Restored | Counters recorded with `set_phase_counter` | The checkpoint's `phase_progress` |
+| Restarted | The current phase's turn | The phase is entered again from its beginning, with a resume instruction |
+| Restarted | Counters a runner keeps in local variables | An attempt loop starts again at its first attempt |
+| Not restored | Background terminals | The agent is told what became of each one (below) |
+| Not restored | Subagent pools that were running | Marked interrupted and announced; never run again automatically (below) |
+| Not restored | Live browser pages | The checkpoint keeps only the browser manager's metadata; the next browser operation opens live state again |
+| Not restored | A turn that a runtime notice started | It is recorded as aborted and is not driven again; a notice that had not been delivered is still pending |
+
+A direct agent turn (the status line calls it `workflow default`) is not a
+workflow and has no checkpoint. It is resumed from the journal on `--resume` or
+`--continue` when it started and never completed: the user message is submitted
+again and completed tools are replayed. A turn the user cancelled or that failed
+is not resumed.
+
+#### Counters that must survive a resume
+
+A phase that a resume re-enters starts from its beginning, so a counter held in
+a local variable starts again too. That is right for most counters and wrong
+for a budget a restart would refill. A runner keeps such a counter on the run
+handle:
+
+```python
+handle = config.workflow_handle
+attempt = handle.phase_counter("attempts") + 1   # 0 when the phase saved none
+handle.set_phase_counter("attempts", attempt)    # saved with the run now
+```
+
+The counters belong to the current phase. They are written into every
+checkpoint (`phase_progress`), read back when the run is rehydrated, and cleared
+when the run enters a different phase. A name is at most 64 characters, a value
+is a non-negative integer, and a phase records at most 32. No built-in uses one
+yet: whether `goal_flow`'s attempt count should is decided in PRD-275.
+
+#### Terminals an earlier process left behind
+
+A background terminal that was running when the previous process died is
+`orphaned`. agenthicc never reattaches to it and reads no more of its output.
+The resumed session tells the agent once, at its next turn boundary, what
+became of the process:
+
+| The process | The notice says | `stop_terminal` |
+|---|---|---|
+| Is still running, and is provably the one the terminal started | Its pid, its command and working directory, the last recorded output, and the choice: stop it or leave it | Stops its process group (SIGTERM, then SIGKILL after the grace period) and records the terminal as `stopped` |
+| Is gone | That it is no longer running, with the last output recorded before the restart | Reports `gone`; nothing is signalled |
+| Cannot be identified: a process has its pid, but no start identity was recorded or the platform exposes none | That agenthicc cannot confirm it is the same process | Reports `unverified`; nothing is signalled |
+
+The proof is the process's start identity, recorded when the terminal started
+(on Linux, the boot ID and the start time in `/proc/<pid>/stat`). A pid that was
+reused by another process has a different identity, so it is never signalled.
+Nothing is stopped at resume: the agent, or you, decide. An orphan the agent
+has not been told about stays pending across further restarts; once the notice
+is in the session journal it is not repeated.
+
+#### Subagent pools a restart interrupted
+
+A pool that was running is marked `interrupted`, and nothing in it is run again.
+The agent is told once, in one notice for the pool:
+
+```text
+Subagent pool 5943da87 was interrupted when the session stopped. Finished before
+the stop: explorer #1 (ok), tester #1 (failed). Did not finish: tester #2.
+Nothing was run again. Call collect_subagent_results(pool_id="5943da87") to read
+the finished results. Start an unfinished task again with spawn_subagents only
+if it is still needed: a worker that did not finish may have left partial
+changes.
+```
+
+The notice covers background pools and pools a workflow phase owns. A
+foreground pool belongs to a turn that is resumed: when the model issues the
+same `spawn_subagents` call again, it gets the pool's `interrupted` result back
+instead of a new pool.
+
+A phase that owned an interrupted pool is told before it can move on. Its
+resumed turn starts with the notice, and its transition tools are refused with
+`subagents_pending` until the pool has been collected. The refusal names the
+interrupted pool, so the phase cannot proceed as if the results were only late.
+
+#### Every built-in is resumed by the recovery gate
+
+`nox -s workflow_recovery` runs one test over the registry's built-in
+workflows. For each it starts a run with a scripted model, stops it after the
+first phase, round-trips the saved context through the workflow's codec,
+reopens the session from disk and calls a fresh runner's `resume()`, which must
+ask for its next model turn in the saved phase of the same run. A new built-in
+is picked up from the registry; until its first phase is scripted, the gate
+fails and says what to add.
 
 ## Built-in workflow path
 

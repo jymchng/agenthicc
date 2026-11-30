@@ -214,6 +214,7 @@ def test_bootstrap_failure_writes_diagnostic_only_fallback(tmp_path: Path) -> No
 
 
 def test_checkpoint_failure_is_not_silently_reported_as_saved(tmp_path: Path) -> None:
+    """The run pauses on its last checkpoint and says the newest state was lost (PRD-279)."""
     handle, store = _handle(tmp_path)
     try:
         handle.attach_context(
@@ -225,22 +226,27 @@ def test_checkpoint_failure_is_not_silently_reported_as_saved(tmp_path: Path) ->
             )
         )
         handle.update_phase("plan")
+        entered = store.load(handle.run_id)
+        assert entered is not None
 
         def fail_save(_checkpoint: object) -> object:
             raise OSError("disk unavailable")
 
         store.save = fail_save  # type: ignore[assignment]
-        assert handle.finalize_failure("agent turn failed", kind="phase_execution") is None
-        assert handle.lifecycle == "failed"
+        checkpoint = handle.finalize_failure("agent turn failed", kind="phase_execution")
+        assert checkpoint is not None and checkpoint.revision == entered.revision
+        assert handle.lifecycle == "paused"
+        assert "The latest state could not be saved" in handle.last_error
         fallback = store.load_recovery_error(handle.run_id)
         assert fallback is not None
         assert fallback["failure_kind"] == "checkpoint_storage"
-        assert fallback["resumable"] is False
+        assert fallback["resumable"] is True
+        assert fallback["resume_checkpoint_revision"] == entered.revision
         records = WorkflowRecoveryCoordinator("session-recovery", checkpoint_store=store).inspect(
             conversation=handle.conversation
         )
-        assert records[0].recoverable is False
-        assert records[0].error_code == "recovery_diagnostic_only"
+        assert records[0].recoverable is True
+        assert records[0].checkpoint_diagnostic == handle.checkpoint_diagnostic
     finally:
         handle.conversation.close()
 
@@ -343,10 +349,13 @@ def test_checkpoint_codec_failure_is_diagnostic_as_serialization_error(tmp_path:
             raise CheckpointValidationError("unsupported context payload")
 
         handle.build_checkpoint = fail_build  # type: ignore[method-assign,assignment]
-        assert handle.finalize_failure("phase failed", kind="phase_execution") is None
+        # The phase-entry checkpoint is still a resume point (PRD-279).
+        assert handle.finalize_failure("phase failed", kind="phase_execution") is not None
+        assert handle.lifecycle == "paused"
         fallback = store.load_recovery_error(handle.run_id)
         assert fallback is not None
         assert fallback["failure_kind"] == "checkpoint_serialization"
+        assert fallback["resumable"] is True
     finally:
         handle.conversation.close()
 
