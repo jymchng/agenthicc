@@ -39,10 +39,14 @@ def _CTX() -> dict[str, object]:
         context["workspace_root"] = str(policy.scope.primary_root)
     manager = get_current_terminal_manager()
     if manager is not None:
-        from agenthicc.runners.agent_turn_context import turn_announces_terminals
+        from agenthicc.runners.agent_turn_context import (
+            turn_announces_terminals,
+            turn_holds_for_terminals,
+        )
 
         context["terminal_manager"] = manager
         context["terminal_notices"] = turn_announces_terminals(manager)
+        context["terminal_worker"] = turn_holds_for_terminals()
     context["terminal_wait_policy"] = get_current_terminal_wait_policy()
     return context
 

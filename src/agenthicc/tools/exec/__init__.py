@@ -214,6 +214,17 @@ def _terminal_notices(context: Mapping[str, object]) -> bool:
     return context.get("terminal_notices") is True
 
 
+def _terminal_worker(context: Mapping[str, object]) -> bool:
+    """Whether the calling turn belongs to a session that ends with the agent's turn.
+
+    A background session holds open for one-shot terminals only (COMM-06); the
+    tool context says so (``terminal_worker``), and a context that does not is
+    an ordinary session.
+    """
+
+    return context.get("terminal_worker") is True
+
+
 async def _run_foreground(
     cmd: list[str],
     *,
@@ -709,6 +720,7 @@ class RunBashTool(Tool):
                 lifecycle=lifecycle,
                 readiness=readiness,
                 notified=_terminal_notices(context),
+                worker=_terminal_worker(context),
             )
         return await _run_foreground(
             [command],
@@ -791,6 +803,7 @@ class RunCommandTool(Tool):
                 lifecycle=lifecycle,
                 readiness=readiness,
                 notified=_terminal_notices(context),
+                worker=_terminal_worker(context),
             )
         return await _run_foreground(
             argv,

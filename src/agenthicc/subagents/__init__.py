@@ -23,6 +23,13 @@ if TYPE_CHECKING:
         make_child_communication_tools,
         make_parent_communication_tools,
     )
+    from agenthicc.subagents.hooks import (
+        StartDecision,
+        StopDecision,
+        StopEvidence,
+        SubagentHook,
+        SubagentHookContext,
+    )
     from agenthicc.subagents.policy import SubagentExecutionPolicy
     from agenthicc.subagents.pool import (
         AggregatedResult,
@@ -42,8 +49,13 @@ __all__ = [
     "CommunicationError",
     "PoolContinuationRegistry",
     "PoolHandle",
+    "StartDecision",
+    "StopDecision",
+    "StopEvidence",
     "SubagentAggregator",
     "SubagentExecutionPolicy",
+    "SubagentHook",
+    "SubagentHookContext",
     "SubagentPermissionConstraints",
     "SubagentPool",
     "SubagentResult",
@@ -66,6 +78,11 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "make_child_communication_tools": ("communication", "make_child_communication_tools"),
     "make_parent_communication_tools": ("communication", "make_parent_communication_tools"),
     "SubagentExecutionPolicy": ("policy", "SubagentExecutionPolicy"),
+    "StartDecision": ("hooks", "StartDecision"),
+    "StopDecision": ("hooks", "StopDecision"),
+    "StopEvidence": ("hooks", "StopEvidence"),
+    "SubagentHook": ("hooks", "SubagentHook"),
+    "SubagentHookContext": ("hooks", "SubagentHookContext"),
     "AggregatedResult": ("pool", "AggregatedResult"),
     "SubagentPool": ("pool", "SubagentPool"),
     "SubagentResult": ("pool", "SubagentResult"),

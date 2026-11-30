@@ -46,9 +46,25 @@ Use the discovery result and trust service rather than importing arbitrary
 plugin code at a new call site. Record failed imports, missing dependencies,
 and trust decisions without leaking credentials.
 
+### Subagent start and stop
+
+User-written hooks at a worker's start and stop are the one lifecycle contract
+added so far (SUBAGENT-34; issue #63, approved by the owner). They are **not**
+lauren-ai `ToolHook`s and not an extension of the adapters above, for a reason
+worth knowing: a `ToolHook` is bound to one tool call (`before_tool_call`,
+`after_tool_call`, `on_tool_error`), and lauren-ai's agent callbacks
+(`on_start`, `on_turn_complete`, `on_finish`) only observe (their return value
+is ignored and a raise is swallowed). A worker's start and its completion are
+not tool calls, and a refusal needs the loop that owns the worker's memory,
+which is agenthicc's pool. The contract is `agenthicc.subagents.hooks`
+(`SubagentHook`, `StartDecision`, `StopDecision`), it is registered through
+`SUBAGENT_HOOKS` in a trusted extension file, and it answers the seven
+questions below. See [Start and stop hooks](subagents.md#start-and-stop-hooks)
+for the user guide. No upstream lauren-ai change is needed.
+
 ## Proposed future hook contract
 
-If lifecycle hooks are reintroduced, first specify:
+If further lifecycle hooks are reintroduced, first specify:
 
 1. the entities and stages that are hookable;
 2. synchronous versus asynchronous execution and ordering;
@@ -58,6 +74,7 @@ If lifecycle hooks are reintroduced, first specify:
 6. event/audit representation and replay semantics;
 7. a stable public API and tests.
 
+Subagent start and stop (above) are the only lifecycle hooks approved so far.
 Until a broader lifecycle contract is approved, do not expand these adapters
 into a second hook engine or import the historical PRD examples as if they
 were current APIs. Ask the owner before adding new lifecycle semantics.

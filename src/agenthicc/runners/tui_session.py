@@ -722,6 +722,8 @@ def _discover_extensions_sync(
                 aggregator = cached.subagent_registry.get_aggregator(subagent_spec.name)
                 if aggregator is not None:
                     subagent_registry.register_aggregator(aggregator)
+            for subagent_hook in plugin_result.subagent_hooks:
+                subagent_registry.register_hook(subagent_hook)
         return replace(cached, subagent_registry=subagent_registry)
     skill_discovery = discover_skills_with_diagnostics(
         project_dir=Path(".agenthicc"),
@@ -6090,10 +6092,9 @@ class TUISession:
         return lambda: self._subagent_input_listeners.discard(listener)
 
     def _schedule_subagent_wake(self, notices: tuple[PendingNotice, ...]) -> bool:
-        from hashlib import sha256
         from time import time
 
-        from agenthicc.subagents.delivery import WAKE_TURN_PREFIX
+        from agenthicc.subagents.delivery import wake_turn_key
 
         notices = notices or self._pending_subagent_notices()
         conv = self._ctx.app_state.conversation
@@ -6117,8 +6118,7 @@ class TUISession:
                     notice.pool_id,
                     max(0.0, time() - notice.recorded_at),
                 )
-        ids = "\n".join(sorted(notice.message_id for notice in notices))
-        key = WAKE_TURN_PREFIX + sha256(ids.encode()).hexdigest()
+        key = wake_turn_key(notice.message_id for notice in notices)
         self._subagent_wake_active = True
         self._schedule_workflow_turn(
             notices[0].text,

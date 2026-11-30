@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from agenthicc.subagents.communication import journal_parent_updates
@@ -22,6 +23,18 @@ if TYPE_CHECKING:
     from agenthicc.tui.conversation_store import ConversationStore
 
 WAKE_TURN_PREFIX = "subagent-wake:"
+
+
+def wake_turn_key(message_ids: Iterable[str]) -> str:
+    """The stable turn id of the wake that delivers these notices.
+
+    The same set of notices always yields the same key, so a wake that a restart
+    interrupted is recognised as the one it was (``WAKE_TURN_PREFIX``).
+    """
+    ids = "\n".join(sorted(message_ids))
+    return WAKE_TURN_PREFIX + sha256(ids.encode()).hexdigest()
+
+
 #: The ``source`` of every notice the runtime writes into a conversation, and of a
 #: message another session sent it (``session_message``). They are shown as a muted
 #: line, never as the user's text, never become the session title and never enter
@@ -53,6 +66,7 @@ __all__ = [
     "deliver_background_worker_notices",
     "deliver_session_background_notices",
     "terminal_notice",
+    "wake_turn_key",
 ]
 
 
@@ -589,7 +603,13 @@ def deliver_background_question_notices(
 
 
 def deliver_session_background_notices(session: SessionContext) -> tuple[str, ...]:
-    """Deliver finished background workers at a non-interactive turn boundary."""
+    """Deliver every pending notice at a non-interactive turn boundary.
+
+    Returns the message ids of what was delivered: worker updates, finished
+    background pools and finished terminals. An empty result means nothing was
+    delivered, either because nothing was pending or because the conversation
+    cannot take a message now (its tool history needs recovery).
+    """
     from agenthicc.memory.journaled import JournaledShortTermMemory
 
     conversation: SessionConversation | None = session.session_conversation
@@ -598,12 +618,15 @@ def deliver_session_background_notices(session: SessionContext) -> tuple[str, ..
     memory = conversation.memory
     if not isinstance(memory, JournaledShortTermMemory):
         return ()
-    deliver_notices(_messages(conversation.journal), memory, session.app_state.conversation)
-    deliver_notices(
-        _terminal_results(session.terminal_manager, conversation.journal),
-        memory,
-        session.app_state.conversation,
-    )
-    return deliver_background_worker_notices(
+    messages = _messages(conversation.journal)
+    deliver_notices(messages, memory, session.app_state.conversation)
+    terminals = _terminal_results(session.terminal_manager, conversation.journal)
+    deliver_notices(terminals, memory, session.app_state.conversation)
+    workers = deliver_background_worker_notices(
         conversation.journal, memory, session.app_state.conversation
+    )
+    return (
+        *(notice.message_id for notice in messages),
+        *(notice.message_id for notice in terminals),
+        *workers,
     )
