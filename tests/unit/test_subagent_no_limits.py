@@ -45,7 +45,6 @@ class _BusyWorker:
     async def run(self) -> SubagentResult:
         for _ in range(_MANY_TOOL_CALLS):
             self._progress.tool_started("read_file", {"path": "README.md"})
-        self._progress.usage(_HUGE_TOKEN_COUNT)
         await self.release.wait()
         return SubagentResult(self._task.task_id, self._task.agent_type, self.label, True, "done")
 
@@ -66,14 +65,27 @@ def _pool(**kwargs: object) -> SubagentPool:
 async def test_a_worker_is_never_stopped_for_how_much_it_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from lauren_ai._transport import TokenUsage
+
+    from agenthicc.runners.usage_ledger import UsageLedger
+    from agenthicc.subagents.usage import worker_run_id
+
     _BusyWorker.release = asyncio.Event()
     monkeypatch.setattr(pool_module, "SubagentWorker", _BusyWorker)
-    pool = _pool()
+    ledger = UsageLedger("session")
+    pool = _pool(usage_ledger=ledger, parent_run_id="turn-1")
 
     run = asyncio.create_task(pool.run())
     # Let the worker pass every former tool-call and iteration ceiling, then
     # keep it running well past where a per-pool time ceiling would have fired.
     await asyncio.sleep(0.05)
+    assert not run.done()
+    # A call of fifty million tokens is counted and shown; it stops nothing.
+    call = ledger.begin_call(
+        run_id=worker_run_id("turn-1", pool.pool_id, "worker-1"), model="m", category="subagent"
+    )
+    ledger.complete(call, TokenUsage(input_tokens=_HUGE_TOKEN_COUNT, output_tokens=1))
+    assert pool.state.usage.total_tokens == _HUGE_TOKEN_COUNT + 1
     assert not run.done()
     _BusyWorker.release.set()
     result = await run

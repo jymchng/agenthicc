@@ -17,6 +17,7 @@ from lauren_ai._tools import tool
 from lauren_ai._transport import Completion, TokenUsage
 from lauren_ai._transport._mock import MockTransport
 
+from agenthicc.runners.usage_ledger import UsageLedger
 from agenthicc.tools.surface import ToolSurface
 from agenthicc.subagents.pool import SubagentPool, SubagentTask, active_pool
 from agenthicc.subagents.transcripts import list_pools, read_transcript
@@ -100,6 +101,8 @@ async def test_each_row_shows_its_workers_tool_before_the_tool_runs(tmp_path: Pa
         conv_store=conversation,
         registry=_registry("explorer", "read_source"),
         transcript_root=tmp_path / "subagents",
+        usage_ledger=UsageLedger("session"),
+        parent_run_id="turn-1",
     )
     run = asyncio.create_task(pool.run())
     await _wait_for(lambda: len(started) == 4)
@@ -120,7 +123,8 @@ async def test_each_row_shows_its_workers_tool_before_the_tool_runs(tmp_path: Pa
     assert finished is not None and finished.finished_at is not None
     assert [worker.status for worker in finished.workers] == ["done"] * 4
     # The mock's tool call (50 + 20) and the final answer (30 + 12).
-    assert all(worker.tokens == 112 for worker in finished.workers)
+    assert all(worker.usage.total_tokens == 112 for worker in finished.workers)
+    assert finished.usage.total_tokens == 4 * 112 == result.usage.total_tokens
     assert all(worker.activity.startswith("Read file") for worker in finished.workers)
     assert active_pool(pool.pool_id) is None
 

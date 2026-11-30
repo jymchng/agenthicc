@@ -8,13 +8,19 @@ from collections.abc import Sequence
 from rich.markup import escape
 
 from agenthicc.subagents.pool import SubagentPoolState, WorkerState
+from agenthicc.subagents.usage import PoolUsage
 from agenthicc.tui.rendering import fit, visible_len
 from agenthicc.tui.theme import glyphs, palette
-from agenthicc.tui.workspace.formatters import compact_token_count, pool_status_counts
+from agenthicc.tui.workspace.formatters import (
+    compact_token_count,
+    cost_label,
+    pool_status_counts,
+)
 
 __all__ = [
     "COMPACT_BELOW_ROWS",
     "MAX_ROWS",
+    "cost",
     "elapsed",
     "panel_lines",
     "status_glyph",
@@ -85,6 +91,17 @@ def tokens(count: int) -> str:
     return compact_token_count(count) if count > 0 else ""
 
 
+def cost(usage: PoolUsage, *, plain: bool = False) -> str:
+    """The cost of the completed calls behind *usage*, or ``""`` when there are none.
+
+    A cost the ledger could not establish reads as unknown, never as ``$0``; a
+    cost estimated from a price table is marked as an estimate.
+    """
+    if not usage.reported:
+        return ""
+    return cost_label(usage.cost_usd, usage.cost_status, screen_reader=plain)
+
+
 def summary_line(
     state: SubagentPoolState, cols: int, *, hint: str = "", plain: bool = False
 ) -> str:
@@ -110,6 +127,15 @@ def summary_line(
         parts.append(f"{counts.done}/{state.total} done")
     if counts.queued and state.limit > 0:
         parts.append(f"limit {state.limit}")
+    # The pool's spend (SUBAGENT-26): tokens, then cost. A pool with no
+    # completed call says nothing; it is not "0 tok · $0".
+    token_part = tokens(state.usage.total_tokens)
+    if token_part:
+        token_part += " tokens" if plain else " tok"
+        parts.append(token_part)
+    cost_part = cost(state.usage, plain=plain)
+    if cost_part:
+        parts.append(cost_part)
 
     name = "Subagents" if plain else f"  [bold][{palette().agent}]Subagents[/][/bold]"
     if not parts:
@@ -128,17 +154,24 @@ def summary_line(
     if visible_len(left) <= cols:
         return left
 
-    # At constrained widths, drop ordinary progress and then its explanatory
-    # limit before fitting; failures and waits stay at the front of the line.
+    # At constrained widths, drop the spend, then ordinary progress and its
+    # explanatory limit, before fitting; failures and waits stay at the front.
     reduced = list(parts)
-    for marker in ("$", " tok", " done", "limit ", " queued", " running", " run"):
+    for marker in (cost_part, token_part, " done", "limit ", " queued", " running", " run"):
         if visible_len(name + separator + separator.join(reduced)) <= cols:
             break
-        reduced = [
-            part
-            for part in reduced
-            if not (part.endswith(marker) if marker.startswith(" ") else part.startswith(marker))
-        ]
+        if not marker:
+            continue
+        if marker in (cost_part, token_part):
+            reduced = [part for part in reduced if part != marker]
+        else:
+            reduced = [
+                part
+                for part in reduced
+                if not (
+                    part.endswith(marker) if marker.startswith(" ") else part.startswith(marker)
+                )
+            ]
     compact_left = name + (separator + separator.join(reduced) if reduced else "")
     return fit(compact_left, cols)
 
@@ -156,7 +189,8 @@ def worker_line(
     identity = _identity(worker.label)
     activity = _activity(worker)
     time_text = elapsed(worker, now)
-    token_text = tokens(worker.tokens)
+    token_text = tokens(worker.usage.total_tokens)
+    cost_text = cost(worker.usage, plain=plain)
 
     if plain:
         lead = f"{spoken_status}, {identity}"
@@ -165,6 +199,10 @@ def worker_line(
         body = f"{lead}, {activity}" if activity else lead
         if time_text:
             body += f", elapsed {time_text}"
+        if token_text:
+            body += f", {token_text} tokens"
+        if cost_text:
+            body += f", {cost_text}"
         return fit(escape(body), cols)
 
     p = palette()
@@ -173,10 +211,16 @@ def worker_line(
     tail = ""
     if cols >= 64 and time_text:
         time_part = f"  {time_text}"
-        if cols >= 120 and token_text:
-            token_part = f"  {token_text}"
-            if visible_len(lead) + 2 + 10 + visible_len(time_part + token_part) <= cols:
-                tail = time_part + token_part
+        if cols >= 120:
+            # The fullest spend that fits: tokens and cost, then tokens alone.
+            spend = [text for text in (token_text, cost_text) if text]
+            for shown in (spend, spend[:1] if token_text else []):
+                if not shown:
+                    continue
+                spend_part = "".join(f"  {text}" for text in shown)
+                if visible_len(lead) + 2 + 10 + visible_len(time_part + spend_part) <= cols:
+                    tail = time_part + spend_part
+                    break
         if not tail and visible_len(lead) + 2 + 8 + visible_len(time_part) <= cols:
             tail = time_part
 

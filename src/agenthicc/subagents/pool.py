@@ -67,6 +67,7 @@ from agenthicc.subagents.policy import (
 from agenthicc.subagents.usage import (
     PoolUsage,
     pool_usage,
+    pool_usage_breakdown,
     worker_run_id,
     worker_usage,
 )
@@ -378,7 +379,9 @@ class WorkerState:
     activity: str = ""
     started_at: float | None = None
     finished_at: float | None = None
-    tokens: int = 0
+    #: This worker's completed ledger spend across its attempts (SUBAGENT-26);
+    #: empty until a call completes, and always empty without a usage ledger.
+    usage: PoolUsage = field(default_factory=PoolUsage)
     #: A failed row the user dismissed with ``x``.
     dismissed: bool = False
     depth: int = 1
@@ -422,11 +425,9 @@ class SubagentPoolState:
     started_at: float | None = None
     #: Transcript writes that failed; a non-zero value means a partial transcript.
     transcript_write_failures: int = 0
-
-    @property
-    def tokens(self) -> int:
-        """Input plus output tokens reported by every worker so far."""
-        return sum(worker.tokens for worker in self.workers)
+    #: The pool's completed ledger spend (SUBAGENT-26): the same figure the pool's
+    #: tool result reports, so the panel total and the report cannot disagree.
+    usage: PoolUsage = field(default_factory=PoolUsage)
 
     @property
     def done(self) -> int:
@@ -1132,7 +1133,6 @@ class _WorkerProgress:
         self.worker_id = worker_id
         self.label = label
         self.agent_type = agent_type
-        self._tokens = 0
         self._tool = ""
 
     @property
@@ -1221,11 +1221,6 @@ class _WorkerProgress:
                 cause, status_code=status, attempt=attempt, max_retries=max_retries
             ),
         )
-
-    def usage(self, tokens: int) -> None:
-        # Counted for the panel and the report; never limited (no token budget).
-        self._tokens += max(0, tokens)
-        self._pool._update(self.worker_id, tokens=self._tokens)
 
     def approval_requested(self, tool: str, tool_input: Mapping[str, object]) -> None:
         target = self._pool._redact(_tool_target(tool_input))
@@ -2000,7 +1995,6 @@ class SubagentWorker:
         from lauren_ai._agents._runner import AgentRunnerBase as _RunnerBase
         from lauren_ai._memory import ShortTermMemory
         from lauren_ai._signals import (
-            ModelCallComplete,
             SignalBus,
             ToolCallComplete,
             ToolCallStarted,
@@ -2258,14 +2252,6 @@ class SubagentWorker:
                     bool(event.success),
                     str(event.error or ""),
                     event.duration_ms,
-                )
-
-            @signals.on(ModelCallComplete)
-            async def _record_usage(event: ModelCallComplete) -> None:
-                usage = event.usage
-                progress.usage(
-                    _token_count(_usage_field(usage, "input_tokens"))
-                    + _token_count(_usage_field(usage, "output_tokens"))
                 )
 
         from agenthicc.subagents.mail import MailBoundaryRunner, mail_block, mail_excerpt
@@ -2911,6 +2897,7 @@ class SubagentPool:
         self._attempt_runners: dict[str, Callable[[SubagentWorker], Awaitable[SubagentResult]]] = {}
         self._lifecycles: dict[str, WorkerLifecycle] = {}
         self._results: dict[str, SubagentResult] = {}
+        self._unwatch_usage: Callable[[], None] | None = None
         self._background_requested = asyncio.Event()
         self.detach_available = True
         self._backgrounded = False
@@ -3033,11 +3020,47 @@ class SubagentPool:
         Read from the session usage ledger, never from a second meter: a
         worker's spend is the set of its completed records, across attempts.
         """
+        self._refresh_usage()
         for task_id, result in tuple(self._results.items()):
             self._results[task_id] = replace(
                 result, usage=worker_usage(self._usage_ledger, self.pool_id, task_id)
             )
         return replace(aggregate, usage=pool_usage(self._usage_ledger, self.pool_id))
+
+    def _watch_usage(self) -> None:
+        """Keep the published snapshot's spend current while the pool runs.
+
+        The panel reads the ledger's completed records through the snapshot, so
+        a call that completes after the worker has finished (a cancelled call
+        the ledger settles late) still reaches the panel.
+        """
+        if self._usage_ledger is None or self._unwatch_usage is not None:
+            return
+        self._unwatch_usage = self._usage_ledger.subscribe_completed(
+            lambda _snapshot: self._refresh_usage()
+        )
+
+    def _release_usage(self) -> None:
+        """Stop watching the ledger once the pool or its retry has ended."""
+        if self._unwatch_usage is not None:
+            self._unwatch_usage()
+            self._unwatch_usage = None
+
+    def _refresh_usage(self) -> None:
+        """Publish the ledger's completed spend for the pool and each worker."""
+        if self._usage_ledger is None:
+            return
+        breakdown = pool_usage_breakdown(
+            self._usage_ledger, self.pool_id, (worker.worker_id for worker in self._state.workers)
+        )
+        workers = tuple(
+            replace(worker, usage=breakdown.worker(worker.worker_id))
+            for worker in self._state.workers
+        )
+        if workers == self._state.workers and breakdown.pool == self._state.usage:
+            return
+        self._state = replace(self._state, workers=workers, usage=breakdown.pool)
+        self._publish()
 
     def stop_worker(self, worker_id: str) -> bool:
         """Compatibility entry point for the panel's abort action."""
@@ -3231,6 +3254,7 @@ class SubagentPool:
         _ACTIVE_POOLS[self.pool_id] = self
         self._state = replace(self._state, finished_at=None)
         self._publish()
+        self._watch_usage()
         was_cancelled = False
 
         async def _run_retry_attempt() -> SubagentResult:
@@ -3289,6 +3313,7 @@ class SubagentPool:
                 await self._communication.close(
                     reason="retry_cancelled" if was_cancelled else "retry_completed"
                 )
+            self._release_usage()
             _ACTIVE_POOLS.pop(self.pool_id, None)
             self._sync_retry_registry()
 
@@ -3314,6 +3339,7 @@ class SubagentPool:
         if refusal:
             raise SubagentAdmissionError(refusal)
         _ACTIVE_POOLS[self.pool_id] = self
+        self._watch_usage()
         admitted = False
         try:
             await self._prepare_isolation()
@@ -3349,6 +3375,7 @@ class SubagentPool:
                 )
             raise
         finally:
+            self._release_usage()
             await self._release_isolation()
             _ACTIVE_POOLS.pop(self.pool_id, None)
             store = self._conv_store
@@ -3985,7 +4012,6 @@ class SubagentPool:
         started_at: float | None = None,
         finished_at: float | None = None,
         clear_finished_at: bool = False,
-        tokens: int | None = None,
         dismissed: bool | None = None,
     ) -> None:
         """Publish a snapshot with one worker's fields changed."""
@@ -4004,7 +4030,6 @@ class SubagentPool:
                 if finished_at is None
                 else finished_at
             ),
-            tokens=current.tokens if tokens is None else tokens,
             dismissed=current.dismissed if dismissed is None else dismissed,
         )
         if updated != current:
