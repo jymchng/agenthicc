@@ -14,7 +14,7 @@ import re
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from dataclasses import dataclass
 from pathlib import Path
@@ -365,6 +365,41 @@ class WorktreeManager:
         """Repository-relative paths that differ between *base* and *head*."""
         raw = self._run(["diff", "--name-only", "--no-renames", "-z", base, head], cwd=path)
         return [name for name in raw.split("\0") if name]
+
+    def ignored_files(self, pathspecs: Sequence[str]) -> list[str]:
+        """Untracked, git-ignored files of the repository matching *pathspecs*.
+
+        Ignore rules come from ``.gitignore``, ``.git/info/exclude`` and the
+        user's global excludes, exactly as git applies them. The paths are
+        repository-relative. A pathspec that matches nothing yields nothing.
+        """
+        if not pathspecs:
+            return []
+        try:
+            result = subprocess.run(
+                [
+                    "git",
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    *pathspecs,
+                ],
+                cwd=str(self.repository),
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise WorktreeError(f"git ls-files failed to run: {exc}") from exc
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", "replace").strip()[:500]
+            raise WorktreeError(f"git ls-files failed: {detail}")
+        return [
+            name.decode("utf-8", "surrogateescape") for name in result.stdout.split(b"\0") if name
+        ]
 
     def diff_patch(self, base: str, head: str) -> bytes:
         """The binary-safe patch from *base* to *head*."""

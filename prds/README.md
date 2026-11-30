@@ -229,6 +229,8 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-21 — A role's own timeout applies when a spawn call gives none](subagents-nov/SUBAGENT-21-role-timeout-when-a-spawn-gives-none.md)
 - [SUBAGENT-22 — A worker's default context is the model's usable window](subagents-nov/SUBAGENT-22-default-worker-context-is-the-models-usable-window.md)
 - [SUBAGENT-23 — Tell a worker how much nesting depth it has left](subagents-nov/SUBAGENT-23-tell-a-worker-its-remaining-nesting-depth.md)
+- [SUBAGENT-24 — A retried file-changing worker gets a fresh worktree (implemented)](subagents-nov/SUBAGENT-24-fresh-worktree-for-a-retried-worker.md)
+- [SUBAGENT-25 — Git-ignored files and a trusted setup step in pool worktrees (implemented)](subagents-nov/SUBAGENT-25-pool-worktree-bootstrap.md)
 - [SUBAGENT-26 — A pool's and a worker's token and cost total in the subagent panel](subagents-nov/SUBAGENT-26-pool-token-and-cost-total-in-the-subagent-panel.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)

@@ -757,6 +757,50 @@ async def test_an_older_pool_stays_retryable_after_a_newer_one_finishes(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_retry_that_cannot_isolate_is_reported_to_the_model_with_its_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SUBAGENT-24: ``retry_subagent`` answers a refused isolation instead of raising."""
+    from lauren_ai._agents._runner import AgentRunnerBase
+
+    from agenthicc.memory.journal import ConversationJournal
+    from agenthicc.subagents.pool import SubagentAdmissionError
+    from agenthicc.subagents.tool import make_spawn_subagents_tool
+
+    class _DownTransport:
+        async def complete(self, messages: list[object], **kwargs: object) -> object:
+            raise RuntimeError("provider failure")
+
+    journal = ConversationJournal(tmp_path / "journal.jsonl")
+    spawn = make_spawn_subagents_tool(
+        AgentRunnerBase(transport=_DownTransport()),
+        "mock-model",
+        SubagentToolSelection(ToolSurface(0, tuple([]))),
+        registry=_registry_for(frozenset()),
+        conversation_id="conv",
+        parent_run_id="turn-1",
+        conversation_journal=journal,
+        conv_store=ConversationStore(),
+    )
+    tools = _control_tools(spawn)
+
+    async def refuse(self: SubagentPool, worker_id: str) -> None:
+        raise SubagentAdmissionError("the retry needs its own worktree, as the first attempt had")
+
+    try:
+        first = await spawn(tasks=[{"type": "researcher", "task": "a"}], timeout_s=30)  # type: ignore[operator]
+        assert first["failed"] == 1
+        monkeypatch.setattr(SubagentPool, "retry_worker", refuse)
+
+        refused = await tools["retry_subagent"](first["pool_id"], "task-0")  # type: ignore[operator]
+
+        assert refused["ok"] is False
+        assert "needs its own worktree" in refused["error"]
+    finally:
+        journal.close()
+
+
+@pytest.mark.asyncio
 async def test_a_pool_that_fails_at_once_reports_failure_not_a_clarification(
     tmp_path: Path,
 ) -> None:

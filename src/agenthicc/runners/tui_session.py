@@ -4682,7 +4682,13 @@ class TUISession:
         return True
 
     async def _retry_subagent_async(self, pool: SubagentPool, worker_id: str) -> None:
-        result = await pool.retry_worker(worker_id)
+        from agenthicc.subagents.pool import SubagentAdmissionError
+
+        try:
+            result = await pool.retry_worker(worker_id)
+        except SubagentAdmissionError as exc:
+            self._ctx.app_state.conversation.notify_transient(f"Cannot retry: {exc}")
+            return
         if result is None:
             self._ctx.app_state.conversation.notify_transient(
                 "This subagent worker can no longer be retried"
