@@ -4180,12 +4180,14 @@ class TUISession:
 
     def _ask_workspace(self, directory: Path) -> None:
         """Ask "Work in <directory>?" once, in a dialog over the composer (TUX-03 §2.4)."""
+        from agenthicc.project_instructions import project_instruction_files
         from agenthicc.tui.workspace.overlays.workspace_trust import WorkspaceTrustOverlay
 
         overlays = self._workspace.overlays
         overlays.show(
             WorkspaceTrustOverlay(
                 directory,
+                instruction_files=project_instruction_files(directory),
                 on_decision=lambda decision: self._remember_workspace(directory, decision),
                 on_choose_directory=self._switch_directory,
                 on_dismiss=overlays.hide,
@@ -6425,6 +6427,7 @@ class TUISession:
                     agents_registry=ctx.agents_registry,
                     subagent_registry=ctx.subagent_registry,
                     agent_config=ctx.cfg,
+                    instructions=ctx.cfg.instructions,
                     completed_turns=self._turn_count,
                     approval_svc=ctx.approval_svc,
                     workspace_access=ctx.workspace_access,

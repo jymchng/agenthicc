@@ -2,7 +2,9 @@
 
 Shown once per directory, in a :class:`Dialog` (TUX-07), when the session
 starts in a directory that is not a git repository and has no history with
-agenthicc, or in the home directory:
+agenthicc, in the home directory, or in a directory with an ``AGENTS.md`` or
+``CLAUDE.md`` (SUBAGENT-32: the answer is what lets those files reach the
+model, and the dialog names them):
 
 1. **Yes** — work here; the answer is remembered.
 2. **Yes, in Plan mode** — work here, but start in Plan mode; remembered.
@@ -54,11 +56,13 @@ class WorkspaceTrustOverlay(Overlay):
         on_dismiss: Callable[[], None],
         home: Path | None = None,
         settings: DialogSettings = DEFAULT_DIALOG_SETTINGS,
+        instruction_files: tuple[str, ...] = (),
     ) -> None:
         from agenthicc.tui.theme import glyphs
         from agenthicc.tui.welcome import home_relative
 
         self._directory = directory
+        self._instruction_files = instruction_files
         self._on_decision = on_decision
         self._on_choose_directory = on_choose_directory
         self._on_dismiss = on_dismiss
@@ -83,7 +87,11 @@ class WorkspaceTrustOverlay(Overlay):
     def _body(self) -> list[RenderableType]:
         from rich.text import Text
 
-        return [Text("agenthicc can read and change files here.")]
+        rows: list[RenderableType] = [Text("agenthicc can read and change files here.")]
+        if self._instruction_files:
+            names = " and ".join(self._instruction_files)
+            rows.append(Text(f"{names} will be sent to the model with every request."))
+        return rows
 
     # ── Overlay interface ──────────────────────────────────────────────────────
 

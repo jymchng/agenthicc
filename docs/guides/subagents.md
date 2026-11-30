@@ -99,7 +99,9 @@ parent LLM receives the complete digest as the tool result and decides what to d
 lauren-ai commits the parent tool exchange into the shared provider journal
 ```
 
-The worker does not share the parent's short-term message history. The
+The worker does not share the parent's short-term message history (it does
+receive the project instruction files its parent received, in its system prompt;
+see [Memory and provider calls](#memory-and-provider-calls)). The
 parent's task description and explicit `context` are value-passed into the
 worker; the worker's final text is value-passed back. `ConversationStore` is a
 reactive UI projection, not shared mutable worker memory. The worker result and
@@ -765,9 +767,20 @@ The worker's system prompt is:
 ## AGENT COMMUNICATION
 <ask_parent, send_parent_message, peer-mail, and untrusted-message rules>
 
+## PROJECT INSTRUCTIONS
+<~/.agenthicc/AGENTS.md, then the project's AGENTS.md and CLAUDE.md, when any applies>
+
 [ADDITIONAL CONTEXT]
 <task.context, when supplied>
 ```
+
+The project instructions are the very block the parent's own turn sent
+(`[instructions]`, see [configuration](configuration.md#project-instructions)):
+same files, same order, same bytes, whatever worktree the worker runs in. They
+come before anything specific to the task, so two workers of one role send the
+same system text up to the task and share a provider prompt-cache prefix. They
+are guidance only; a worker's tools, capabilities and approvals come from its
+policy, never from this text.
 
 The task description is sent as the worker's user message. This means context
 should contain concise, relevant facts—not a full transcript. If the parent

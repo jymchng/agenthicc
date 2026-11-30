@@ -23,7 +23,7 @@ from agenthicc.runners.session_lease import SessionOwnerStore, discover_interact
 from agenthicc.tui.workspace.agents_hub.detail import SUBAGENT_ROLE, read_transcript
 from tests.cli_process import CLI_PROCESS_TIMEOUT_S, cli_test_timeout
 from tests.e2e.self_extension.harness import ModelRequest, reply, tool_call
-from tests.e2e.test_first_run_e2e import _Terminal, _repository
+from tests.e2e.test_first_run_e2e import _answered, _repository, _Terminal
 from tests.subagent_sessions import ScenarioTransport, spawn_call
 
 
@@ -319,6 +319,7 @@ def _scripted_project(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     home = tmp_path / "home"
     home.mkdir()
     project = _repository(tmp_path)
+    _answered(home, project)
     (project / "agenthicc.toml").write_text(
         '[skills]\ninstall_default_skills = false\n[subagents]\nisolation = "shared"\n',
         encoding="utf-8",
@@ -929,6 +930,7 @@ def test_hosted_editor_receives_the_terminal_and_returns_to_the_composer(tmp_pat
     home = tmp_path / "home"
     home.mkdir()
     project = _repository(tmp_path)
+    _answered(home, project)
     editor = tmp_path / "editor.py"
     editor.write_text(
         "import os, sys\n"
@@ -1043,6 +1045,7 @@ def test_unavailable_local_transport_starts_a_terminal_owned_session(tmp_path: P
     home = tmp_path / "home"
     home.mkdir()
     project = _repository(tmp_path)
+    _answered(home, project)
     script = tmp_path / "sitecustomize.py"
     script.write_text(
         "import asyncio\n"

@@ -229,6 +229,7 @@ def build_commented_config_template() -> str:
         "security",
         "plugins",
         "skills",
+        "instructions",
     ):
         value = object.__getattribute__(cfg, name)
         if name == "tools":

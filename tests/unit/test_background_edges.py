@@ -31,6 +31,7 @@ from agenthicc.background.worker import (
     _run_direct_turn,
     run_worker,
 )
+from agenthicc.config import InstructionSettings
 from agenthicc.tools.approval import ApprovalRequest
 from tests.session_fakes import session_context
 
@@ -722,6 +723,7 @@ async def test_direct_turn_requires_runner_and_delegates_to_canonical_runner(
         cfg=SimpleNamespace(
             execution=SimpleNamespace(max_agent_turns=3),
             agents=SimpleNamespace(skill_permissions_for=lambda name: object()),
+            instructions=InstructionSettings(),
         ),
         processor=object(),
         session_memory=object(),

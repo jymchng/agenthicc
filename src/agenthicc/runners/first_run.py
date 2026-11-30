@@ -59,14 +59,19 @@ def workspace_needs_decision(
     It is asked once per directory. A git repository is known by being one;
     any other directory is known by a project configuration file, or by an
     earlier session recorded for it. The home directory is always asked about,
-    once, because a session there can reach everything the user owns.
+    once, because a session there can reach everything the user owns. So is a
+    directory holding an ``AGENTS.md`` or ``CLAUDE.md`` that has not been answered
+    for: the answer is what lets those files reach the model (SUBAGENT-32).
     """
+    from agenthicc.project_instructions import project_instruction_files
     from agenthicc.tui.runtime.session_log import sessions_for_cwd
     from agenthicc.tui.statusline import repository_root
 
     if trust.workspace_decision(cwd) is not None:
         return False
     if cwd.resolve() == home.resolve():
+        return True
+    if project_instruction_files(cwd):
         return True
     if repository_root(cwd) is not None:
         return False

@@ -998,6 +998,7 @@ class CodePlanRunner(BaseWorkflowRunner):
                     mcp_registry=self._cfg.mcp_registry,
                     subagent_registry=self._cfg.subagent_registry,
                     agent_config=self._cfg.cfg,
+                    instructions=self._cfg.cfg.instructions,
                     agents_registry=self._cfg.agents_registry,
                     subagent_wake_key=wake_key,
                     active_agent="auto",

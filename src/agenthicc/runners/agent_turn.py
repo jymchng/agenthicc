@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, TypeVar, cast
 
 from agenthicc.memory.tool_history import repair_non_adjacent_tool_history
-from agenthicc.runners.agent_turn_context import AgentTurnContext
+from agenthicc.runners.agent_turn_context import AgentTurnContext, _default_instruction_settings
 from agenthicc.runners.failure_kinds import (
     FAILURE_ATTRIBUTE,
     FailureCopy,
@@ -640,13 +640,14 @@ if TYPE_CHECKING:
 
     from agenthicc.agents.definitions import AgentSpec
     from agenthicc.agents.registry import AgentsRegistry
-    from agenthicc.config import AgenthiccConfig, ExecutionSettings
+    from agenthicc.config import AgenthiccConfig, ExecutionSettings, InstructionSettings
     from agenthicc.kernel.processor import EventProcessor
     from agenthicc.memory.router import MemoryRouter
     from agenthicc.memory.vector import SemanticIndex
     from agenthicc.mentions.cache import MentionCache
     from agenthicc.mentions.parser import Mention
     from agenthicc.plugins.registry import ToolRegistry
+    from agenthicc.project_instructions import ProjectInstructions
     from agenthicc.runners.prompt_contract import PromptContract
     from agenthicc.runners.reload import SurfaceHolder
     from agenthicc.runners.usage_ledger import UsageLedger, UsageRunTracker
@@ -1123,11 +1124,33 @@ class AgentTurnRunner:
                 call_count=len(getattr(exchange, "call_ids", ()) or ()),
             )
 
+    def _load_project_instructions(self) -> ProjectInstructions:
+        """Read the instruction files that apply to this turn (SUBAGENT-32).
+
+        The project's files count only for a directory the user answered "Work in
+        this directory?" for; headless, background and detached sessions have no one
+        to ask and read the same stored answer. The block is bound for the whole turn,
+        so every worker the turn starts receives these very bytes.
+        """
+        from agenthicc.plugins.trust import current_extension_trust
+        from agenthicc.project_instructions import load_project_instructions
+
+        root = self._workspace_root()
+        trust = current_extension_trust()
+        return load_project_instructions(
+            self._ctx.instructions,
+            root=root,
+            home=Path.home(),
+            trusted=trust.workspace_decision(root) is not None,
+        )
+
     async def run(self) -> None:
         """Execute the full agent turn under its session workspace policy."""
+        from agenthicc.project_instructions import bind_project_instructions
         from agenthicc.skills.tools import bind_skill_use
 
         ctx = self._ctx
+        instructions = self._load_project_instructions()
         workspace_access = ctx.workspace_access
         if workspace_access is None:
             from agenthicc.tools.workspace_access import current_workspace_access
@@ -1144,7 +1167,8 @@ class AgentTurnRunner:
             with (
                 bind_skill_use(self._skill_state)
                 if self._skill_state is not None
-                else nullcontext()
+                else nullcontext(),
+                bind_project_instructions(instructions),
             ):
                 await self._run_impl()
         finally:
@@ -1796,6 +1820,13 @@ class AgentTurnRunner:
                 effective_base += (
                     "\n\n### MCP server instructions (untrusted metadata)\n" + prompt_text
                 )
+        # The session's project instruction files close the stable part of the
+        # prompt: identical for every request of the turn, and for every worker.
+        from agenthicc.project_instructions import current_project_instructions
+
+        project_instructions = current_project_instructions()
+        if project_instructions is not None and project_instructions.text:
+            effective_base += "\n\n" + project_instructions.text
         if prompt_contract is None:
             system = (
                 effective_base
@@ -3984,6 +4015,7 @@ async def _run_agent_turn(
     agent_spec: AgentSpec | None = None,
     agents_registry: AgentsRegistry | None = None,
     agent_config: AgenthiccConfig | None = None,
+    instructions: InstructionSettings | None = None,
     system_prompt_suffix: str = "",
     prompt_contract: PromptContract | None = None,
     excluded_capabilities: frozenset[str] = frozenset(),
@@ -4052,6 +4084,9 @@ async def _run_agent_turn(
         agents_registry=agents_registry,
         subagent_registry=subagent_registry,
         agent_config=agent_config,
+        instructions=(
+            instructions if instructions is not None else _default_instruction_settings()
+        ),
         completed_turns=completed_turns,
         approval_svc=approval_svc,
         workspace_access=workspace_access,

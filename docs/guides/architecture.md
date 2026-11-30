@@ -73,7 +73,10 @@ fresh-session TUI defers user/project Python extension imports until after the
 first frame, then replaces the contents of the session-owned registries in
 place so existing WorkflowConfig and AgentsRegistry references remain valid.
 This preserves phase state, prompt/cache contracts, conversation identity,
-memory, AGENTS.md instructions, tool policy, and checkpoints.
+memory, tool policy, and checkpoints. The project instruction files
+(`AGENTS.md`, `CLAUDE.md`) are not part of that state: each turn reads them
+afresh, so a replaced registry never serves a stale copy (see
+[project instructions](configuration.md#project-instructions)).
 
 See the startup guide for readiness states, /startup, cache repair, benchmark
 usage, and optional integration behavior.

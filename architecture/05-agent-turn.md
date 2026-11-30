@@ -24,6 +24,18 @@ runner, the background worker and every workflow runner.
 9. Always emit `IntentStatusChanged` (`complete` or `failed`), so an intent
    never stays pending after an exception.
 
+Before step 1, `AgentTurnRunner.run` reads the project instruction files
+(`project_instructions.py`, SUBAGENT-32) and binds the block
+for the whole turn. `_build_agent` appends it to the stable base of the system
+prompt, after the base prompt and MCP server instructions and before anything a
+workflow phase adds, so it is the same bytes in every request of the turn.
+`~/.agenthicc/AGENTS.md` is always read; the working directory's `AGENTS.md` and
+`CLAUDE.md` only when `ExtensionTrust.workspace_decision` has an answer for the
+directory (the "Work in this directory?" dialog). Headless, background and
+detached sessions read the same stored answer. `[instructions] enabled = false`
+turns the block off for the turn and for its workers. Nothing derives a tool,
+capability, approval or path from the text.
+
 ## What lauren-ai does and what agenthicc does
 
 | lauren-ai | agenthicc |
@@ -98,6 +110,7 @@ changing their model-facing signatures and a subagent worker can bind its own:
 | Workspace access policy | `tools/workspace_access.py` | The paths this turn may touch |
 | Terminal manager, wait policy, foreground offer | `background/terminals.py` | Owned processes for this turn |
 | Workflow execution identity | `runners/workflow_execution_context.py` | Run id, policy, model request |
+| Project instruction block | `project_instructions.py` (`bind_project_instructions`) | The `## PROJECT INSTRUCTIONS` text this turn's system prompt carries; a worker reads the same bytes |
 | Phase pools | `subagents/phase.py` | Pools a workflow phase owns |
 
 A subagent worker rebinds several of these to `None` or to its own values, which

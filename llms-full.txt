@@ -4989,6 +4989,7 @@ class AgenthiccConfig:
     ui: UISettings
     subagents: SubagentSettings
     sessions: SessionSettings
+    instructions: InstructionSettings
 
     def to_system_settings(self) -> SystemSettings: ...
     def to_security_policy(self) -> SecurityPolicy: ...
@@ -4996,6 +4997,28 @@ class AgenthiccConfig:
                                  strict: bool = True) -> ResolvedProviderProfile | None: ...
     def redacted_dict(self) -> dict[str, object]: ...
 ```
+
+### InstructionSettings
+
+```python
+@dataclass(frozen=True, slots=True)
+class InstructionSettings:
+    enabled: bool = True
+    max_chars: int = 24_000
+```
+
+`[instructions]` (SUBAGENT-32). The session's agent and every subagent it
+starts receive `~/.agenthicc/AGENTS.md`, then the working directory's
+`AGENTS.md`, then its `CLAUDE.md`, as one `## PROJECT INSTRUCTIONS` block at the
+end of the stable system prompt (`agenthicc.project_instructions`). The
+project's two files are read only for a directory with a stored "Work in this
+directory?" answer; each file is cut at `max_chars` (1000 to 200000) with a
+`[truncated: N bytes omitted]` marker; a file that cannot be read is skipped
+with a named reason and the agent still starts. `enabled = false` sends
+nothing. The text never grants a tool, capability, approval or path.
+`load_project_instructions(settings, *, root, home, trusted)` returns a
+`ProjectInstructions(text, sources, issues)`; `bind_project_instructions` and
+`current_project_instructions` carry it to subagent workers.
 
 ### SessionSettings
 

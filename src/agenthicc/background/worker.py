@@ -1204,6 +1204,7 @@ async def _run_direct_turn(
         tool_surface=session.reload.tools,
         mcp_registry=session.mcp_registry,
         subagent_registry=session.subagent_registry,
+        instructions=cfg.instructions,
         # The operator's ``[subagents]`` settings, as in the interactive turn: without
         # them a worker would spawn with the defaults, whatever ``spawn_mode`` says.
         agent_config=cfg,
