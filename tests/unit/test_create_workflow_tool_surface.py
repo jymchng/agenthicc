@@ -42,7 +42,8 @@ from agenthicc.workflows.create_workflow.toolsets import (
 )
 from agenthicc.workflows.create_workflow.validation import validate_workflow_file
 from agenthicc.workflows.plugin import PhaseRole, PhaseSpec
-from tests.workflow_templates import write_package
+from agenthicc.workflows.create_workflow.plan import PhasePlan
+from tests.workflow_templates import finalize_sample_design, write_package
 from tests.unit.test_create_workflow import (
     _STRICT_RUNNER_SOURCE,
     _by_name,
@@ -140,7 +141,7 @@ async def _record_run(root: Path) -> dict[str, _PhaseTurn]:
         )
         tools = _by_name(kwargs["tools"])
         if "finalize_design" in tools:
-            await _call(kwargs["tools"], "finalize_design", "the design", "demo")
+            await finalize_sample_design(kwargs["tools"])
         elif "mark_generation_complete" in tools:
             await _complete_generation(kwargs["tools"])
         elif "approve_workflow" in tools:
@@ -204,8 +205,10 @@ def test_each_phase_carries_the_tools_its_builder_defines(
     lease = _prepare_authoring_lease(tmp_path)
     event = asyncio.Event()
     built = {
-        "design": _names(design_toolset(event, {}, asyncio.Event())),
-        "generate": _names(generation_toolset(lease, event, {}, available_integrations=dict)),
+        "design": _names(design_toolset(event, {}, PhasePlan(), asyncio.Event())),
+        "generate": _names(
+            generation_toolset(lease, PhasePlan(), event, {}, available_integrations=dict)
+        ),
         "validate": _names(validation_toolset(lease, event, {})),
         "summarize": _names(summary_toolset()),
     }
@@ -301,7 +304,7 @@ async def test_no_two_inspection_tools_return_the_same_payload() -> None:
         source = result.get("source", result.get("files"))
         if source is not None:
             sources[tool_name(tool)] = json.dumps(source, sort_keys=True)
-    assert len(set(payloads.values())) == len(payloads) == 12
+    assert len(set(payloads.values())) == len(payloads) == 13
     assert set(sources) >= {"show_workflow_template", "show_example_workflow"}
     assert len(set(sources.values())) == len(sources)
 
@@ -360,7 +363,9 @@ def test_only_design_and_generation_carry_the_session_tools(
 
 def _generation_tools(root: Path) -> list[object]:
     lease = _prepare_authoring_lease(root)
-    return list(generation_toolset(lease, asyncio.Event(), {}, available_integrations=dict))
+    return list(
+        generation_toolset(lease, PhasePlan(), asyncio.Event(), {}, available_integrations=dict)
+    )
 
 
 async def test_generation_lists_edits_and_deletes_its_package(tmp_path: Path) -> None:

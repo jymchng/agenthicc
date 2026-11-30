@@ -11,10 +11,13 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from agenthicc.workflows.create_workflow.plan import conformance_findings
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from agenthicc.workflows.create_workflow.layout import LayoutFinding
+    from agenthicc.workflows.create_workflow.plan import PhasePlan
     from agenthicc.workflows.plugin import WorkflowPlugin
 
 log = logging.getLogger(__name__)
@@ -1626,12 +1629,57 @@ def _validate_imported_workflow(
             ],
             "optional_integrations": integration_evidence,
             "layout": [finding.to_evidence() for finding in layout_findings],
+            "phase_edges": _declared_edges(target),
         },
         skipped_checks=(
             ("optional browser/MCP runtime health is not probed by static validation",)
             if available_integrations is None
             else ()
         ),
+    )
+
+
+def _declared_edges(plugin: type[WorkflowPlugin]) -> dict[str, dict[str, str]]:
+    """Each declared phase's ``next``, ``on_reject`` and ``on_error`` targets, by phase name."""
+    from agenthicc.workflows.plugin import PhaseSpec
+
+    edges: dict[str, dict[str, str]] = {}
+    phases = plugin.phases if isinstance(plugin.phases, list) else []
+    for phase in phases:
+        if not isinstance(phase, PhaseSpec):
+            continue
+        edges[phase.name] = {
+            field_name: target
+            for field_name in ("next", "on_reject", "on_error")
+            if isinstance(target := getattr(phase, field_name), str)
+        }
+    return edges
+
+
+def _with_plan(report: ValidationReport, plan: PhasePlan | None) -> ValidationReport:
+    """Add the design-conformance findings (PRD-272) as warnings, naming each phase.
+
+    An unloadable report is returned unchanged: its phases were never read.
+    """
+    if plan is None or not report.ok:
+        return report
+    raw_edges = report.evidence.get("phase_edges")
+    edges: dict[str, dict[str, str]] | None = None
+    if isinstance(raw_edges, dict):
+        edges = {
+            str(name): {str(k): str(v) for k, v in value.items()}
+            for name, value in raw_edges.items()
+            if isinstance(value, dict)
+        }
+    findings = conformance_findings(plan, report.phase_names, edges)
+    categories = {**report.categories, "plan": "warning" if findings else "pass"}
+    warnings = (*report.warnings, *findings)
+    categories["result"] = "warning" if warnings else "pass"
+    return dataclasses.replace(
+        report,
+        warnings=warnings,
+        categories=categories,
+        evidence={**report.evidence, "plan_revision": plan.revision},
     )
 
 
@@ -1798,8 +1846,31 @@ def validate_workflow_file(
     root: Path | None = None,
     available_integrations: Mapping[str, object] | None = None,
     authored: bool = False,
+    phase_plan: PhasePlan | None = None,
 ) -> ValidationReport:
-    """Validate workspace source and probe its runner contract in isolation."""
+    """Validate workspace source and probe its runner contract in isolation.
+
+    With *phase_plan*, the plugin's phases and edges are also compared with the
+    approved design, and each difference is a warning naming its phase (PRD-272).
+    """
+    report = _validate_file(
+        path,
+        expected_name=expected_name,
+        root=root,
+        available_integrations=available_integrations,
+        authored=authored,
+    )
+    return _with_plan(report, phase_plan)
+
+
+def _validate_file(
+    path: str,
+    *,
+    expected_name: str,
+    root: Path | None,
+    available_integrations: Mapping[str, object] | None,
+    authored: bool,
+) -> ValidationReport:
     from agenthicc.workflows.authoring.import_sandbox import inspect_generated_python
     from agenthicc.workflows.payload import payload_mapping, payload_strings
 

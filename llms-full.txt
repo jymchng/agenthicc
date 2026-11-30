@@ -4131,7 +4131,7 @@ without a control tool are told that the generic runner applies their declared
 graph after the turn.
 
 Design is read-only and records a structured handoff through
-`finalize_design(design, workflow_name)`. Generate keeps the
+`finalize_design(summary, workflow_name)`. Generate keeps the
 current session mode and writes to the runner-derived canonical
 package `.agenthicc/workflows/<name>/`: `runner.py` as the entry point, and each
 phase in a module of its own under `phases/` (see `check_layout` below). The
@@ -4309,13 +4309,19 @@ unset so the phase retries.
 def make_design_tools(
     design_event: asyncio.Event,
     design_data: dict[str, object],
+    plan: PhasePlan,
     exit_event: asyncio.Event | None = None,
 ) -> list[ToolLike]
 ```
 
-Returns `finalize_design(design, workflow_name)` and, when supplied an
-`exit_event`, `exit_create_workflow(suggestion)`. The transition validates a
-nonempty design and the workflow identifier before recording the handoff.
+Returns the phase-plan editors `add_phase`, `update_phase`, `remove_phase`,
+`set_transition`, `remove_transition` and `show_phase_plan`, then
+`finalize_design(summary, workflow_name)` and, when supplied an `exit_event`,
+`exit_create_workflow(suggestion)`. The editors change *plan* (the run's
+`ctx.phase_plan`) in place. `finalize_design` validates the summary and the
+workflow identifier, and is refused while the plan has an unknown transition
+target, no start phase, an unreachable phase or no ending phase; it then records
+the plan rendered with the summary as the design.
 
 ### make_generation_tools
 
@@ -4363,6 +4369,7 @@ def validate_workflow_file(
     root: Path | None = None,
     available_integrations: Mapping[str, object] | None = None,
     authored: bool = False,
+    phase_plan: PhasePlan | None = None,
 ) -> ValidationReport
 ```
 
@@ -4387,7 +4394,9 @@ approved name, a runner the smoke run cannot construct, a custom runner whose
 checkpoint codec does not round-trip its context). `ok` is False only for those,
 and only they stop publication. Layout findings (`check_layout`, PRD-271) are
 warnings prefixed `layout:`; the report's `layout` category is `pass` or
-`warning`. The warnings an approved package carried are recorded as
+`warning`. With `phase_plan`, the plugin's phases and edges are compared with the
+approved design and each difference is a `plan:` warning naming its phase (category
+`plan`). The warnings an approved package carried are recorded as
 `accepted_warnings` in the publication receipt and listed in the summary.
 
 ### ValidationReport
@@ -4415,6 +4424,95 @@ class ValidationReport:
 block injected into the validating agent's system prompt. `categories["layout"]`
 is only ever `"pass"` or `"warning"`, and `evidence["layout"]` lists each layout
 finding's `code` and `path`.
+
+### PhasePlan
+
+```python
+@dataclass
+class PhasePlan:
+    phases: list[PlanPhase]
+    receipts: list[PlanReceipt]
+    revision: int
+    summary: str
+
+    def add_phase(self, name: str, objective: str, *, role: str = "auto", mode: str = "",
+                  max_turns: int = 20, after: str = "", gate: bool = False,
+                  notes: str = "") -> PlanReceipt
+    def update_phase(self, name: str, *, objective: str = "", role: str = "",
+                     mode: str | None = None, max_turns: int = 0,
+                     gate: bool | None = None, notes: str | None = None) -> PlanReceipt
+    def remove_phase(self, name: str, reason: str) -> PlanReceipt
+    def set_transition(self, phase: str, outcome: str, target: str) -> PlanReceipt
+    def remove_transition(self, phase: str, outcome: str) -> PlanReceipt
+    def defects(self) -> list[str]
+    def finalize(self, summary: str) -> str
+    def to_payload(self) -> dict[str, object]
+    @classmethod
+    def from_payload(cls, payload: object) -> PhasePlan
+```
+
+`agenthicc.workflows.create_workflow.plan`. The structured design the design phase
+edits (PRD-272). It holds `PlanPhase` records (name, objective, role, mode,
+`max_turns`, `PlanTransition` outcomes, gate flag, notes), at most 32 phases, and
+the last 128 `PlanReceipt` edits. `defects()` names each unknown target, a missing
+start phase, an unreachable phase and a plan with no ending phase; `finalize()`
+raises `PlanError` (with `error` and `fix`) while any exist. The context carries it
+as `ctx.phase_plan` and the checkpoint stores it.
+
+### conformance_findings
+
+```python
+def conformance_findings(
+    plan: PhasePlan,
+    phase_names: Sequence[str],
+    phase_edges: Mapping[str, Mapping[str, str]] | None,
+) -> list[str]
+```
+
+Compares a generated plugin's phases and `next`/`on_reject`/`on_error` edges with the
+plan; every finding names its phase. `None` edges (a static-only validation) skip the
+edge comparison.
+
+### WorkPlan
+
+```python
+@dataclass
+class WorkPlan:
+    units: list[WorkUnit]
+    receipts: list[PlanReceipt]
+    revision: int
+
+    def append(self, text: str) -> PlanReceipt
+    def insert(self, index: int, text: str) -> PlanReceipt
+    def postpone(self, unit_id: str, reason: str) -> PlanReceipt
+    def bring_forward(self, unit_id: str, reason: str) -> PlanReceipt
+    def skip(self, unit_id: str, reason: str) -> PlanReceipt
+    def delete(self, unit_id: str, reason: str) -> PlanReceipt
+    def next_unit(self) -> WorkUnit | None
+    def start(self, unit_id: str) -> None
+    def complete(self, unit_id: str, evidence: str) -> None
+    def render(self) -> str
+    def to_payload(self) -> dict[str, object]
+    @classmethod
+    def from_payload(cls, payload: object) -> WorkPlan
+```
+
+`agenthicc.workflows.phase_plan`. The opt-in editable list of work units for a
+generated workflow (PRD-272, Part B), modelled on `goal_flow`'s mechanism, which keeps its
+own implementation. Units have stable ids, every mutation commits a receipt with a new
+revision, deletion is logical, `skip` never claims verification, and limits reject rather
+than truncate. `PlanError` carries the `error` and `fix`. Every unit runs the same phase
+code; nothing defines a prompt, a tool or a capability.
+
+### make_work_plan_tools
+
+```python
+def make_work_plan_tools(plan: WorkPlan) -> list[ToolLike]
+```
+
+Returns `append_unit`, `insert_unit`, `postpone_unit`, `bring_forward_unit`,
+`skip_unit` and `delete_unit`, bound to *plan*. A refused call returns `ok: false` with
+`error` and `fix`.
 
 ### check_layout
 

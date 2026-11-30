@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 
 from agenthicc.workflows.authoring.budget import RepairBudget
 from agenthicc.workflows.create_workflow.authoring import AuthoringLease, PackageManifest
+from agenthicc.workflows.create_workflow.plan import PhasePlan
 
 if TYPE_CHECKING:
     from lauren_ai._memory import ShortTermMemory
@@ -102,7 +103,12 @@ class CreateWorkflowContext:
 
     intent: str
     run_id: str
-    design: str = ""  # approved design text, set after DESIGN
+    design: str = (
+        ""  # approved design text (the rendered phase plan plus summary), set after DESIGN
+    )
+    # The structured phases the design phase edits with tools; checkpointed so an
+    # interrupted design resumes with the phases already agreed (PRD-272).
+    phase_plan: PhasePlan = dataclasses.field(default_factory=PhasePlan)
     workflow_name: str = ""  # lower_snake_case slug of the workflow being authored
     generated_path: str = ""  # workflow package path written during GENERATE
     generation_summary: str = ""  # agent's summary of what it generated

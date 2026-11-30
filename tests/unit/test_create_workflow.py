@@ -41,7 +41,9 @@ from agenthicc.workflows.create_workflow.phase_tools import (
     make_validation_tools,
     validate_workflow_name,
 )
+from agenthicc.workflows.create_workflow.plan import PhasePlan
 from agenthicc.workflows.create_workflow.prompts import PHASE_PROMPTS
+from tests.workflow_templates import finalize_sample_design
 from agenthicc.workflows.create_workflow.runner import (
     CACHE_CONTRACT,
     _PHASE_INDEX,
@@ -286,6 +288,10 @@ def _authoring_context(root: Path, source: str = _STRICT_RUNNER_SOURCE) -> Creat
 
     ctx = _ctx()
     ctx.design = "the design"
+    ctx.phase_plan.add_phase("one", "Do the first part.")
+    ctx.phase_plan.add_phase("two", "Do the second part.")
+    ctx.phase_plan.set_transition("one", "done", "two")
+    ctx.phase_plan.set_transition("two", "rejected", "one")  # the source's on_reject edge
     ctx.workflow_name = "demo"
     lease = _prepare_authoring_lease(root)
     ctx.authoring_lease = lease
@@ -442,47 +448,77 @@ def test_transition_failure_shape() -> None:
 # ── phase_tools: design ───────────────────────────────────────────────────────
 
 
-async def test_design_tools_expose_exactly_the_transition_surface() -> None:
+_PLAN_TOOLS = {
+    "add_phase",
+    "update_phase",
+    "remove_phase",
+    "set_transition",
+    "remove_transition",
+    "show_phase_plan",
+}
+
+
+async def test_design_tools_expose_exactly_the_plan_and_transition_surface() -> None:
     event, data = asyncio.Event(), {}
-    tools = make_design_tools(event, data, exit_event=asyncio.Event())
-    assert set(_by_name(tools)) == {
-        "finalize_design",
-        "exit_create_workflow",
-    }
+    tools = make_design_tools(event, data, PhasePlan(), exit_event=asyncio.Event())
+    assert set(_by_name(tools)) == {*_PLAN_TOOLS, "finalize_design", "exit_create_workflow"}
 
 
 async def test_design_tools_omit_exit_when_no_exit_event() -> None:
-    tools = make_design_tools(asyncio.Event(), {})
-    assert set(_by_name(tools)) == {"finalize_design"}
+    tools = make_design_tools(asyncio.Event(), {}, PhasePlan())
+    assert set(_by_name(tools)) == {*_PLAN_TOOLS, "finalize_design"}
 
 
 async def test_finalize_design_sets_event_and_data() -> None:
     event, data = asyncio.Event(), {}
-    tools = make_design_tools(event, data)
-    result = await _call(tools, "finalize_design", " the design ", " demo ")
+    plan = PhasePlan()
+    tools = make_design_tools(event, data, plan)
+    result = await finalize_sample_design(
+        tools, phases=("one", "two"), workflow_name=" demo ", summary=" the design "
+    )
     assert isinstance(result, dict)
     assert result["ok"] is True
     assert event.is_set()
-    assert data == {"design": "the design", "workflow_name": "demo"}
+    assert data["workflow_name"] == "demo"
+    assert isinstance(data["design"], str)
+    assert data["design"].startswith("the design")
+    assert "phases/one.py" in data["design"] and "one: done -> two" not in data["design"]
+    assert plan.names == ("one", "two")
 
 
 @pytest.mark.parametrize(
-    ("design", "name"),
+    ("summary", "name"),
     [("", "demo"), ("   ", "demo"), ("the design", ""), ("the design", "Bad-Name")],
 )
-async def test_finalize_design_validates_payload(design: str, name: str) -> None:
+async def test_finalize_design_validates_payload(summary: str, name: str) -> None:
     event, data = asyncio.Event(), {}
-    tools = make_design_tools(event, data)
-    result = await _call(tools, "finalize_design", design, name)
+    plan = PhasePlan()
+    tools = make_design_tools(event, data, plan)
+    await _call(tools, "add_phase", "one", "Do it.")
+    result = await _call(tools, "finalize_design", summary, name)
     assert isinstance(result, dict)
     assert result["ok"] is False
     assert not event.is_set()
 
 
+async def test_finalize_design_is_refused_while_the_plan_has_a_defect() -> None:
+    event, data = asyncio.Event(), {}
+    tools = make_design_tools(event, data, PhasePlan())
+    empty = await _call(tools, "finalize_design", "the design", "demo")
+    assert isinstance(empty, dict) and empty["ok"] is False
+    assert "no start phase" in str(empty["error"])
+    await _call(tools, "add_phase", "one", "Do it.")
+    await _call(tools, "add_phase", "two", "Check it.")
+    unreachable = await _call(tools, "finalize_design", "the design", "demo")
+    assert isinstance(unreachable, dict) and unreachable["ok"] is False
+    assert "'two' is unreachable" in str(unreachable["error"])
+    assert not event.is_set() and data == {}
+
+
 async def test_exit_create_workflow_sets_exit_event_and_suggestion() -> None:
     event, data = asyncio.Event(), {}
     exit_event = asyncio.Event()
-    tools = make_design_tools(event, data, exit_event=exit_event)
+    tools = make_design_tools(event, data, PhasePlan(), exit_event=exit_event)
     result = await _call(tools, "exit_create_workflow", "  use /workflow code_plan  ")
     assert result == {"accepted": True}
     assert exit_event.is_set()
@@ -593,6 +629,7 @@ def test_inspection_tools_are_the_documented_set() -> None:
         "show_example_workflow",
         "describe_prompt_cache_contract",
         "show_workflow_template",
+        "describe_work_plan_helper",
     ]
 
 
@@ -677,7 +714,7 @@ def test_package_check_is_execute_gated_and_takes_no_path(tmp_path: Path) -> Non
     import inspect
 
     lease = _prepare_authoring_lease(tmp_path)
-    (validator,) = make_package_check_tools(lease, lambda: {})
+    (validator,) = make_package_check_tools(lease, PhasePlan(), lambda: {})
     assert getattr(validator, "__name__", "") == "validate_workflow_cache_contract"
     assert get_tool_capabilities(validator) == {ToolCapability.READ, ToolCapability.EXECUTE}
     assert not inspect.signature(validator).parameters  # type: ignore[arg-type]
@@ -1735,8 +1772,7 @@ def test_base_tools_survives_a_broken_mcp_registry() -> None:
 
 
 async def _design_turn(_text: str, **kwargs: object) -> None:
-    tools = kwargs["tools"]
-    await _call(tools, "finalize_design", "the design", "demo")
+    await finalize_sample_design(kwargs["tools"])
 
 
 async def test_design_transitions_to_generate_and_records_the_artifact() -> None:
@@ -1745,11 +1781,13 @@ async def test_design_transitions_to_generate_and_records_the_artifact() -> None
     runner._run_turn = _design_turn  # type: ignore[method-assign]
 
     assert await runner._design(ctx) is CreateWorkflowState.GENERATE
-    assert ctx.design == "the design"
+    assert ctx.design.startswith("the design")
+    assert ctx.phase_plan.names == ("one", "two")
+    assert "phases/two.py" in ctx.design
     assert ctx.workflow_name == "demo"
     artifact = ctx.artifacts["design"]
     assert artifact.kind == "design"
-    assert artifact.content == "the design"
+    assert artifact.content == ctx.design
     assert artifact.metadata["workflow_name"] == "demo"
 
 
@@ -1867,7 +1905,7 @@ async def test_run_turn_appends_the_design_transition_instruction(
     runner = _runner()
     event = asyncio.Event()
     data: dict[str, object] = {}
-    tools = make_design_tools(event, data, asyncio.Event())
+    tools = make_design_tools(event, data, PhasePlan(), asyncio.Event())
     captured: dict[str, object] = {}
 
     async def fake_turn(_text: str, **kwargs: object) -> None:
@@ -2411,7 +2449,7 @@ async def _happy_turn(_text: str, **kwargs: object) -> None:
     """Drive whichever phase's transition tool is present in *tools*."""
     tools = _by_name(kwargs["tools"])
     if "finalize_design" in tools:
-        await _call(kwargs["tools"], "finalize_design", "the design", "demo")
+        await finalize_sample_design(kwargs["tools"])
     elif "mark_generation_complete" in tools:
         await _complete_generation(kwargs["tools"])
     elif "approve_workflow" in tools:
@@ -2426,7 +2464,7 @@ async def test_run_walks_every_phase_and_completes(tmp_path: Path) -> None:
 
     assert isinstance(ctx, CreateWorkflowContext)
     assert ctx.workflow_name == "demo"
-    assert ctx.design == "the design"
+    assert ctx.design.startswith("the design")
     assert ctx.generation_summary == "wrote it"
     assert ctx.validation_summary == "it loads"
     assert ctx.fail_reason == ""
@@ -2536,7 +2574,7 @@ async def test_run_loops_generate_after_a_rejection_then_completes(tmp_path: Pat
     async def turn(_text: str, **kwargs: object) -> None:
         tools = _by_name(kwargs["tools"])
         if "finalize_design" in tools:
-            await _call(kwargs["tools"], "finalize_design", "the design", "demo")
+            await finalize_sample_design(kwargs["tools"])
         elif "mark_generation_complete" in tools:
             source = _STRICT_RUNNER_SOURCE if rejected["done"] else "class Nope:\n    pass\n"
             await _complete_generation(kwargs["tools"], source=source)
@@ -2615,3 +2653,11 @@ async def test_validate_approves_over_warnings_and_records_them(tmp_path: Path) 
     assert ctx.validation_evidence["errors"] == []
     assert ctx.artifacts["validate"].metadata["ok"] is True
     assert "result: WARNING" in ctx.validation_report
+
+
+async def test_work_plan_helper_tool_describes_only_queue_operations() -> None:
+    result = await _call(make_inspection_tools(), "describe_work_plan_helper")
+    assert isinstance(result, dict)
+    assert result["module"] == "agenthicc.workflows.phase_plan"
+    assert isinstance(result["tools"], list) and len(result["tools"]) == 6
+    assert "prompt, a tool, a capability" in str(result["not_offered"])

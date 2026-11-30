@@ -11,8 +11,9 @@ prompt does not name.
 What each phase's agent can call:
 
 ==========  =================================================================
-design      the reference tools, agenthicc's own docs and source, and the
-            design transitions (the runner adds the session's project tools)
+design      the reference tools, agenthicc's own docs and source, the
+            phase-plan editors, and the design transitions (the runner adds
+            the session's project tools)
 generate    the reference tools, agenthicc's own docs and source, the
             package-scoped file tools, the package self-check, and the
             generation handoff
@@ -56,6 +57,7 @@ from agenthicc.workflows.create_workflow.phase_tools import (
 if TYPE_CHECKING:
     from agenthicc.tools.base import ToolLike
     from agenthicc.workflows.create_workflow.authoring import AuthoringLease
+    from agenthicc.workflows.create_workflow.plan import PhasePlan
 
 __all__ = [
     "design_toolset",
@@ -90,17 +92,19 @@ def _reference_tools() -> list[ToolLike]:
 def design_toolset(
     design_event: asyncio.Event,
     design_data: dict[str, object],
+    plan: PhasePlan,
     exit_event: asyncio.Event,
 ) -> list[ToolLike]:
-    """Return the design phase's authoring tools: reference tools and transitions."""
+    """Return the design phase's authoring tools: reference tools, plan editors, transitions."""
     return [
         *_reference_tools(),
-        *make_design_tools(design_event, design_data, exit_event=exit_event),
+        *make_design_tools(design_event, design_data, plan, exit_event=exit_event),
     ]
 
 
 def generation_toolset(
     lease: AuthoringLease,
+    plan: PhasePlan,
     generate_event: asyncio.Event,
     generate_data: dict[str, object],
     *,
@@ -121,7 +125,7 @@ def generation_toolset(
             protected=frozenset({_ENTRY_POINT}),
             verify_owner=partial(verify_authoring, lease),
         ),
-        *make_package_check_tools(lease, available_integrations),
+        *make_package_check_tools(lease, plan, available_integrations),
         *make_generation_tools(generate_event, generate_data, lease),
     ]
 

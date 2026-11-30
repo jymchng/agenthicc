@@ -31,7 +31,11 @@ from agenthicc.tui.conversation_store import AppState as TUIAppState
 from agenthicc.workflows.config import WorkflowConfig
 from agenthicc.workflows.create_workflow import CreateWorkflow, CreateWorkflowRunner
 from agenthicc.workflows.registry import build_workflow_registry
-from tests.workflow_templates import single_file_runner_source, template_files
+from tests.workflow_templates import (
+    design_plan_calls,
+    single_file_runner_source,
+    template_files,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -155,8 +159,8 @@ def _script(*steps: tuple[str, dict] | list[tuple[str, dict]] | str) -> MockTran
     return mock
 
 
-_DESIGN_STEPS: tuple[tuple[str, dict] | str, ...] = (
-    ("finalize_design", {"design": "draft → review", "workflow_name": "doc_review"}),
+_DESIGN_STEPS: tuple[list[tuple[str, dict]] | str, ...] = (
+    design_plan_calls(("draft", "review"), "doc_review", "draft → review"),
     "The design is finalized.",
 )
 
@@ -252,7 +256,7 @@ async def test_e2e_authors_a_workflow_end_to_end(app_state, processor, tmp_path,
     assert set(ctx.artifacts) == {"design", "generate", "validate", "summarize"}
 
     # The design phase captured the approved design and name via tool calls only.
-    assert ctx.design == "draft → review"
+    assert ctx.design.startswith("draft → review")
     assert ctx.workflow_name == "doc_review"
 
     # The generation phase really wrote the file through the real write tool.
@@ -317,9 +321,10 @@ async def test_e2e_authored_workflow_ships_and_runs_its_own_state_machine(
         else {"runner.py": single_file_runner_source()}
     )
     mock = _script(
-        (
-            "finalize_design",
-            {"design": "plan → verify → report, with a runner", "workflow_name": "release_check"},
+        design_plan_calls(
+            ("plan", "verify", "report"),
+            "release_check",
+            "plan → verify → report, with a runner",
         ),
         "Design finalized.",
         [("write_file", {"path": path, "content": source}) for path, source in files.items()],

@@ -10,7 +10,7 @@ Usage (inside ``CreateWorkflowRunner._design`` and friends)::
 
     design_event = asyncio.Event()
     design_data: dict[str, object] = {}
-    tools += make_design_tools(design_event, design_data, exit_event)
+    tools += make_design_tools(design_event, design_data, ctx.phase_plan, exit_event)
     await self._run_turn(..., tools=tools, ...)
     if design_event.is_set():
         approved_design = design_data["design"]
@@ -23,8 +23,11 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from agenthicc.workflows.create_workflow.plan import PlanError
+
 if TYPE_CHECKING:
     from agenthicc.workflows.create_workflow.authoring import AuthoringLease
+    from agenthicc.workflows.create_workflow.plan import PhasePlan, PlanReceipt
 
 # A workflow name must be a python-module-safe slug so the generated package
 # can live at ``.agenthicc/workflows/<name>/`` and be importable by the loader.
@@ -57,37 +60,179 @@ def validate_workflow_name(name: object) -> str | None:
 def make_design_tools(
     design_event: asyncio.Event,
     design_data: dict[str, object],
+    plan: PhasePlan,
     exit_event: asyncio.Event | None = None,
 ) -> list[Callable[..., object]]:
-    """Build the read-only design transition tools."""
+    """Build the design tools: the phase-plan editors and the design handoff.
+
+    *plan* is the run's own :class:`PhasePlan` (``ctx.phase_plan``): every edit
+    changes it in place, so it is in the next checkpoint (PRD-272).
+    """
     from lauren_ai._tools import tool as _tool
     from agenthicc.tools.capabilities import tool_control
 
+    def _edit(action: Callable[[], PlanReceipt]) -> dict[str, object]:
+        try:
+            receipt = action()
+        except PlanError as exc:
+            return _transition_failure(exc.error, exc.fix)
+        defects = plan.defects()
+        return {
+            "ok": True,
+            "operation": receipt.operation,
+            "phase": receipt.phase,
+            "revision": receipt.revision,
+            "detail": receipt.detail,
+            "open_defects": defects,
+            "plan": plan.render(),
+        }
+
     @tool_control
     @_tool()
-    async def finalize_design(design: str, workflow_name: str) -> dict[str, object]:
-        """Record the design and hand off to the generation phase.
+    async def add_phase(
+        name: str,
+        objective: str,
+        role: str = "auto",
+        mode: str = "",
+        max_turns: int = 20,
+        after: str = "",
+        gate: bool = False,
+        notes: str = "",
+    ) -> dict[str, object]:
+        """Create one phase of the workflow being designed.
 
-        Records the design and exits the design phase after validating its inputs.
+        The phase will be written to phases/<name>.py. The first phase in the plan
+        is the start phase.
 
         Args:
-            design: The complete workflow design.
+            name: lower_snake_case phase name, unique in the plan.
+            objective: What the phase's agent must accomplish.
+            role: One of planner, executor, reviewer, explorer, verifier, human, custom, auto.
+            mode: Safe, Plan or Yolo, or empty to keep the session's mode.
+            max_turns: Turn limit for the phase, 1 through 200.
+            after: Place the phase after this existing phase; empty appends it.
+            gate: True when a runner-owned gate verifies the phase's result.
+            notes: Free-text design notes for this phase.
+        """
+        return _edit(
+            lambda: plan.add_phase(
+                name,
+                objective,
+                role=role,
+                mode=mode,
+                max_turns=max_turns,
+                after=after,
+                gate=gate,
+                notes=notes,
+            )
+        )
+
+    @tool_control
+    @_tool()
+    async def update_phase(
+        name: str,
+        objective: str = "",
+        role: str = "",
+        mode: str | None = None,
+        max_turns: int = 0,
+        gate: bool | None = None,
+        notes: str | None = None,
+    ) -> dict[str, object]:
+        """Change fields of one phase; a field you omit keeps its value.
+
+        Args:
+            name: The phase to change.
+            objective: The new objective, or empty to keep it.
+            role: The new role, or empty to keep it.
+            mode: The new mode (Safe, Plan, Yolo, or empty for the session's), or omit.
+            max_turns: The new turn limit, or 0 to keep it.
+            gate: Whether a runner-owned gate verifies the phase, or omit.
+            notes: The new notes, or omit.
+        """
+        return _edit(
+            lambda: plan.update_phase(
+                name,
+                objective=objective,
+                role=role,
+                mode=mode,
+                max_turns=max_turns,
+                gate=gate,
+                notes=notes,
+            )
+        )
+
+    @tool_control
+    @_tool()
+    async def remove_phase(name: str, reason: str) -> dict[str, object]:
+        """Delete a phase and every transition that led to it.
+
+        Args:
+            name: The phase to delete.
+            reason: Why the phase is not needed.
+        """
+        return _edit(lambda: plan.remove_phase(name, reason))
+
+    @tool_control
+    @_tool()
+    async def set_transition(phase: str, outcome: str, target: str) -> dict[str, object]:
+        """Add one outcome of a phase, or change where it leads.
+
+        Each outcome becomes one transition tool of the phase's agent.
+
+        Args:
+            phase: The phase whose agent reports the outcome.
+            outcome: lower_snake_case outcome name, such as approved or needs_work.
+            target: The phase the workflow enters next.
+        """
+        return _edit(lambda: plan.set_transition(phase, outcome, target))
+
+    @tool_control
+    @_tool()
+    async def remove_transition(phase: str, outcome: str) -> dict[str, object]:
+        """Delete one outcome of a phase.
+
+        Args:
+            phase: The phase that has the outcome.
+            outcome: The outcome to delete.
+        """
+        return _edit(lambda: plan.remove_transition(phase, outcome))
+
+    @tool_control
+    @_tool()
+    async def show_phase_plan() -> dict[str, object]:
+        """Read the current phase plan and the defects that block finalize_design."""
+        return {"ok": True, "plan": plan.render(), "open_defects": plan.defects()}
+
+    @tool_control
+    @_tool()
+    async def finalize_design(summary: str, workflow_name: str) -> dict[str, object]:
+        """Accept the phase plan and hand off to the generation phase.
+
+        Refused while the plan has an unknown transition target, no start phase,
+        an unreachable phase or no ending phase; the result names each defect.
+
+        Args:
+            summary: The design in prose: purpose, runner pattern, tools, gates.
             workflow_name: The lower_snake_case name for the new workflow.
         """
-        if not isinstance(design, str) or not design.strip():
+        if not isinstance(summary, str) or not summary.strip():
             return _transition_failure(
-                "The design transition was rejected: finalized design must be non-empty.",
-                "Provide the complete design, then call "
-                "finalize_design(design, workflow_name) again.",
+                "The design transition was rejected: the design summary must be non-empty.",
+                "Describe the design in prose, then call "
+                "finalize_design(summary, workflow_name) again.",
             )
         name_error = validate_workflow_name(workflow_name)
         if name_error is not None:
             return _transition_failure(
                 f"The design transition was rejected: {name_error}.",
                 "Provide a valid lower_snake_case workflow_name and call "
-                "finalize_design(design, workflow_name) again.",
+                "finalize_design(summary, workflow_name) again.",
             )
-        design_data["design"] = design.strip()
+        try:
+            design = plan.finalize(summary)
+        except PlanError as exc:
+            return _transition_failure(f"The design transition was rejected: {exc.error}", exc.fix)
+        design_data["design"] = design
         design_data["workflow_name"] = workflow_name.strip()
         design_event.set()
         return {
@@ -101,7 +246,15 @@ def make_design_tools(
             ),
         }
 
-    tools: list[Callable[..., object]] = [finalize_design]
+    tools: list[Callable[..., object]] = [
+        add_phase,
+        update_phase,
+        remove_phase,
+        set_transition,
+        remove_transition,
+        show_phase_plan,
+        finalize_design,
+    ]
 
     if exit_event is not None:
         _exit_event = exit_event

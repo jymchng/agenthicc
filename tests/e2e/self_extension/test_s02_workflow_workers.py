@@ -10,7 +10,9 @@ import pytest
 
 from agenthicc.subagents.types import SubagentTypeSpec
 
-from .harness import reply, tool_call
+from tests.workflow_templates import design_plan_calls
+
+from .harness import reply, tool_call, tool_calls
 from .test_s04_create_tools import _module
 
 if TYPE_CHECKING:
@@ -222,9 +224,8 @@ async def test_workflow_authored_by_a_worker_is_published_by_its_parent(
         lambda request: (
             "finalize_design" in request.tools and "enter_workflow" not in request.tools
         ),
-        tool_call(
-            "finalize_design",
-            {"workflow_name": "report_fixture", "design": "Report a fixture in one phase."},
+        tool_calls(
+            design_plan_calls(("report",), "report_fixture", "Report a fixture in one phase.")
         ),
     )
     script.expect(

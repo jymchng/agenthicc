@@ -605,7 +605,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             tools: _ToolList = self._with_session_tools(
                 [
                     *self._base_tools(mode),
-                    *design_toolset(design_event, design_data, exit_event),
+                    *design_toolset(design_event, design_data, ctx.phase_plan, exit_event),
                 ],
                 phase_name="design",
                 mode=mode,
@@ -867,6 +867,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             tools: _ToolList = self._with_session_tools(
                 generation_toolset(
                     lease,
+                    ctx.phase_plan,
                     generate_event,
                     generate_data,
                     # Read per call: _run_turn records the summary for each turn.
@@ -1013,6 +1014,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             root=root,
             available_integrations=ctx.dependency_summary,
             authored=True,
+            phase_plan=ctx.phase_plan,
         )
         smoke = await asyncio.to_thread(
             run_generated_workflow_smoke,

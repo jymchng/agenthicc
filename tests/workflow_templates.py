@@ -80,3 +80,50 @@ def load_runner_module(package: Path) -> ModuleType:
     """
     with open_python_workflow_modules(package) as modules:
         return modules[-1]
+
+
+def design_plan_calls(
+    phases: Sequence[str], workflow_name: str, summary: str
+) -> list[tuple[str, dict[str, object]]]:
+    """The design-phase tool calls that build a linear plan and finalize it (PRD-272).
+
+    Each phase leads to the next through its ``done`` outcome, and the last phase
+    ends the workflow, so the plan passes the checks ``finalize_design`` applies.
+    """
+    calls: list[tuple[str, dict[str, object]]] = [
+        ("add_phase", {"name": name, "objective": f"Do the {name} work."}) for name in phases
+    ]
+    calls.extend(
+        ("set_transition", {"phase": source, "outcome": "done", "target": target})
+        for source, target in zip(phases, phases[1:], strict=False)
+    )
+    calls.append(("finalize_design", {"summary": summary, "workflow_name": workflow_name}))
+    return calls
+
+
+async def finalize_sample_design(
+    tools: Sequence[object],
+    *,
+    phases: Sequence[str] = ("one", "two"),
+    workflow_name: str = "demo",
+    summary: str = "the design",
+) -> object:
+    """Build a linear phase plan with the design tools in *tools*, then finalize it.
+
+    Returns the result of ``finalize_design``.
+    """
+    from agenthicc.tools.base import tool_name
+
+    by_name = {tool_name(tool): tool for tool in tools}
+    result: object = None
+    for name, arguments in design_plan_calls(phases, workflow_name, summary):
+        function = by_name[name]
+        assert callable(function)
+        result = await function(**arguments)
+        assert isinstance(result, dict) and (
+            result.get("ok") is True or name == "finalize_design"
+        ), (
+            name,
+            result,
+        )
+    return result

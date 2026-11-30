@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from agenthicc.tools.base import ToolLike
     from agenthicc.workflows.create_workflow.authoring import AuthoringLease
     from agenthicc.workflows.create_workflow.catalog import AuthoringSnapshot
+    from agenthicc.workflows.create_workflow.plan import PhasePlan
 
 # Curated one-line purposes for PhaseSpec fields.  The field *names* come from
 # the live dataclass (see describe_phasespec); this mapping only supplies human
@@ -885,6 +886,54 @@ def make_inspection_tools() -> list[Callable[..., object]]:
             ),
         }
 
+    @tool_read
+    @_tool()
+    async def describe_work_plan_helper() -> dict[str, object]:
+        """Describe the opt-in helper for a phase that iterates over an editable list.
+
+        Use it when one phase of the workflow should run once per unit of work
+        and the executing agent may append, insert, postpone, bring forward,
+        skip or delete units while the workflow runs, as goal_flow does with its
+        goals. Every unit runs the same phase code; the agent changes what work
+        is queued, never what code runs.
+        """
+        from agenthicc.workflows import phase_plan as helper
+
+        return {
+            "module": helper.__name__,
+            "opt_in": (
+                "Create one WorkPlan in the workflow's context, keep it in the "
+                "checkpoint payload with to_payload() and from_payload(), put "
+                "render() in the dynamic prompt region, and offer "
+                "make_work_plan_tools(plan) to the phase that iterates."
+            ),
+            "tools": [
+                "append_unit(text)",
+                "insert_unit(index, text)",
+                "postpone_unit(unit_id, reason)",
+                "bring_forward_unit(unit_id, reason)",
+                "skip_unit(unit_id, reason)",
+                "delete_unit(unit_id, reason)",
+            ],
+            "runner_calls": [
+                "plan.next_unit()",
+                "plan.start(unit_id)",
+                "plan.complete(unit_id, evidence)",
+            ],
+            "guarantees": [
+                "Units have stable ids, never positions.",
+                "Every mutation commits a receipt with a new revision.",
+                "Deletion is logical; skip never claims the unit was verified.",
+                f"At most {helper.DEFAULT_MAX_UNITS} units; text over "
+                f"{helper.DEFAULT_MAX_TEXT_CHARS} characters is rejected, not truncated.",
+            ],
+            "not_offered": (
+                "No tool lets a running workflow define a prompt, a tool, a capability "
+                "or a new kind of phase. A new phase kind is a design change: edit the "
+                "workflow with create_workflow."
+            ),
+        }
+
     return [
         describe_phasespec,
         list_tool_capabilities,
@@ -898,6 +947,7 @@ def make_inspection_tools() -> list[Callable[..., object]]:
         show_example_workflow,
         describe_prompt_cache_contract,
         show_workflow_template,
+        describe_work_plan_helper,
     ]
 
 
@@ -951,13 +1001,16 @@ def make_session_tools(snapshot: AuthoringSnapshot) -> list[Callable[..., object
 
 def make_package_check_tools(
     lease: AuthoringLease,
+    plan: PhasePlan,
     available_integrations: Callable[[], Mapping[str, object]],
 ) -> list[Callable[..., object]]:
     """Return the generation phase's self-check for the run's own pending package.
 
     The tool takes no path: the runner owns the canonical target, as it does
     for ``mark_generation_complete``. *available_integrations* is read on each
-    call, because the session's dependency summary is recorded per turn.
+    call, because the session's dependency summary is recorded per turn. The
+    report also compares the package's phases and edges with *plan*, the
+    approved design (PRD-272).
     """
     from lauren_ai._tools import set_metadata, tool as _tool
     from agenthicc.tools.capabilities import CAPABILITIES_KEY, ToolCapability
@@ -1006,6 +1059,7 @@ def make_package_check_tools(
             root=Path(lease.workspace_root),
             available_integrations=available_integrations(),
             authored=True,
+            phase_plan=plan,
         )
         return {
             "ok": report.ok,

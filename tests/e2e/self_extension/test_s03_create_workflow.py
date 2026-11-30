@@ -11,7 +11,9 @@ from rich.console import Console
 
 from agenthicc.commands import CommandContext, CommandDispatcher
 
-from .harness import reply, tool_call
+from tests.workflow_templates import design_plan_calls
+
+from .harness import reply, tool_call, tool_calls
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -49,7 +51,11 @@ class ReportFixture(WorkflowPlugin):
 _REFERENCE_TOOLS = frozenset(
     {"show_workflow_template", "inspect_agenthicc_source", "describe_authoring_session"}
 )
-_DESIGN_TOOLS = _REFERENCE_TOOLS | {"finalize_design", "exit_create_workflow"}
+_DESIGN_TOOLS = _REFERENCE_TOOLS | {
+    "add_phase",
+    "finalize_design",
+    "exit_create_workflow",
+}
 _GENERATION_TOOLS = _REFERENCE_TOOLS | {
     "write_file",
     "list_files",
@@ -92,9 +98,8 @@ def _queue_authoring(
             _DESIGN_TOOLS <= set(request.tools)
             and "validate_workflow_cache_contract" not in request.tools
         ),
-        tool_call(
-            "finalize_design",
-            {"workflow_name": "report_fixture", "design": "Summarize a fixture in one phase."},
+        tool_calls(
+            design_plan_calls(("report",), "report_fixture", "Summarize a fixture in one phase.")
         ),
     )
     script.expect(

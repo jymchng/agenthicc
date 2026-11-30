@@ -39,7 +39,7 @@ from agenthicc.workflows.create_workflow import (
 from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
 from agenthicc.workflows.loader import load_builtin_workflows, load_python_workflows
 from agenthicc.workflows.registry import build_workflow_registry
-from tests.workflow_templates import write_package
+from tests.workflow_templates import finalize_sample_design, write_package
 
 pytestmark = pytest.mark.integration
 
@@ -200,7 +200,9 @@ def _authoring_turn(
     async def run_turn(_text: str, **kwargs: object) -> None:
         tools = _by_name(kwargs["tools"])
         if "finalize_design" in tools:
-            await _call(kwargs["tools"], "finalize_design", "draft → review", "doc_review")
+            await finalize_sample_design(
+                kwargs["tools"], phases=("draft", "review"), workflow_name="doc_review"
+            )
         elif "mark_generation_complete" in tools:
             await _call(kwargs["tools"], "write_file", "runner.py", sources.pop(0))
             await _call(
@@ -409,7 +411,9 @@ async def test_authoring_new_workflow_uses_no_design_approval(tmp_path: Path, pr
     runner = _runner(tmp_path, processor, approval_svc=approval, app=app)
 
     async def run_turn(_text: str, **kwargs: object) -> None:
-        result = await _call(kwargs["tools"], "finalize_design", "draft → review", "doc_review")
+        result = await finalize_sample_design(
+            kwargs["tools"], phases=("draft", "review"), workflow_name="doc_review"
+        )
         assert isinstance(result, dict) and result["ok"] is True
 
     runner._run_turn = run_turn  # type: ignore[method-assign]

@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — editable phase plans (PRD-272)
+
+- **The design is a phase plan.** The design phase builds it with `add_phase`, `update_phase`,
+  `remove_phase`, `set_transition`, `remove_transition` and `show_phase_plan`, and ends with
+  `finalize_design(summary, workflow_name)` (it was `finalize_design(design, workflow_name)`).
+  Every edit commits a receipt; the plan is on the run's context, so it is checkpointed and an
+  interrupted design resumes with the agreed phases. `finalize_design` is refused, naming each
+  defect, while the plan has an unknown transition target, no start phase, an unreachable phase or
+  no ending phase.
+- **The plan names the files and is checked against the code.** The finished design lists
+  `phases/<name>.py` for each phase. Validation compares the plugin's phases, order and
+  `next`/`on_reject`/`on_error` edges with the plan and reports each difference as a warning naming
+  the phase (`plan` category). `validate_workflow_cache_contract()` runs the same comparison. A
+  checkpoint written after the design phase without a plan is refused on restore.
+- **An opt-in editable work plan for generated workflows.** `agenthicc.workflows.phase_plan`
+  offers `WorkPlan` and `make_work_plan_tools` (`append_unit`, `insert_unit`, `postpone_unit`,
+  `bring_forward_unit`, `skip_unit`, `delete_unit`) with stable ids, receipts, logical deletion and
+  bounded sizes. `create_workflow` teaches it through the new `describe_work_plan_helper()` tool.
+  No tool lets a running workflow define a prompt, a tool or a capability. `goal_flow` is unchanged.
+- Not included: opening a published workflow's plan to change one phase.
+
 ### Changed — create_workflow validation has one mode, and it advises (PRD-276)
 
 - **No strictness switch.** `validate_workflow_file` lost its `strict_cache_contract` parameter.

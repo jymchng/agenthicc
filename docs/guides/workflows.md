@@ -664,7 +664,7 @@ by the generic runner after the turn.
 
 | Phase | Mode | Required handoff | On success | On rejection |
 | --- | --- | --- | --- | --- |
-| `design` | read-only | `finalize_design(design, workflow_name)` | `generate` | retry `design` |
+| `design` | read-only | build the phase plan, then `finalize_design(summary, workflow_name)` | `generate` | retry `design` |
 | `generate` | current mode | write the package, then `mark_generation_complete(summary)` | `validate` | — |
 | `validate` | read-only | `approve_workflow(summary)` or `reject_workflow(reason)` | `summarize` | `generate` |
 | `summarize` | read-only | — (single turn) | complete | — |
@@ -674,9 +674,69 @@ actually about authoring a workflow; the run then ends in the `EXITED` terminal
 state without writing anything. Terminal states are `COMPLETE`, `EXITED`, and
 `FAILED`.
 
+### The phase plan
+
+The design is not one prose string. The design phase builds a structured
+**phase plan** with tools, in the style of `goal_flow`'s receipts, and the plan
+lives on the run's context, so it is in every checkpoint and an interrupted
+design resumes with the phases already agreed.
+
+| Tool | Effect |
+| --- | --- |
+| `add_phase(name, objective, role, mode, max_turns, after, gate, notes)` | Create a phase; the first phase is the start phase |
+| `update_phase(name, ...)` | Change the fields you pass; the others keep their value |
+| `remove_phase(name, reason)` | Delete a phase and the transitions that led to it |
+| `set_transition(phase, outcome, target)` | Add an outcome of a phase, or change where it leads |
+| `remove_transition(phase, outcome)` | Delete one outcome |
+| `show_phase_plan()` | Read the plan and the defects that block `finalize_design` |
+| `finalize_design(summary, workflow_name)` | Accept the plan; `summary` is the prose design |
+
+Every edit commits a receipt with a new revision, and a refused edit returns
+`ok: false` with the `error` and a `fix`. `finalize_design` is refused while the
+plan has an unknown transition target, no start phase, an unreachable phase or
+no ending phase (every phase has a transition), and its result names each
+defect. The finished plan is rendered into the design the generation and
+validation prompts carry, with the file each phase will live in,
+`phases/<name>.py`.
+
+After generation, validation compares the plugin's phases with the plan and
+reports each difference as a warning that names the phase, in the `plan`
+category: a planned phase with no `PhaseSpec`, a `PhaseSpec` that is not in the
+plan, a different order, and a `next`, `on_reject` or `on_error` edge the plan
+gives that phase no transition for. The plan may name more outcomes than the
+plugin declares edges, because a custom runner routes tool outcomes in code. A
+checkpoint written after the design phase without a plan is refused when it is
+restored: start a new run.
+
+Editing a *published* workflow's plan is not offered yet; a change is a new
+`create_workflow` run.
+
+### Editable work plans for generated workflows
+
+A generated workflow whose phase should run once per unit of work in a list the
+executing agent may edit, as `goal_flow` does with its goals, opts in to
+`agenthicc.workflows.phase_plan` instead of hand-writing the mechanism.
+`create_workflow` teaches it through `describe_work_plan_helper()`.
+
+A `WorkPlan` is an ordered list of work units with stable ids (`u1`, `u2`).
+`make_work_plan_tools(plan)` returns `append_unit(text)`,
+`insert_unit(index, text)`, `postpone_unit(unit_id, reason)`,
+`bring_forward_unit(unit_id, reason)`, `skip_unit(unit_id, reason)` and
+`delete_unit(unit_id, reason)`. Each mutation commits a receipt with a new
+revision. Deletion is logical, and a skipped unit is never recorded as
+verified. The plan is bounded (1,000 units, 4,096 characters of text, 2,048 of
+reason, 128 receipts) and rejects, never truncates. It round-trips through
+`to_payload()` and `from_payload()` for the checkpoint, and `render()` is for the
+dynamic prompt region so an edit does not invalidate the prompt cache. The
+runner owns `next_unit()`, `start(unit_id)` and `complete(unit_id, evidence)`.
+
+Every unit runs the same phase code: no tool defines a prompt, a tool, a
+capability or a new kind of phase. `goal_flow` keeps its own implementation and
+is not a client of the helper.
+
 ### Record the design
 
-`finalize_design` records the package name, phase graph, and runner design in
+`finalize_design` records the package name, the phase plan, and runner design in
 the run's context. Safe mode brokers model entry before the workflow starts.
 When generation would replace a package outside the authored manifest, the
 runner asks for approval before touching it.
@@ -1037,7 +1097,7 @@ tool set, and a phase's agent can call only the tools in it:
 
 | Phase | Its agent can call |
 | --- | --- |
-| design | the reference tools below, the five agenthicc documentation and source tools, the two session tools, `finalize_design` and `exit_create_workflow`, the session's project and MCP tools that the mode allows, and the memory tools |
+| design | the reference tools below, the five agenthicc documentation and source tools, the two session tools, the six phase-plan tools, `finalize_design` and `exit_create_workflow`, the session's project and MCP tools that the mode allows, and the memory tools |
 | generate | the reference tools, the documentation and source tools, the two session tools, the package-scoped file tools, `validate_workflow_cache_contract` and `mark_generation_complete` |
 | validate | `read_file` on the pending package, `approve_workflow` and `reject_workflow` |
 | summarize | nothing |
