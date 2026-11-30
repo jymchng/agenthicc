@@ -729,8 +729,8 @@ built from, never a second meter. The tool result and the
   cost; if any call's cost is unknown, `cost_status` is `unavailable` and
   `cost_usd` is `null`, never `0`.
 
-It holds counts only, never prompt or result text. The panel's summary line
-shows workers and their state; it shows no cost or token total.
+It holds counts only, never prompt or result text. The panel shows the same
+figures (see [The subagent panel](#the-subagent-panel)).
 
 `timeout_s` is a finite, positive per-worker wall-clock deadline for this
 invocation and defaults to one hour. It overrides the role's
@@ -1055,11 +1055,27 @@ approvals are distinct from queued work, and the concurrency limit appears only
 when it explains queued workers:
 
 ```text
-  Subagents · 1 needs input · 1 running · 1 queued · 1/4 done · limit 2  Ctrl+O details
-  ● Explorer 1  Read src/agenthicc/background/store.py                 0:42  3.1k
-  ◆ Executor 1  Needs approval: run tests/unit/test_store.py            1:05
-  ✓ Reviewer 1  3 findings in the scheduler                            0:31
+  Subagents · 1 needs input · 1 running · 1 queued · 1/4 done · limit 2 · 5.6k tok · ~$0.071  Ctrl+O details
+  ● Explorer 1  Read src/agenthicc/background/store.py        0:42  3.1k  ~$0.039
+  ◆ Executor 1  Needs approval: run tests/unit/test_store.py   1:05  1.8k  ~$0.021
+  ✓ Reviewer 1  3 findings in the scheduler                    0:31  0.7k  cost unknown
 ```
+
+**Token and cost total.** The summary ends with the pool's tokens (input plus
+output) and cost, and each worker row ends with that worker's, when the terminal
+is 120 columns or wider. Both come from the session usage ledger, the figures the
+pool's tool result reports under `usage`, so the panel and the report cannot
+disagree. They count completed provider calls only, so a figure rises when a
+call finishes, never while one streams, and a worker's figure includes every
+attempt. Cost carries its provenance: `$0.039` is reported by the provider,
+`~$0.039` is estimated from a price table, and `cost unknown` means at least one
+completed call has no cost, so the known part is not presented as the total.
+An unknown cost is never shown as `$0`. A pool or
+worker with no completed call, and a session without a usage ledger, show
+neither tokens nor cost. When the summary does not fit, the cost goes first,
+then the tokens, before any failure or approval count. Earlier pools in the
+focused panel (`Ctrl+O`) show their total on their header, and a worker's
+transcript header shows that worker's.
 
 A worker whose provider request is being retried says so on its own row
 (`Rate limited (HTTP 429) · attempt 1 of 2`) until its next tool call or

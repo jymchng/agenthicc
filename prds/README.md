@@ -226,6 +226,7 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-18 — Parent tool parity for all subagent types](subagents-nov/SUBAGENT-18-parent-tool-parity-for-all-subagent-types.md)
 - [SUBAGENT-19 — Background session handoff with live subagents](subagents-nov/SUBAGENT-19-live-subagent-background-handoff.md)
 - [SUBAGENT-20 — Capability gaps and proposed enhancements, with evidence from five other harnesses (study)](subagents-nov/SUBAGENT-20-capability-gaps-and-enhancements.md)
+- [SUBAGENT-26 — A pool's and a worker's token and cost total in the subagent panel](subagents-nov/SUBAGENT-26-pool-token-and-cost-total-in-the-subagent-panel.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)
 

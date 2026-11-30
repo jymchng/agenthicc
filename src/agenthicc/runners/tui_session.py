@@ -4619,6 +4619,9 @@ class TUISession:
             self._subagents_root(),
             journal=conversation.journal if conversation is not None else None,
         )
+        # The ledger belongs to the event loop, so its figures are read here, not
+        # in the loading thread.
+        earlier = tuple(pool.with_usage(self._ctx.usage_ledger) for pool in earlier)
         overlays = self._workspace.overlays
         if overlays.active and not isinstance(overlays.widget, SubagentsOverlay):
             return  # an approval or another screen took the terminal meanwhile

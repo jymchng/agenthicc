@@ -6462,7 +6462,7 @@ class WorkerState:  # agenthicc.subagents.pool
     activity: str = ""        # current tool and target, pending approval, latest text, result
     started_at: float | None = None
     finished_at: float | None = None
-    tokens: int = 0
+    usage: PoolUsage = PoolUsage()  # completed ledger spend across attempts (SUBAGENT-26)
     dismissed: bool = False
     depth: int = 1
     parent_pool_id: str = ""
@@ -6478,6 +6478,7 @@ class SubagentPoolState:
     depth: int = 1
     parent_pool_id: str = ""
     lifecycles: tuple[WorkerLifecycle, ...] = ()
+    usage: PoolUsage = PoolUsage()  # completed ledger spend of the pool (SUBAGENT-26)
     done: int                  # property
     active: bool               # property: any worker unfinished
     def shown(self, now: float) -> tuple[WorkerState, ...]: ...
@@ -6552,10 +6553,20 @@ class PoolUsage:
     cost_usd: float = 0.0
     cost_status: Literal["authoritative", "estimated", "unavailable"] = "unavailable"
     total_tokens: int  # property: input + output
+    reported: bool     # property: a completed call is behind these numbers
+
+@dataclass(frozen=True, slots=True)
+class PoolUsageBreakdown:
+    pool: PoolUsage
+    workers: dict[str, PoolUsage]
+    def worker(self, task_id: str) -> PoolUsage: ...
 
 def worker_run_id(parent_run_id: str, pool_id: str, task_id: str) -> str: ...
 def pool_usage(ledger: UsageLedger | None, pool_id: str) -> PoolUsage: ...
 def worker_usage(ledger: UsageLedger | None, pool_id: str, task_id: str) -> PoolUsage: ...
+def pool_usage_breakdown(
+    ledger: UsageLedger | None, pool_id: str, task_ids: Iterable[str]
+) -> PoolUsageBreakdown: ...
 ```
 
 SUBAGENT-06 accounting reads the session usage ledger, never a second meter.
@@ -6570,7 +6581,21 @@ limited: there is no budget module (`BudgetError`, `PoolBudget`,
 
 ### PoolUsage
 
-Completed ledger spend for one pool or worker.
+Completed ledger spend for one pool or worker. `reported` is false when no
+completed call is behind it (no ledger, or nothing finished yet): a surface then
+shows no figure rather than zero.
+
+### PoolUsageBreakdown
+
+A pool's completed spend and each named worker's, from one ledger pass.
+
+### pool_usage_breakdown
+
+`pool_usage_breakdown(ledger, pool_id, task_ids)` returns what `pool_usage` and
+`worker_usage` return for the same ledger, in one pass. The pool publishes it on
+`SubagentPoolState.usage` and `WorkerState.usage` each time a call completes
+(SUBAGENT-26), so the subagent panel shows the pool's and each worker's tokens
+and cost; an unknown cost shows as `cost unknown`, never `$0`.
 
 ### worker_run_id
 
