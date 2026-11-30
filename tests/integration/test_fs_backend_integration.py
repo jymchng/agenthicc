@@ -1,15 +1,16 @@
-"""Integration tests: BackendRouter + LinuxFilesystemBackend + agent tools together.
+"""Integration tests: LinuxFilesystemBackend + agent tools together.
 
-Tests exercise real I/O through the full routing stack.
+Tests exercise real I/O through the tools' default backend.
 
 NOTE: no ``from __future__ import annotations`` — @tool() inspects real annotations.
 """
+
+import os
 
 import pytest
 
 import agenthicc.tools.fs.agent_tools as _at
 from agenthicc.tools.fs.linux import LinuxFilesystemBackend
-from agenthicc.tools.fs.router import BackendRouter
 
 pytestmark = pytest.mark.integration
 
@@ -19,43 +20,48 @@ pytestmark = pytest.mark.integration
 # ---------------------------------------------------------------------------
 
 
-def _make_router(tmp_path) -> BackendRouter:
-    return BackendRouter(LinuxFilesystemBackend(tmp_path))
+_ORIGIN = os.getcwd()
+
+
+def _enter(tmp_path) -> None:
+    """Make tmp_path the working directory: with no session policy, the tools use it as root."""
+    os.chdir(tmp_path)
+
+
+def _leave() -> None:
+    os.chdir(_ORIGIN)
 
 
 # ---------------------------------------------------------------------------
-# BackendRouter + LinuxFilesystemBackend basic roundtrip
+# LinuxFilesystemBackend basic roundtrip
 # ---------------------------------------------------------------------------
 
 
-def test_backend_router_linux_roundtrip(tmp_path):
-    """BackendRouter with LinuxFilesystemBackend supports write + read + delete."""
+def test_linux_backend_roundtrip(tmp_path):
+    """LinuxFilesystemBackend supports write + read + delete."""
     backend = LinuxFilesystemBackend(tmp_path)
-    router = BackendRouter(backend)
 
     # write
     path = str(tmp_path / "hello.txt")
     backend.write_text(path, "hello world")
     assert (tmp_path / "hello.txt").exists()
 
-    # read via router
-    resolved_backend = router.resolve(path)
-    content = resolved_backend.read_text(path)
+    content = backend.read_text(path)
     assert content == "hello world"
 
     # delete
-    resolved_backend.delete(path)
+    backend.delete(path)
     assert not (tmp_path / "hello.txt").exists()
 
 
 # ---------------------------------------------------------------------------
-# configure_router affects agent tools
+# The agent tools read and write under the working directory
 # ---------------------------------------------------------------------------
 
 
-async def test_configure_router_affects_tools(tmp_path):
-    """configure_router() + agent tool batch_write / batch_read uses the new backend."""
-    _at.configure_router(_make_router(tmp_path))
+async def test_tools_use_the_working_directory(tmp_path):
+    """batch_write / batch_read operate under the working directory."""
+    _enter(tmp_path)
     try:
         files = [
             {"path": str(tmp_path / "r1.txt"), "content": "first"},
@@ -71,7 +77,7 @@ async def test_configure_router_affects_tools(tmp_path):
         assert "first" in contents
         assert "second" in contents
     finally:
-        _at._router = None
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -81,7 +87,7 @@ async def test_configure_router_affects_tools(tmp_path):
 
 async def test_batch_write_then_grep_files(tmp_path):
     """Writing 3 Python files and then grep_files finds the correct pattern."""
-    _at.configure_router(_make_router(tmp_path))
+    _enter(tmp_path)
     try:
         files = [
             {"path": str(tmp_path / "alpha.py"), "content": "class Alpha:\n    pass\n"},
@@ -95,7 +101,7 @@ async def test_batch_write_then_grep_files(tmp_path):
         assert result["total_matches"] == 1
         assert "helper" in result["matches"][0]["line"]
     finally:
-        _at._router = None
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +111,7 @@ async def test_batch_write_then_grep_files(tmp_path):
 
 async def test_apply_diff_integration(tmp_path):
     """Full realistic diff with multiple context lines applies cleanly."""
-    _at.configure_router(_make_router(tmp_path))
+    _enter(tmp_path)
     try:
         original = (
             "import os\n"
@@ -127,7 +133,7 @@ async def test_apply_diff_integration(tmp_path):
         assert "hello world" in f.read_text()
         assert "print('hello')\n" not in f.read_text()
     finally:
-        _at._router = None
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +143,7 @@ async def test_apply_diff_integration(tmp_path):
 
 async def test_checksum_verify_after_write(tmp_path):
     """SHA-256 of a file changes after its content is replaced."""
-    _at.configure_router(_make_router(tmp_path))
+    _enter(tmp_path)
     try:
         f = tmp_path / "data.bin"
         f.write_bytes(b"version one")
@@ -152,7 +158,7 @@ async def test_checksum_verify_after_write(tmp_path):
 
         assert digest_v1 != digest_v2
     finally:
-        _at._router = None
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +186,7 @@ def test_linux_backend_grep_multi_file(tmp_path):
 
 async def test_batch_move_roundtrip(tmp_path):
     """batch_move 5 files: all sources disappear and all destinations appear."""
-    _at.configure_router(_make_router(tmp_path))
+    _enter(tmp_path)
     try:
         src_dir = tmp_path / "src"
         dst_dir = tmp_path / "dst"
@@ -206,4 +212,4 @@ async def test_batch_move_roundtrip(tmp_path):
             assert not (src_dir / n).exists(), f"source {n} should be gone"
             assert (dst_dir / n).exists(), f"destination {n} should exist"
     finally:
-        _at._router = None
+        _leave()

@@ -1045,14 +1045,6 @@ class BackgroundStore:
         with self._index_lock:
             return self._index.count(query_filter)
 
-    def change_token(self) -> tuple[int, int, int, int]:
-        """Return the current index generation/change token."""
-
-        self._sync()
-        with self._index_lock:
-            fingerprint = self._applied or self._events_fingerprint()
-            return (fingerprint[0], fingerprint[1], fingerprint[2], self._applied_sequence)
-
     def close(self) -> None:
         """Close this store's index connection."""
 

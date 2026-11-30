@@ -129,13 +129,6 @@ def _save_index_unlocked(data: dict[str, dict[str, object]]) -> None:
     )
 
 
-def _save_index(data: dict[str, dict[str, object]]) -> None:
-    """Persist the index under its short cross-process critical section."""
-
-    with _index_guard():
-        _save_index_unlocked(data)
-
-
 def _mutate_index(
     mutator: Callable[[dict[str, dict[str, object]]], None],
 ) -> dict[str, dict[str, object]]:

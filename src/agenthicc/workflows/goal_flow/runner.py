@@ -448,10 +448,6 @@ class GoalContext:
                 return index, record
         return None
 
-    def unresolved_records(self) -> list[GoalRecord]:
-        """Return pending, active, and postponed records in list order."""
-        return [record for record in self.goal_records if record.status.is_unresolved]
-
     def goal_list_text(self) -> str:
         """Render the ordered goal list for dynamic phase context."""
         return "\n".join(
