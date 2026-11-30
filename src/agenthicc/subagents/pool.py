@@ -664,6 +664,28 @@ def _worker_context_window(
     return _context_window_for(model)
 
 
+def _worker_memory_tokens(
+    spec: SubagentTypeSpec,
+    *,
+    default_context: int | None,
+    context_window: int,
+    execution_settings: "ExecutionSettings | None",
+) -> int:
+    """The token budget of a worker's short-term memory (SUBAGENT-22).
+
+    A role's ``context``, else ``subagents.default_context``, else the model's
+    usable window: its context window less the reply the worker may write and
+    the head-room the main session also keeps. An explicit budget is clamped
+    to the window.
+    """
+    requested = spec.context if spec.context is not None else default_context
+    if requested is not None:
+        return min(max(1, requested), context_window)
+    from agenthicc.config import usable_context_budget
+
+    return usable_context_budget(context_window, _worker_output_tokens(execution_settings))
+
+
 def _worker_output_tokens(execution_settings: "ExecutionSettings | None") -> int:
     """The output tokens a worker may write in one reply: the main agent's."""
     from agenthicc.config import _DEFAULT_MAX_OUTPUT_TOKENS
@@ -1467,14 +1489,12 @@ class SubagentWorker:
             )
         self._execution_settings = execution_settings
         self._context_window = _worker_context_window(self._model_id, execution_settings)
-        requested_context = (
-            spec.context
-            if spec.context is not None
-            else default_context
-            if default_context is not None
-            else 8_000
+        self._memory_tokens = _worker_memory_tokens(
+            spec,
+            default_context=default_context,
+            context_window=self._context_window,
+            execution_settings=execution_settings,
         )
-        self._memory_tokens = min(max(1, requested_context), self._context_window)
         self._default_effort = default_effort
         self._call_effort = call_effort
         self._effective_effort = _worker_effort(

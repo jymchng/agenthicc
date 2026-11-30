@@ -110,9 +110,10 @@ class SubagentTypeSpec:
 
     A role is not a separate conversation participant with access to the
     parent's transcript.  The worker gets a fresh memory sized from ``context``
-    (or the legacy 8,000-token default) and receives task-specific context from
-    ``spawn_subagents``. ``allowed_tools`` is a ceiling that is applied after
-    the parent phase and mode have filtered the session tool list.
+    (or, without one, the model's usable context window) and receives
+    task-specific context from ``spawn_subagents``. ``allowed_tools`` is a
+    ceiling that is applied after the parent phase and mode have filtered the
+    session tool list.
     """
 
     name: str

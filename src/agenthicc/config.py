@@ -142,6 +142,18 @@ _CONTEXT_WINDOWS: dict[str, int] = {
 }
 
 
+def usable_context_budget(window: int, max_output_tokens: int) -> int:
+    """Input tokens a request may hold: *window* minus the reply and head-room.
+
+    ``window − completion reservation − head-room`` with the head-room
+    ``max(4_000, window // 25)``, the formula of lauren-ai's
+    ``AgentConfig.usable_context_budget``. The session's live window and a
+    subagent worker's default memory share this one definition.
+    """
+    reserve = max(_CONTEXT_RESERVE_MIN, window // 25)
+    return max(1, window - max(1, max_output_tokens) - reserve)
+
+
 def _context_window_for(model: str, *, default: int = _DEFAULT_CONTEXT_WINDOW) -> int:
     """Resolve a model context window through lauren-ai when available.
 
@@ -1263,10 +1275,7 @@ class ExecutionSettings:
         :return: Usable input-token budget for the live conversation window.
         :rtype: int
         """
-        window = self.effective_context_window()
-        reserve = max(_CONTEXT_RESERVE_MIN, window // 25)
-        completion = max(1, self.max_output_tokens)
-        return max(1, window - completion - reserve)
+        return usable_context_budget(self.effective_context_window(), self.max_output_tokens)
 
 
 @dataclass(frozen=True)
@@ -1310,6 +1319,7 @@ class SubagentSettings:
 
     default_model: str = ""
     default_effort: str = ""
+    #: A worker's memory budget in tokens; ``None`` is the model's usable window.
     default_context: int | None = None
     allowed_models: tuple[str, ...] | None = None
     allow_call_overrides: bool = False

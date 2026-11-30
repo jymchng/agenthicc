@@ -7217,7 +7217,8 @@ subagent result; `permissions` narrows subagent tool, capability, approval, and
 workspace access. For subagent definitions, blank `model` uses the configured
 `subagents.default_model` or parent model; `model: inherit` selects the parent
 explicitly. `effort` and `context` inherit operator defaults before provider
-effort and the legacy 8,000-token context budget, respectively.
+effort and the model's usable context window (its window less the worker's
+reply allowance and head-room), respectively.
 
 ### DefinitionError
 

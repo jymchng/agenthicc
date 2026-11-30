@@ -527,13 +527,20 @@ Limits to know about:
 ## Memory and provider calls
 
 Each worker gets fresh `ShortTermMemory` sized by the effective context budget.
+Without a type or operator budget that is the model's usable window, not a small
+fixed number, so a long worker keeps its history instead of dropping it after a
+few thousand tokens. The cost is that a worker's later provider calls can carry
+far more input than before; set `subagents.default_context` (or a type's
+`context:`) to cap it. A worker's history is not summarised: past the budget the
+oldest messages leave the window, and lauren-ai's pre-send guard truncates a
+request that would still exceed the model's window.
 The routing precedence is:
 
 | Setting | Precedence (highest first) | Default / special case |
 |---|---|---|
 | Model | Enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
 | Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
-| Context | Type `context:` → `subagents.default_context` → legacy default | Defaults to 8,000 tokens; the selected model's window clamps larger budgets |
+| Context | Type `context:` → `subagents.default_context` → the model's usable window | Defaults to the selected model's context window less the reply the worker may write and head-room (`window − max_output_tokens − max(4000, window ÷ 25)`, the main session's live-window formula); an explicit budget is clamped to the window |
 
 `[memory.context_windows]` supplies model-specific windows and a fallback for
 unknown model IDs. The worker's `AgentConfig` receives that context window as a

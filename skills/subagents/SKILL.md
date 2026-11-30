@@ -144,8 +144,9 @@ and are worth internalising:
 - Workers do **not** receive the parent's message history.
 - The task description arrives as a new user message; `context` is folded into
   the role system prompt.
-- Each worker gets a fresh short-term memory window (`SubagentTypeSpec` describes
-  it as 8,000 tokens).
+- Each worker gets a fresh short-term memory window: the type's `context`, else
+  `subagents.default_context`, else the model's usable window (its context window
+  less the reply and head-room), clamped to the window.
 - The aggregate is the **only** value returned to the parent turn.
 
 Two consequences follow. First, a worker cannot know what the parent just read,

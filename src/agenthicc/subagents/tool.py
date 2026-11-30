@@ -220,6 +220,7 @@ def make_spawn_subagents_tool(
         SubagentTask,
         _validate_timeout_s,
         _worker_context_window,
+        _worker_memory_tokens,
         _worker_effort,
         _worker_model,
     )
@@ -585,12 +586,11 @@ def make_spawn_subagents_tool(
                 call_model=call_model,
             )
             context_window = _worker_context_window(worker_model, execution_settings)
-            requested_context = (
-                spec.context
-                if spec.context is not None
-                else _settings.default_context
-                if _settings.default_context is not None
-                else 8_000
+            memory_tokens = _worker_memory_tokens(
+                spec,
+                default_context=_settings.default_context,
+                context_window=context_window,
+                execution_settings=execution_settings,
             )
             tier = resolve_depth_tier(_settings, pool_depth, agent_type)
             surface = _surface(agent_type, spawn_selection)
@@ -604,7 +604,7 @@ def make_spawn_subagents_tool(
                     call_effort=call_effort,
                     provider_options=provider_options or {},
                 ),
-                "context": min(max(1, requested_context), context_window),
+                "context": memory_tokens,
                 "context_window": context_window,
                 "output_schema": spec.output_schema,
                 "tools": sorted(map(tool_name, tools)),

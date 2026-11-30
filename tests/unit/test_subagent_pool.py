@@ -778,7 +778,7 @@ class TestSubagentWorkerRouting:
         )
         assert "model 'model-b' is not allowed" in inherited_outside_tier._model_error
 
-    async def test_defaults_inherit_parent_model_and_legacy_memory_budget(
+    async def test_defaults_inherit_parent_model_and_usable_window_memory_budget(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -802,12 +802,78 @@ class TestSubagentWorkerRouting:
         captured = await self._run_with_capture(monkeypatch, worker)
 
         assert captured["model"] == "parent-model"
-        assert captured["memory"]._max_tokens == 8_000
-        assert captured["config"].memory_window_tokens == 8_000
+        # SUBAGENT-22: no role or operator budget means the model's usable window,
+        # the library window (200,000) less the reply (32,768) and head-room (8,000).
+        assert captured["memory"]._max_tokens == 159_232
+        assert captured["config"].memory_window_tokens == 159_232
+        assert captured["config"].context_window == 200_000
         assert captured["config"].request_options.provider == {
             "reasoning_effort": "medium",
             "custom_option": "preserved",
         }
+
+    async def test_default_memory_follows_the_models_window_and_the_sessions_reply_size(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from agenthicc.config import ExecutionSettings
+        from agenthicc.subagents.pool import SubagentWorker
+
+        settings = ExecutionSettings(
+            context_windows={"big-model": 1_000_000}, max_output_tokens=64_000
+        )
+        worker = SubagentWorker(
+            task=SubagentTask("t1", "explorer", "inspect"),
+            spec=DEFAULT_REGISTRY.get("explorer"),
+            index=1,
+            parent_runner=SimpleNamespace(_transport=object()),
+            parent_model="big-model",
+            tool_surface=ToolSurface(0, tuple([])),
+            execution_settings=settings,
+        )
+
+        captured = await self._run_with_capture(monkeypatch, worker)
+
+        # window 1,000,000 less the 64,000-token reply and 40,000 head-room (window // 25),
+        # the same figure the main session's live window uses.
+        expected = 1_000_000 - 64_000 - 40_000
+        assert settings.effective_usable_budget() == expected
+        assert captured["memory"]._max_tokens == expected
+        assert captured["config"].memory_window_tokens == expected
+
+    async def test_a_roles_own_context_beats_the_operator_default_and_is_clamped(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from agenthicc.config import ExecutionSettings
+        from agenthicc.subagents.pool import SubagentWorker
+
+        settings = ExecutionSettings(context_windows={"small-model": 10_000})
+
+        async def memory_for(spec_context: int | None, default_context: int | None) -> int:
+            spec = SubagentTypeSpec(
+                name="sized",
+                allowed_tools=frozenset(),
+                system_prompt="",
+                context=spec_context,
+            )
+            worker = SubagentWorker(
+                task=SubagentTask("t1", "sized", "inspect"),
+                spec=spec,
+                index=1,
+                parent_runner=SimpleNamespace(_transport=object()),
+                parent_model="small-model",
+                tool_surface=ToolSurface(0, tuple([])),
+                default_context=default_context,
+                execution_settings=settings,
+            )
+            captured = await self._run_with_capture(monkeypatch, worker)
+            return int(captured["memory"]._max_tokens)  # type: ignore[attr-defined]
+
+        assert await memory_for(3_000, 6_000) == 3_000
+        assert await memory_for(None, 6_000) == 6_000
+        assert await memory_for(50_000, None) == 10_000  # clamped to the model's window
+        assert await memory_for(None, 50_000) == 10_000
 
     async def test_operator_routing_defaults_and_explicit_model_inherit(
         self,

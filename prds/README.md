@@ -227,6 +227,7 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-19 — Background session handoff with live subagents](subagents-nov/SUBAGENT-19-live-subagent-background-handoff.md)
 - [SUBAGENT-20 — Capability gaps and proposed enhancements, with evidence from five other harnesses (study)](subagents-nov/SUBAGENT-20-capability-gaps-and-enhancements.md)
 - [SUBAGENT-21 — A role's own timeout applies when a spawn call gives none](subagents-nov/SUBAGENT-21-role-timeout-when-a-spawn-gives-none.md)
+- [SUBAGENT-22 — A worker's default context is the model's usable window](subagents-nov/SUBAGENT-22-default-worker-context-is-the-models-usable-window.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)
 
