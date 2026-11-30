@@ -205,8 +205,10 @@ The other files still load when one is skipped.
 
 ### Freshness
 
-The files are read at the start of each turn (up to three small reads, on a
-worker thread). A file edited during a session, `/init write` for example,
+The files are read at the start of each turn (up to three reads of at most
+`max_chars * 4` bytes, synchronously: a hop to a thread would add a suspension
+point before every turn, and parallel workflow phases are sensitive to the order
+their turns interleave in). A file edited during a session, `/init write` for example,
 reaches the model from the next turn; until it changes the bytes are the same,
 so nothing else invalidates the cache.
 

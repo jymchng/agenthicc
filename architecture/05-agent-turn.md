@@ -25,7 +25,7 @@ runner, the background worker and every workflow runner.
    never stays pending after an exception.
 
 Before step 1, `AgentTurnRunner.run` reads the project instruction files
-(`project_instructions.py`, SUBAGENT-32) on a worker thread and binds the block
+(`project_instructions.py`, SUBAGENT-32) and binds the block
 for the whole turn. `_build_agent` appends it to the stable base of the system
 prompt, after the base prompt and MCP server instructions and before anything a
 workflow phase adds, so it is the same bytes in every request of the turn.

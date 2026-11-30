@@ -1150,7 +1150,7 @@ class AgentTurnRunner:
         from agenthicc.skills.tools import bind_skill_use
 
         ctx = self._ctx
-        instructions = await asyncio.to_thread(self._load_project_instructions)
+        instructions = self._load_project_instructions()
         workspace_access = ctx.workspace_access
         if workspace_access is None:
             from agenthicc.tools.workspace_access import current_workspace_access
