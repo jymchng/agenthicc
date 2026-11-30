@@ -113,6 +113,13 @@ sees the notice without a tool call.
 > Decisions below that say otherwise (only the unscoped source carries them)
 > describe 1.1.0.
 
+> **Extended to background workers by
+> [COMM-06](COMM-06-idle-worker-wakes-on-terminal-completion.md).** A detached
+> worker used to stop its terminals when its agent's turn ended, so there was no
+> process to notify. It now stays alive, idle, for the agent's one-shot terminals
+> and wakes the agent with this notice, through the source, message id and wake
+> described here.
+
 ## What shipped (1.1.0)
 
 | Piece | Where |

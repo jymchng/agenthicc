@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from agenthicc.memory.journaled import JournaledShortTermMemory
@@ -19,8 +18,8 @@ from agenthicc.runners.prompt_contract import tool_name
 from agenthicc.subagents.delivery import (
     JournalNoticeSource,
     PendingNotice,
-    WAKE_TURN_PREFIX,
     deliver_notices,
+    wake_turn_key,
 )
 from agenthicc.subagents.phase import PhaseOwner, PhasePools, bind_phase_pools
 from agenthicc.workflows.plugin import is_phase_transition_tool
@@ -118,8 +117,7 @@ class PhaseSubagentHost:
                             status.set("")
                         await run_turn(queued, None)
                     elif notices:
-                        ids = "\n".join(notice.message_id for notice in notices)
-                        key = WAKE_TURN_PREFIX + sha256(ids.encode()).hexdigest()
+                        key = wake_turn_key(notice.message_id for notice in notices)
                         await run_turn(notices[0].text, key)
                     else:
                         try:
