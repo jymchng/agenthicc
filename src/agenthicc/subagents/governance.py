@@ -39,6 +39,48 @@ def resolve_depth_tier(
     return ResolvedDepthTier(allowed_tools, allowed_models)
 
 
+def remaining_depth(depth: int, max_depth: int) -> int:
+    """Nesting levels a worker at *depth* has left under *max_depth*, never negative."""
+    return max(0, max_depth - depth)
+
+
+def depth_limit_message(depth: int, max_depth: int) -> str:
+    """The refusal for a pool deeper than *max_depth*, naming the levels left (none)."""
+    return (
+        f"Subagent depth limit exceeded: current depth {depth}, limit {max_depth}. "
+        "Remaining nesting levels: 0. "
+        "Increase subagents.max_depth to allow nested pools."
+    )
+
+
+def nesting_notice(depth: int, max_depth: int, *, can_spawn: bool) -> str:
+    """The system-prompt section telling a worker how much nesting it has left.
+
+    *can_spawn* is whether the worker was actually given ``spawn_subagents``, so
+    the text states what it has, not what the configuration might allow.
+    """
+    left = remaining_depth(depth, max_depth)
+    head = (
+        f"\n\n## NESTING DEPTH\nYou are a subagent at depth {depth} of at most {max_depth}. "
+        f"You have {left} nesting level{'' if left == 1 else 's'} left"
+    )
+    if can_spawn:
+        return (
+            f"{head}. spawn_subagents is available to you: a pool you start runs at depth "
+            f"{depth + 1}, and its workers have {max(0, left - 1)} left. A worker with 0 left "
+            "cannot start subagents, so give such work a self-contained task."
+        )
+    if left == 0:
+        return (
+            f"{head}: you cannot start subagents and spawn_subagents is not available to "
+            "you. Do the work with your own tools."
+        )
+    return (
+        f"{head}, but spawn_subagents is not available to you in this role or mode. "
+        "Do the work with your own tools."
+    )
+
+
 def expand_tool_allowlist(
     declared: frozenset[str] | None, registry: ToolRegistry | None
 ) -> frozenset[str] | None:

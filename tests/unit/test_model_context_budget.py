@@ -170,3 +170,25 @@ class TestLoadConfig:
         )
         assert cfg.execution.context_windows == {}
         assert cfg.execution.effective_context_window() == 128_000
+
+
+class TestUsableContextBudget:
+    """The one formula the session window and a subagent worker's default share."""
+
+    def test_window_less_reply_less_headroom(self) -> None:
+        from agenthicc.config import usable_context_budget
+
+        assert usable_context_budget(200_000, 32_768) == 200_000 - 32_768 - 8_000
+        assert usable_context_budget(1_000_000, 64_000) == 1_000_000 - 64_000 - 40_000
+
+    def test_headroom_has_a_floor_and_the_budget_a_minimum_of_one(self) -> None:
+        from agenthicc.config import usable_context_budget
+
+        assert usable_context_budget(50_000, 1_000) == 50_000 - 1_000 - 4_000
+        assert usable_context_budget(2_000, 32_768) == 1
+
+    def test_the_session_budget_is_that_formula(self) -> None:
+        from agenthicc.config import usable_context_budget
+
+        e = _exec("m", m=300_000)
+        assert e.effective_usable_budget() == usable_context_budget(300_000, e.max_output_tokens)

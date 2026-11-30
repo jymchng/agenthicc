@@ -1029,6 +1029,7 @@ async def test_synthetic_delegating_type_cannot_spawn_past_max_depth() -> None:
     assert result["depth"] == 2
     assert result["parent_pool_id"] == "root-pool"
     assert "current depth 2, limit 1" in result["error"]
+    assert "Remaining nesting levels: 0" in result["error"]
     assert "subagents.max_depth" in result["error"]
 
 
