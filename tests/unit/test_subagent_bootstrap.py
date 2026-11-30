@@ -107,6 +107,61 @@ async def test_listed_ignored_files_are_copied_and_unlisted_ones_are_not(
     assert _worktrees(repo) == [str(repo)]  # the copies leave with the worktree
 
 
+async def test_a_later_prepare_prepares_only_its_own_worktrees(repo: Path, tmp_path: Path) -> None:
+    """A dependent's worktree is cut later (SUBAGENT-29) and prepared like the first ones."""
+    _include(repo, ".env")
+    isolation = _isolation(repo, tmp_path)
+
+    first = await isolation.prepare(["impl"])
+    (first["impl"].path / ".env").write_text("TOKEN=changed-by-the-worker\n")
+    late = await isolation.prepare(["check"])
+
+    assert late["check"].included == (".env",)
+    assert (late["check"].path / ".env").read_text() == "TOKEN=abc\n"
+    assert (first["impl"].path / ".env").read_text() == "TOKEN=changed-by-the-worker\n"
+    await isolation.cleanup(frozenset())
+
+
+@needs_bwrap
+async def test_a_later_prepare_runs_setup_in_the_new_worktree_only(
+    repo: Path, tmp_path: Path
+) -> None:
+    counted = _MANIFEST.replace("echo installed > built.txt", "echo run >> setup-runs.txt")
+    _manifest(repo, counted)
+    _trust(tmp_path, repo)
+    isolation = _isolation(repo, tmp_path)
+
+    first = await isolation.prepare(["impl"])
+    late = await isolation.prepare(["check"])
+
+    assert (first["impl"].path / "setup-runs.txt").read_text() == "run\n"
+    assert (late["check"].path / "setup-runs.txt").read_text() == "run\n"
+    assert late["check"].setup_ran is True
+    await isolation.cleanup(frozenset())
+
+
+@needs_bwrap
+async def test_a_failing_later_setup_removes_only_the_worktrees_that_call_made(
+    repo: Path, tmp_path: Path
+) -> None:
+    _manifest(repo)
+    _trust(tmp_path, repo)
+    isolation = _isolation(repo, tmp_path)
+    first = await isolation.prepare(["impl"])
+    (repo / ".agenthicc" / "environment.toml").write_text(
+        _MANIFEST.replace("echo installed > built.txt", "exit 3")
+    )
+    _git(repo, "add", "-f", ".agenthicc/environment.toml")
+    _git(repo, "commit", "-q", "-m", "break setup")
+    _trust(tmp_path, repo)
+
+    with pytest.raises(IsolationError, match="failed"):
+        await isolation.prepare(["check"])
+
+    assert _worktrees(repo) == [str(repo), str(first["impl"].root)]
+    await isolation.cleanup(frozenset())
+
+
 async def test_a_copied_file_is_never_harvested_or_applied_back(repo: Path, tmp_path: Path) -> None:
     _include(repo, ".env")
     isolation = _isolation(repo, tmp_path)

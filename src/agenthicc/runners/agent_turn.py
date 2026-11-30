@@ -1898,6 +1898,7 @@ class AgentTurnRunner:
         if ctx.runner is not None and not workflow_worker:
             from agenthicc.runners.retry import RetryConfig
             from agenthicc.subagents.policy import SubagentExecutionPolicy
+            from agenthicc.subagents.providers import ProviderRouter
             from agenthicc.subagents.tool import SubagentToolSelection, make_spawn_subagents_tool
 
             _ec = _execution(ctx.exec_cfg)
@@ -1970,6 +1971,15 @@ class AgentTurnRunner:
                             resolved_models.add(_resolved or _model_reference)
                         _allowed_models = frozenset(resolved_models)
             subagent_journal = getattr(ctx.session_memory, "journal", None)
+            provider_router: ProviderRouter | None = None
+            if _agent_config is not None and _subagent_settings is not None:
+                if _subagent_settings.provider_profiles:
+                    # SUBAGENT-30: only profiles the operator listed; built once per turn.
+                    provider_router = ProviderRouter(
+                        _agent_config,
+                        _subagent_settings.provider_profiles,
+                        conversation_id=ctx.conversation_id,
+                    )
             spawn_tool = make_spawn_subagents_tool(
                 parent_runner=ctx.runner,
                 parent_model=self._model_id,
@@ -1991,6 +2001,7 @@ class AgentTurnRunner:
                 subagent_settings=_subagent_settings,
                 default_model=_default_model,
                 allowed_models=_allowed_models,
+                provider_router=provider_router,
             )
             registry.register(spawn_tool, source="builtin")
             session_controls.append(spawn_tool)

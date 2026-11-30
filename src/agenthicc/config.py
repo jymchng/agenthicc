@@ -1323,6 +1323,10 @@ class SubagentSettings:
     default_context: int | None = None
     allowed_models: tuple[str, ...] | None = None
     allow_call_overrides: bool = False
+    #: Saved ``[providers.NAME]`` profiles a task may run its worker on
+    #: (SUBAGENT-30). Empty, the default, keeps every worker on the session
+    #: provider and removes ``provider`` from the task schema.
+    provider_profiles: tuple[str, ...] = ()
     max_depth: int = 1
     max_tasks: int = 64
     max_concurrent: int = 16
@@ -1379,6 +1383,12 @@ class SubagentSettings:
                 raise ValueError("subagents.allowed_models must contain model identifiers")
             if len(set(self.allowed_models)) != len(self.allowed_models):
                 raise ValueError("subagents.allowed_models must not contain duplicates")
+        if any(
+            not isinstance(name, str) or not name.strip() for name in self.provider_profiles
+        ) or len(set(self.provider_profiles)) != len(self.provider_profiles):
+            raise ValueError(
+                "subagents.provider_profiles must be a list of unique provider profile names"
+            )
         for name, value, maximum in (
             ("max_depth", self.max_depth, 32),
             ("max_tasks", self.max_tasks, 100_000),
@@ -2221,6 +2231,7 @@ class AgenthiccConfig:
                 "default_context": self.subagents.default_context,
                 "allowed_models": list(self.subagents.allowed_models or ()),
                 "allow_call_overrides": self.subagents.allow_call_overrides,
+                "provider_profiles": list(self.subagents.provider_profiles),
                 "max_depth": self.subagents.max_depth,
                 "max_tasks": self.subagents.max_tasks,
                 "max_concurrent": self.subagents.max_concurrent,
@@ -2951,6 +2962,13 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
     if not isinstance(allow_call_overrides, bool):
         raise ValueError("subagents.allow_call_overrides must be boolean")
 
+    raw_provider_profiles = subagent_data.get("provider_profiles", [])
+    if not isinstance(raw_provider_profiles, (list, tuple)) or not all(
+        isinstance(name, str) and name.strip() for name in raw_provider_profiles
+    ):
+        raise ValueError("subagents.provider_profiles must be a list of provider profile names")
+    provider_profiles = tuple(name.strip() for name in raw_provider_profiles)
+
     def governance_int(name: str, default: int) -> int:
         value = subagent_data.get(name, default)
         if isinstance(value, bool) or not isinstance(value, int):
@@ -3060,6 +3078,7 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         default_context=default_context,
         allowed_models=allowed_models,
         allow_call_overrides=allow_call_overrides,
+        provider_profiles=provider_profiles,
         max_depth=governance_int("max_depth", 1),
         max_tasks=governance_int("max_tasks", 64),
         max_concurrent=governance_int("max_concurrent", 16),
@@ -3101,6 +3120,12 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         if not isinstance(params, Mapping):
             raise ValueError(f"providers.{name} must be a TOML table")
         providers[str(name)] = ProviderProfile.from_mapping(str(name), params)
+    for profile_name in subagents.provider_profiles:
+        if profile_name not in providers:
+            raise ValueError(
+                f"subagents.provider_profiles names {profile_name!r}, which is not a "
+                "[providers] profile"
+            )
 
     return AgenthiccConfig(
         execution=execution,

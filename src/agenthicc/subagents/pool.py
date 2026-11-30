@@ -28,6 +28,7 @@ and kernel ``EventProcessor`` boundaries.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import os
@@ -52,6 +53,11 @@ from agenthicc.result_contracts import (
 )
 from agenthicc.security import AgentCapabilityScope
 from agenthicc.subagents.communication import AgentMessageBroker, make_child_communication_tools
+from agenthicc.subagents.dependencies import (
+    DependencyOutcome,
+    render_dependency_results,
+    validate_dependencies,
+)
 from agenthicc.subagents.governance import (
     depth_limit_message,
     expand_tool_allowlist,
@@ -64,6 +70,7 @@ from agenthicc.subagents.policy import (
     child_workspace_access,
     restrict_workspace_scope,
 )
+from agenthicc.subagents.providers import ProviderRefusal, ProviderRoute
 from agenthicc.subagents.usage import (
     PoolUsage,
     pool_usage,
@@ -86,6 +93,7 @@ from agenthicc.tools.base import ToolLike, tool_name
 from agenthicc.tools.surface import ToolSurface
 
 if TYPE_CHECKING:
+    from agenthicc.subagents.providers import ProviderRouter
     from agenthicc.workflows.stack_tools import WorkflowToolScope
     from agenthicc.plugins.authored_types import PublishedArtifact
     from agenthicc.runners.workflow_stack import WorkflowReturn
@@ -538,6 +546,19 @@ class SubagentTask:
     context: str = ""
     workflow: WorkflowTaskSelection | None = None
     workflow_refusal: WorkflowTaskRefusal | None = None
+    #: This task's own model, already validated by ``spawn_subagents`` against the
+    #: session provider and ``subagents.allowed_models`` (SUBAGENT-28). ``None``
+    #: leaves the role's, the operator's and the parent's choice in force.
+    model: str | None = None
+    #: This task's own reasoning effort, from the ``agenthicc.effort`` ladder.
+    effort: str | None = None
+    #: IDs of the tasks of this pool that must succeed before this one starts
+    #: (SUBAGENT-29). Their results become this task's context.
+    depends_on: tuple[str, ...] = ()
+    #: A saved ``[providers.NAME]`` profile this task's worker runs on instead of
+    #: the session provider (SUBAGENT-30). Admission has checked it against
+    #: ``subagents.provider_profiles``; the task never carries a credential.
+    provider: str | None = None
 
 
 class _EvidenceFields(TypedDict):
@@ -674,11 +695,19 @@ def _worker_model(
     *,
     parent_model: str,
     default_model: str,
-    call_model: str | None,
+    task_model: str | None,
+    route_model: str | None = None,
 ) -> str:
-    """Resolve one worker model without silently falling back from explicit choices."""
-    if call_model is not None:
-        return call_model
+    """Resolve one worker model without silently falling back from explicit choices.
+
+    On another provider's profile (*route_model*) the role's, the operator's and
+    the parent's models are the session provider's, so they are never used: the
+    task's model, else the profile's own.
+    """
+    if route_model is not None:
+        return task_model or route_model
+    if task_model is not None:
+        return task_model
     if spec.model.casefold() == "inherit":
         return parent_model
     if spec.model:
@@ -690,15 +719,21 @@ def _worker_effort(
     spec: SubagentTypeSpec,
     *,
     default_effort: str,
-    call_effort: str | None,
+    task_effort: str | None,
     provider_options: Mapping[str, object],
+    routed: bool = False,
 ) -> str:
-    """Resolve type, operator, then inherited provider reasoning effort."""
-    if call_effort is not None:
-        return call_effort
-    if spec.effort:
+    """Resolve task, type, operator, then inherited provider reasoning effort.
+
+    A *routed* worker (another provider's profile) skips the role's and the
+    operator's effort: those are values for the session provider. It takes the
+    task's, else the profile's own ``reasoning_effort``.
+    """
+    if task_effort is not None:
+        return task_effort
+    if spec.effort and not routed:
         return spec.effort
-    if default_effort:
+    if default_effort and not routed:
         return default_effort
     request_options = provider_options.get("request_options")
     try:
@@ -1366,8 +1401,6 @@ class SubagentWorker:
         default_model: str = "",
         default_effort: str = "",
         default_context: int | None = None,
-        call_model: str | None = None,
-        call_effort: str | None = None,
         execution_settings: "ExecutionSettings | None" = None,
         allowed_models: frozenset[str] | None = None,
         depth: int = 1,
@@ -1384,18 +1417,42 @@ class SubagentWorker:
         conv_store: ConversationStore | None = None,
         conversation_journal: "ConversationJournal | None" = None,
         subagent_registry: SubagentTypeRegistry | None = None,
+        provider_router: "ProviderRouter | None" = None,
     ) -> None:
         self._task = task
         self._spec = spec
         self._index = index
         self._parent_runner = parent_runner
         self._parent_model = parent_model
+        self._provider_router = provider_router
+        #: The profile this worker runs on, or ``None`` for the session provider.
+        self._route: ProviderRoute | None = None
+        #: Why the named profile cannot be used, as ``"<code>: <message>"``.
+        self._route_error = ""
+        if task.provider is not None:
+            if provider_router is None:
+                self._route_error = (
+                    "provider_not_allowed: provider routing is not configured "
+                    "(subagents.provider_profiles)"
+                )
+            else:
+                routed = provider_router.route(task.provider)
+                if isinstance(routed, ProviderRefusal):
+                    self._route_error = f"{routed.code}: {routed.message}"
+                else:
+                    self._route = routed
+        route = self._route
         self._model_id = _worker_model(
             spec,
             parent_model=parent_model,
             default_model=default_model,
-            call_model=call_model,
+            task_model=task.model,
+            route_model=route.model if route is not None else None,
         )
+        if route is not None:
+            execution_settings = route.execution
+            provider = route.provider
+            provider_options = route.provider_options()
         self._provider = provider
         self._default_model = default_model
         self._depth = depth
@@ -1427,10 +1484,12 @@ class SubagentWorker:
             )
         self._allowed_models = effective_allowed_models
         self._model_error = ""
-        explicit_model = (
-            call_model is not None
-            or (spec.model and spec.model.casefold() != "inherit")
-            or bool(default_model and not spec.model)
+        explicit_model = task.model is not None or (
+            route is None
+            and (
+                (spec.model and spec.model.casefold() != "inherit")
+                or bool(default_model and not spec.model)
+            )
         )
         depth_model_restricted = (
             self._depth_tier is not None and self._depth_tier.allowed_models is not None
@@ -1452,18 +1511,20 @@ class SubagentWorker:
             execution_settings=execution_settings,
         )
         self._default_effort = default_effort
-        self._call_effort = call_effort
         self._effective_effort = _worker_effort(
             spec,
             default_effort=default_effort,
-            call_effort=call_effort,
+            task_effort=task.effort,
             provider_options=provider_options or {},
+            routed=route is not None,
         )
-        self._has_effort_override = bool(
-            call_effort
-            or spec.effort
-            or default_effort
-            or (self._effective_effort and self._model_id != self._parent_model)
+        self._has_effort_override = bool(task.effort) or (
+            route is None
+            and bool(
+                spec.effort
+                or default_effort
+                or (self._effective_effort and self._model_id != self._parent_model)
+            )
         )
         self._effort_fallback_used = False
         self._tool_surface = tool_surface
@@ -1559,6 +1620,12 @@ class SubagentWorker:
         self._last_completed_text = ""
         #: The tool a model still wrote as text after one correction, if any.
         self._unexecuted_tool_call = ""
+
+    def _transport(self) -> object:
+        """The transport this worker calls: its profile's, else the parent's."""
+        if self._route is not None and self._provider_router is not None:
+            return self._provider_router.transport(self._route)
+        return self._parent_runner._transport
 
     async def _undelivered_message_count(self) -> int:
         if self._communication is None:
@@ -1895,6 +1962,28 @@ class SubagentWorker:
                 text="",
                 error=self._model_error,
             )
+        refusal = self._route_error
+        if not refusal and self._route is not None:
+            try:
+                self._transport()
+            except Exception as exc:  # noqa: BLE001 - reported by type; the message may name config
+                refusal = (
+                    f"provider_unavailable: provider profile {self._route.profile!r} could not "
+                    f"start ({type(exc).__name__})"
+                )
+        if refusal:
+            code = refusal.partition(":")[0]
+            return SubagentResult(
+                task_id=self._task.task_id,
+                agent_type=self._task.agent_type,
+                label=self.label,
+                ok=False,
+                text="",
+                error=refusal,
+                error_code=code,
+                stop_reason=code,
+                not_started=True,
+            )
         try:
             text = await self._execute()
             return await self._finalise(text, (time.monotonic() - t0) * 1_000)
@@ -1940,7 +2029,8 @@ class SubagentWorker:
         """Create fresh depth-limited controls scoped to this worker's lineage."""
         scope = _worker_tool_scope(self._spec, self._registry, (self._policy,), self._depth_tier)
         if (
-            self._depth < self._max_depth
+            self._route is None  # a pool needs the session transport; see SUBAGENT-30
+            and self._depth < self._max_depth
             and scope.is_tool_allowed("spawn_subagents")
             and (self._spec.capabilities is None or "read" in self._spec.capabilities)
         ):
@@ -1979,6 +2069,7 @@ class SubagentWorker:
                 parent_pool_id=self._pool_id,
                 ancestry=(*self._ancestry, (self._task.agent_type, self._task.task_description)),
                 owner_lineage=(*self._owner_lineage, f"{self._pool_id}:{self._task.task_id}"),
+                provider_router=self._provider_router,
             )
             nested_tool = cast(_SpawnSubagentsWithCommunicationTools, nested_spawn)
             companion = cast(
@@ -2268,7 +2359,7 @@ class SubagentWorker:
             # OpenAI-compatible endpoints may return nullable usage fields.
             # Lauren's non-streaming runner adds those fields directly, so
             # isolate each worker behind the normalising proxy.
-            transport=_UsageNormalisingTransport(self._parent_runner._transport),
+            transport=_UsageNormalisingTransport(self._transport()),
             signals=signals,
             global_hooks=hooks or None,
         )
@@ -2760,8 +2851,6 @@ class SubagentPool:
         default_model: str = "",
         default_effort: str = "",
         default_context: int | None = None,
-        call_model: str | None = None,
-        call_effort: str | None = None,
         execution_settings: "ExecutionSettings | None" = None,
         allowed_models: frozenset[str] | None = None,
         depth: int = 1,
@@ -2775,6 +2864,7 @@ class SubagentPool:
         subagent_settings: "SubagentSettings | None" = None,
         max_workers: int = 32,
         stop_grace_s: float = 5.0,
+        provider_router: "ProviderRouter | None" = None,
     ) -> None:
         if isinstance(depth, bool) or isinstance(max_depth, bool) or not 1 <= depth <= max_depth:
             raise SubagentAdmissionError(depth_limit_message(depth, max_depth))
@@ -2802,6 +2892,18 @@ class SubagentPool:
                 raise SubagentAdmissionError(
                     f"Repeated subagent task in ancestry: {rendered_chain}"
                 )
+        if provider_router is None and any(task.provider is not None for task in tasks):
+            raise SubagentAdmissionError(
+                "provider_not_allowed: a task names a provider profile but provider routing is "
+                "not configured (subagents.provider_profiles)"
+            )
+        refusal = validate_dependencies(
+            [task.task_id for task in tasks],
+            {task.task_id: task.depends_on for task in tasks},
+            frozenset(task.task_id for task in tasks if task.workflow is not None),
+        )
+        if refusal is not None:
+            raise SubagentAdmissionError(f"{refusal.code}: {refusal.message}")
         self.pool_id = uuid.uuid4().hex
         #: Per-worker git worktrees for this pool, when it uses them (SUBAGENT-15).
         self._isolation: PoolIsolation | None = None
@@ -2824,9 +2926,8 @@ class SubagentPool:
         self._default_model = default_model
         self._default_effort = default_effort
         self._default_context = default_context
-        self._call_model = call_model
-        self._call_effort = call_effort
         self._execution_settings = execution_settings
+        self._provider_router = provider_router
         self._allowed_models = allowed_models
         self._max_workers = _validate_budget_limit("max_workers", max_workers)
         self._max_concurrent = _validate_budget_limit("max_concurrent", max_concurrent)
@@ -2889,6 +2990,11 @@ class SubagentPool:
             parent_pool_id=parent_pool_id,
         )
         self._worker_tasks: dict[str, asyncio.Task[SubagentResult]] = {}
+        #: Set when a task's worker has finished, whatever its outcome (SUBAGENT-29).
+        self._finished: dict[str, asyncio.Event] = {task.task_id: asyncio.Event() for task in tasks}
+        #: Dependent tasks whose worktree is cut when they start, from the work
+        #: their dependencies have already applied.
+        self._deferred_worktrees: set[str] = set()
         self._stop_events: dict[str, asyncio.Event] = {}
         self._workers: dict[str, SubagentWorker] = {}
         self._worker_specs: dict[str, SubagentTypeSpec] = {}
@@ -3134,8 +3240,6 @@ class SubagentPool:
             default_model=self._default_model,
             default_effort=self._default_effort,
             default_context=self._default_context,
-            call_model=self._call_model,
-            call_effort=self._call_effort,
             execution_settings=self._execution_settings,
             allowed_models=self._allowed_models,
             depth=self._depth,
@@ -3152,6 +3256,7 @@ class SubagentPool:
             conv_store=self._conv_store,
             conversation_journal=self._journal,
             subagent_registry=self._registry,
+            provider_router=self._provider_router,
         )
         workspace = self._workspaces.get(task.task_id)
         if workspace is not None and self._isolation is not None:
@@ -3454,6 +3559,12 @@ class SubagentPool:
         working = [*required, *ordinary]
         if not working:
             return
+        # A dependent's worktree is cut when it starts, so it sees what its
+        # dependencies applied; the others start from this snapshot (SUBAGENT-29).
+        # A retry's dependencies finished long ago: it is cut now, from a fresh
+        # snapshot (SUBAGENT-24).
+        upfront = working if retry else [task for task in working if not task.depends_on]
+        deferred = set() if retry else {task.task_id for task in working if task.depends_on}
         from agenthicc.subagents.isolation import IsolationError, PoolIsolation, git_repository_for
 
         access = self._workspace_access
@@ -3476,7 +3587,7 @@ class SubagentPool:
                         worktree_root=root / ".agenthicc" / "worktrees" if required else None,
                         bootstrap=settings.worktree_bootstrap if settings is not None else True,
                     )
-                    workspaces = await created.prepare([task.task_id for task in working])
+                    workspaces = await created.prepare([task.task_id for task in upfront])
                     isolation = created
                 except IsolationError as exc:
                     reason = str(exc)
@@ -3507,7 +3618,10 @@ class SubagentPool:
             )
             return
         self._isolation, self._workspaces = isolation, workspaces
-        self._isolated_tasks.update(workspaces)
+        # A dependent counts too: its worktree is cut later, but a retry of it
+        # must prepare isolation exactly as its first attempt did (SUBAGENT-24).
+        self._isolated_tasks.update(workspaces, deferred)
+        self._deferred_worktrees = deferred
         if not retry and isolation.notes:
             self._isolation_note = " ".join(filter(None, (self._isolation_note, *isolation.notes)))
 
@@ -3515,6 +3629,7 @@ class SubagentPool:
         """Remove this pool's worktrees, keeping those holding unapplied work."""
         isolation, self._isolation = self._isolation, None
         self._workspaces = {}
+        self._deferred_worktrees = set()
         if isolation is not None:
             await isolation.cleanup()
 
@@ -3636,6 +3751,91 @@ class SubagentPool:
             _ACTIVE_POOLS.pop(self.pool_id, None)
             self._sync_retry_registry()
 
+    async def _wait_for_dependencies(self, worker_id: str, dependencies: tuple[str, ...]) -> None:
+        """Wait until every dependency has finished, or this worker is asked to stop."""
+        pending = [
+            self._finished[item] for item in dependencies if not self._finished[item].is_set()
+        ]
+        if not pending:
+            return
+        self._update(worker_id, activity=f"waiting for {', '.join(dependencies)}")
+        stop = self._stop_events[worker_id]
+
+        async def _all_finished() -> None:
+            for event in pending:
+                await event.wait()
+
+        gate = asyncio.create_task(_all_finished())
+        halt = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait({gate, halt}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in (gate, halt):
+                if not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(gate, halt, return_exceptions=True)
+
+    def _failed_dependency(self, dependencies: tuple[str, ...]) -> str:
+        """Why a dependent cannot start, naming the first dependency that did not succeed."""
+        for item in dependencies:
+            result = self._results.get(item)
+            if result is not None and result.ok:
+                continue
+            if result is None:
+                return f"dependency {item!r} did not finish"
+            reason = result.error_code or result.stop_reason or result.error or "failed"
+            return f"dependency {item!r} ({result.label}) did not succeed: {reason[:200]}"
+        return ""
+
+    async def _start_dependent(
+        self, worker: SubagentWorker, dependencies: tuple[str, ...]
+    ) -> SubagentResult | None:
+        """Hand a dependent its dependencies' results, and its worktree if it has one.
+
+        Returns the failed result when it cannot start, else ``None``. The
+        worktree is cut now so it holds what the dependencies applied.
+        """
+        task = worker._task
+        outcomes = []
+        for item in dependencies:
+            result = self._results[item]
+            outcomes.append(
+                DependencyOutcome(
+                    item,
+                    result.label,
+                    result.text,
+                    json.dumps(dict(result.value), ensure_ascii=False, sort_keys=True)
+                    if result.value is not None
+                    else "",
+                )
+            )
+        block = render_dependency_results(outcomes)
+        worker._task = replace(
+            task, context=f"{task.context}\n\n{block}" if task.context else block
+        )
+        isolation = self._isolation
+        if task.task_id not in self._deferred_worktrees or isolation is None:
+            return None
+        from agenthicc.subagents.isolation import IsolationError
+
+        try:
+            workspaces = await isolation.prepare([task.task_id])
+        except IsolationError as exc:
+            return SubagentResult(
+                task_id=task.task_id,
+                agent_type=task.agent_type,
+                label=worker.label,
+                ok=False,
+                text="",
+                error=f"could not prepare this task's worktree: {exc}",
+                error_code="isolation_unavailable",
+                stop_reason="isolation_unavailable",
+                not_started=True,
+            )
+        self._workspaces[task.task_id] = workspaces[task.task_id]
+        worker.bind_workspace(isolation, workspaces[task.task_id])
+        return None
+
     async def _run(
         self,
         workers: list[SubagentWorker],
@@ -3649,6 +3849,14 @@ class SubagentPool:
         semaphore = asyncio.Semaphore(self._max_concurrent)
 
         async def _bounded(worker: SubagentWorker, ws: WorkerState) -> SubagentResult:
+            try:
+                return await _run_task(worker, ws)
+            finally:
+                # Whatever happened, the tasks waiting on this one must be released:
+                # they read its stored result, and no result counts as a failure.
+                self._finished[ws.worker_id].set()
+
+        async def _run_task(worker: SubagentWorker, ws: WorkerState) -> SubagentResult:
             worker_id = ws.worker_id
 
             def _last_completed_text() -> str:
@@ -3737,6 +3945,32 @@ class SubagentPool:
                 await self._emit_worker_done(result)
                 return result
 
+            dependencies = worker._task.depends_on
+            if dependencies:
+                # Wait outside the semaphore: a task that is only waiting holds no slot.
+                await self._wait_for_dependencies(worker_id, dependencies)
+                lifecycle = self._lifecycles[worker_id]
+                broken = (
+                    ""
+                    if lifecycle.stop_request is not None
+                    else self._failed_dependency(dependencies)
+                )
+                if broken:
+                    return await _finish(
+                        SubagentResult(
+                            task_id=worker_id,
+                            agent_type=worker._task.agent_type,
+                            label=worker.label,
+                            ok=False,
+                            text="",
+                            error=broken,
+                            error_code="dependency_failed",
+                            stop_reason="dependency_failed",
+                            not_started=True,
+                        ),
+                        phase="failed",
+                    )
+
             async with semaphore:
                 lifecycle = self._lifecycles[worker_id]
                 refusal = worker._task.workflow_refusal
@@ -3779,6 +4013,11 @@ class SubagentPool:
                         ),
                         phase=phase,
                     )
+
+                if dependencies:
+                    unready = await self._start_dependent(worker, dependencies)
+                    if unready is not None:
+                        return await _finish(unready, phase="failed")
 
                 progress[worker_id].started(worker._task.task_description)
                 await self._emit_worker_started(worker)
@@ -4252,6 +4491,36 @@ class SubagentPool:
         await self._emit_kernel_event(event)
         self._append_scroll_event(event)
 
+    def _routing_fields(self, task: SubagentTask) -> dict[str, object]:
+        """The model, effort and provider *task* runs with, as its worker resolves them."""
+        spec = self._worker_specs.get(task.task_id)
+        if spec is None:
+            return {}
+        route: ProviderRoute | None = None
+        if task.provider is not None and self._provider_router is not None:
+            routed = self._provider_router.route(task.provider)
+            route = routed if isinstance(routed, ProviderRoute) else None
+        options = route.provider_options() if route is not None else self._provider_options
+        fields: dict[str, object] = {
+            "model": _worker_model(
+                spec,
+                parent_model=self._parent_model,
+                default_model=self._default_model,
+                task_model=task.model,
+                route_model=route.model if route is not None else None,
+            ),
+            "effort": _worker_effort(
+                spec,
+                default_effort=self._default_effort,
+                task_effort=task.effort,
+                provider_options=options,
+                routed=route is not None,
+            ),
+        }
+        if route is not None:
+            fields["provider"] = route.profile
+        return fields
+
     async def _emit_worker_started(self, worker: SubagentWorker) -> None:
         await self._emit_kernel_event(
             self._event(
@@ -4260,6 +4529,7 @@ class SubagentPool:
                 fields={
                     "type": worker._task.agent_type,
                     "label": worker.label,
+                    **self._routing_fields(worker._task),
                     "tool_surface_generation": self._tool_surface.generation,
                     **self._display_fields(
                         "task", worker._task.task_description, _MAX_DISPLAY_TASK_CHARS
@@ -4365,16 +4635,29 @@ class _UnknownTypeWorker:
 # ── aggregation ───────────────────────────────────────────────────────────────
 
 
+#: Tasks the pool refused to start for a reason that is the task's own failure
+#: (SUBAGENT-29): they are counted as failed and their reason is in the digest,
+#: unlike a worker that was stopped before it started.
+_FAILED_BEFORE_START = frozenset({"dependency_failed", "isolation_unavailable"})
+
+
+def _is_reported_as_run(result: SubagentResult) -> bool:
+    """Whether *result* belongs in the digest's succeeded/failed count."""
+    return (
+        not result.not_started
+        or bool(result.workflow_name)
+        or result.error_code in _FAILED_BEFORE_START
+    )
+
+
 def _aggregate(
     pool_id: str,
     results: list[SubagentResult],
     registry: SubagentTypeRegistry = DEFAULT_REGISTRY,
 ) -> AggregatedResult:
     """Produce labelled-concatenation text from a list of results."""
-    started_results = [
-        result for result in results if not result.not_started or result.workflow_name
-    ]
-    not_started = tuple(result.label for result in results if result.not_started)
+    started_results = [result for result in results if _is_reported_as_run(result)]
+    not_started = tuple(result.label for result in results if not _is_reported_as_run(result))
     succeeded = sum(1 for result in started_results if result.ok)
     failed = len(started_results) - succeeded
 
@@ -4478,8 +4761,6 @@ async def run_pool(
     default_model: str = "",
     default_effort: str = "",
     default_context: int | None = None,
-    call_model: str | None = None,
-    call_effort: str | None = None,
     execution_settings: "ExecutionSettings | None" = None,
     allowed_models: frozenset[str] | None = None,
 ) -> AggregatedResult:
@@ -4509,8 +4790,6 @@ async def run_pool(
         default_model=default_model,
         default_effort=default_effort,
         default_context=default_context,
-        call_model=call_model,
-        call_effort=call_effort,
         execution_settings=execution_settings,
         allowed_models=allowed_models,
     )
