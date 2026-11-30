@@ -1222,6 +1222,7 @@ async def _build_session_context_impl(
             staged = ()
         app_state.conversation.staged_authored_sets.set(len(staged))
     app_state.conversation.model_name.set(model_label)
+    app_state.conversation.plan_usage.set(cfg.execution.provider == "chatgpt")
     app_state.conversation.effort.set(effort_state.resolution().value)
     app_state.conversation.session_id.set(session_id)
     app_state.conversation.current_directory.set(str(Path.cwd()))
@@ -2358,6 +2359,12 @@ class TUISession:
         """Validate scheduled command payloads without executing them."""
 
         del kind
+        # A loop is background use of the plan (PRD-268 section 6.8).
+        from agenthicc.runners.preflight import background_use_refusal
+
+        refusal = background_use_refusal(self._ctx.cfg)
+        if refusal:
+            return f"Cannot schedule a loop. {refusal}"
         if not payload.startswith("/"):
             return None
         command_name = payload.split(None, 1)[0]
@@ -2380,6 +2387,12 @@ class TUISession:
             raise TypeError("loop dispatch received an invalid record")
         if not self._loop_is_idle():
             raise RuntimeError("session became busy before loop dispatch")
+        # The provider may have changed (/model) since the loop was created or rehydrated.
+        from agenthicc.runners.preflight import background_use_refusal
+
+        refusal = background_use_refusal(self._ctx.cfg)
+        if refusal:
+            raise RuntimeError(refusal)
         await self.handle_send(SendMessageCommand(text=record.payload, source="loop"))
         task = self._agent_task
         if task is not None and not task.done():
@@ -4354,7 +4367,7 @@ class TUISession:
     def switch_model(self, choice: ModelChoice) -> str:
         """Use *choice* from the next turn; while a turn runs, after it ends."""
         if not choice.available:
-            return f"{choice.missing_env} is not set"
+            return f"{choice.credential.source} is not set"
         task = self._agent_task
         if task is not None and not task.done():
             self._pending_model = choice
@@ -4369,6 +4382,12 @@ class TUISession:
         from agenthicc.tui.workspace.notices import MODEL_CHANGED
 
         ctx = self._ctx
+        if choice.provider == "chatgpt":
+            from agenthicc.providers.chatgpt.policy import unsupported_effort
+
+            effort_refusal = unsupported_effort(ctx.cfg.execution.effort)
+            if effort_refusal:
+                return f"Cannot use {choice.label}: {effort_refusal}"
         try:
             execution = execution_for(ctx.cfg, choice)
         except ValueError as exc:
@@ -4394,6 +4413,7 @@ class TUISession:
         label = f"{execution.provider}/{execution.effective_model()}"
         ctx.model_label = label
         ctx.app_state.conversation.model_name.set(label)
+        ctx.app_state.conversation.plan_usage.set(execution.provider == "chatgpt")
         ctx.app_state.conversation.append_event(
             MODEL_CHANGED,
             {

@@ -34,9 +34,38 @@ def _ref(module: str, function: str, *path: str, help: str) -> CommandRef:
 
 BUILTIN_COMMANDS: tuple[CommandRef, ...] = (
     # agenthicc.cli.commands.auth
-    _ref("auth", "login", "login", help="Authenticate with agenthicc.ai"),
-    _ref("auth", "logout", "logout", help="Log out and revoke stored tokens"),
-    _ref("auth", "whoami", "whoami", help="Show the currently authenticated user"),
+    _ref("auth", "login", "login", help="Authenticate with agenthicc.ai (agenthicc.ai account)"),
+    _ref(
+        "auth", "logout", "logout", help="Log out and revoke stored tokens (agenthicc.ai account)"
+    ),
+    _ref(
+        "auth",
+        "whoami",
+        "whoami",
+        help="Show the currently authenticated user (agenthicc.ai account)",
+    ),
+    # agenthicc.cli.commands.provider
+    _ref(
+        "provider",
+        "provider_login",
+        "provider",
+        "login",
+        help="Sign in to a provider with your own account (chatgpt)",
+    ),
+    _ref(
+        "provider",
+        "provider_logout",
+        "provider",
+        "logout",
+        help="Sign out of a provider and revoke its saved sign-in",
+    ),
+    _ref(
+        "provider",
+        "provider_status",
+        "provider",
+        "status",
+        help="Show where a provider's credential comes from",
+    ),
     # agenthicc.cli.commands.keybindings
     _ref("keybindings", "keybindings_show", "keybindings", help="Show your key bindings"),
     _ref(
@@ -528,6 +557,7 @@ BUILTIN_GROUPS: Mapping[tuple[str, ...], str] = MappingProxyType(
         ("config",): "Manage configuration",
         ("mcp",): "Manage configured MCP servers",
         ("perf",): "Show offline performance diagnostics",
+        ("provider",): "Sign in to a provider and check which credential it uses",
         ("runs",): "Inspect and control durable goal runs",
         ("schedules",): "Manage repository-scoped scheduled workflows",
         ("session",): "Inspect, control, and attach to client-neutral sessions",

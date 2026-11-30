@@ -68,6 +68,13 @@ def _validate_workflow_and_profile(
         raise ValueError(
             f"unknown provider profile {profile_name!r}; configured profiles: {available}"
         )
+    if config.providers[profile_name].provider == "chatgpt":
+        # A schedule is background use of the plan (PRD-268 section 6.8).
+        from agenthicc.runners.preflight import chatgpt_background_refusal
+
+        refusal = chatgpt_background_refusal()
+        if refusal:
+            raise ValueError(f"profile {profile_name!r} runs on the ChatGPT plan. {refusal}")
 
 
 def _parse_recurrence(value: str) -> tuple[RecurrenceKind, str]:

@@ -10,10 +10,11 @@ from aiohttp import web
 from .models import SessionCommand, SessionError
 from .service import SessionService, SessionSubscription
 
-__all__ = ["LocalSessionServer"]
+__all__ = ["LocalSessionServer", "is_loopback"]
 
 
-def _loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
+    """Whether *host* names this machine only (the session server's loopback rule)."""
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
@@ -33,7 +34,7 @@ class LocalSessionServer:
         auth_token: str | None = None,
         cors_origins: frozenset[str] = frozenset(),
     ) -> None:
-        if not _loopback(host) and not auth_token:
+        if not is_loopback(host) and not auth_token:
             raise ValueError("non-loopback session servers require auth_token")
         self.service = service
         self.host = host

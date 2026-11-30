@@ -34,14 +34,16 @@ from typing import TYPE_CHECKING, Final, Literal
 from urllib.parse import urlsplit
 
 from agenthicc.runners.model_switch import resolve_scope
-from agenthicc.runners.preflight import credential_variable
+from agenthicc.runners.preflight import credential_state
 
 if TYPE_CHECKING:
     import httpx
 
     from agenthicc.config import AgenthiccConfig
+    from agenthicc.providers.chatgpt.models import ChatGPTModel
 
 __all__ = [
+    "CHATGPT_KEY",
     "EXECUTION_KEY",
     "MAX_COMPLETION_ROWS",
     "MAX_MODELS_PER_ENDPOINT",
@@ -56,6 +58,7 @@ __all__ = [
     "default_cache_path",
     "execution_scope",
     "fetch_models",
+    "list_chatgpt_models",
     "parse_model_ids",
     "resolve_endpoint",
     "scope_endpoint",
@@ -63,6 +66,10 @@ __all__ = [
 
 #: The cache key of the ``[execution]`` endpoint, which has no profile name.
 EXECUTION_KEY: Final = "@execution"
+
+#: The endpoint of the ChatGPT plan (PRD-268): one per machine's signed-in account, whichever
+#: provider name or saved profile selects it. Its cache entry is keyed by the issued client id.
+CHATGPT_KEY: Final = "@chatgpt"
 
 #: A discovered list is served without a request for this long (PRD-266 §6.2).
 MODEL_CACHE_TTL_S: Final = 24 * 60 * 60
@@ -88,6 +95,7 @@ FailureClass = Literal[
     "no_base_url",
     "no_credential",
     "profile_invalid",
+    "not_signed_in",
     "connection",
     "timeout",
     "tls",
@@ -105,6 +113,7 @@ _FAILURE_TEXT: Final[dict[FailureClass, str]] = {
     "no_base_url": "it has no base_url",
     "no_credential": "its credential is not set",
     "profile_invalid": "its settings could not be resolved",
+    "not_signed_in": "you are not signed in to ChatGPT (run `agenthicc provider login chatgpt`)",
     "connection": "the endpoint could not be reached",
     "timeout": "the endpoint timed out",
     "tls": "the TLS handshake failed",
@@ -151,10 +160,14 @@ class EndpointIdentity:
     #: The variable (or ``literal``/``none``) the credential comes from, for in-session
     #: invalidation only; never written to disk.
     credential_source: str
+    #: The ChatGPT plan account's issued client id; ``""`` for every other endpoint.
+    account: str = ""
 
     @property
     def label(self) -> str:
         """The name a note and the cache report use."""
+        if self.account:
+            return "chatgpt"
         return self.profile or f"{self.provider} (execution)"
 
 
@@ -167,9 +180,16 @@ class ModelCatalogEntry:
     endpoint_host: str
     models: tuple[str, ...]
     fetched_at: float
+    #: The ChatGPT plan account's issued client id (PRD-268: the cache key includes it, so a
+    #: list is never served to another account); ``""`` for every other endpoint.
+    account: str = ""
+    #: What ``/model`` shows beyond the id (ChatGPT only): display name, reasoning levels.
+    details: tuple[ChatGPTModel, ...] = ()
 
     @property
     def key(self) -> str:
+        if self.account:
+            return f"{CHATGPT_KEY}:{self.account}"
         return self.profile or EXECUTION_KEY
 
 
@@ -228,6 +248,8 @@ def scope_endpoint(cfg: AgenthiccConfig, scope: str) -> str | None:
     if resolved is None:
         return None
     provider, profile = resolved
+    if provider == "chatgpt":
+        return CHATGPT_KEY
     if profile:
         return profile
     return EXECUTION_KEY if execution_scope(cfg) == provider else None
@@ -258,6 +280,42 @@ def _with_bearer(headers: dict[str, str], api_key: str | None) -> dict[str, str]
     return {**headers, "Authorization": f"Bearer {api_key}"}
 
 
+def _require_catalog_credential(
+    cfg: AgenthiccConfig, provider: str, profile: str, env: Mapping[str, str]
+) -> None:
+    """Refuse discovery that has no credential this module could send."""
+    state = credential_state(cfg, provider, profile, env)
+    if not state.usable:
+        raise ModelCatalogError("no_credential", state.source)
+
+
+def _chatgpt_endpoint(
+    cfg: AgenthiccConfig, env: Mapping[str, str]
+) -> tuple[EndpointIdentity, _Request]:
+    """Identity and request of the signed-in ChatGPT plan account (PRD-268 section 6.5).
+
+    The request carries no credential: the token is read, refreshed under the account lock,
+    only when the request is about to be sent (:meth:`ModelCatalog._fetch`).
+    """
+    from agenthicc.providers.chatgpt import models as chatgpt_models
+    from agenthicc.providers.chatgpt.state import chatgpt_status, store_for_home
+
+    models_url = chatgpt_models.MODELS_URL  # read now, so a test can point it at a fake server
+
+    if not credential_state(cfg, "chatgpt", "", env).usable:
+        raise ModelCatalogError("not_signed_in")
+    client_id = chatgpt_status(store_for_home(None)).client_id
+    identity = EndpointIdentity(
+        key=f"{CHATGPT_KEY}:{client_id}",
+        profile="",
+        provider="chatgpt",
+        host=urlsplit(models_url).hostname or "",
+        credential_source=f"chatgpt:{client_id}",
+        account=client_id,
+    )
+    return identity, _Request(url=models_url, headers={}, params={})
+
+
 def resolve_endpoint(cfg: AgenthiccConfig, endpoint: str) -> tuple[EndpointIdentity, _Request]:
     """Identity and request for *endpoint* (a profile name or ``@execution``).
 
@@ -270,12 +328,14 @@ def resolve_endpoint(cfg: AgenthiccConfig, endpoint: str) -> tuple[EndpointIdent
 
     env = os.environ
     query: Mapping[str, object]
+    if endpoint == CHATGPT_KEY or (
+        endpoint in cfg.providers and cfg.providers[endpoint].provider == "chatgpt"
+    ):
+        return _chatgpt_endpoint(cfg, env)
     if endpoint == EXECUTION_KEY:
         execution = cfg.execution
         provider, profile_name = execution.provider, ""
-        missing = credential_variable(cfg, provider, "", env)
-        if missing:
-            raise ModelCatalogError("no_credential", missing)
+        _require_catalog_credential(cfg, provider, "", env)
         try:
             base_url = execution.base_url
             headers = _resolve_headers(
@@ -290,9 +350,7 @@ def resolve_endpoint(cfg: AgenthiccConfig, endpoint: str) -> tuple[EndpointIdent
         if profile is None:
             raise ModelCatalogError("profile_invalid")
         provider, profile_name = profile.provider, endpoint
-        missing = credential_variable(cfg, provider, endpoint, env)
-        if missing:
-            raise ModelCatalogError("no_credential", missing)
+        _require_catalog_credential(cfg, provider, endpoint, env)
         candidate = copy.copy(cfg)
         candidate.execution = replace(cfg.execution, profile=endpoint, _resolved_profile=None)
         try:
@@ -364,10 +422,8 @@ def parse_model_ids(payload: object) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
-async def fetch_models(
-    request: _Request, *, client_factory: ClientFactory | None = None
-) -> tuple[str, ...]:
-    """One bounded ``GET`` of *request*; the ids it lists. Raises :class:`ModelCatalogError`.
+async def fetch_json(request: _Request, *, client_factory: ClientFactory | None = None) -> object:
+    """One bounded ``GET`` of *request*; its parsed JSON. Raises :class:`ModelCatalogError`.
 
     Nothing from the exchange survives into an error: httpx exceptions are mapped to a
     failure class and dropped with ``from None``.
@@ -405,9 +461,61 @@ async def fetch_models(
     except OSError:
         raise ModelCatalogError("connection") from None
     try:
-        return parse_model_ids(json.loads(bytes(body)))
+        parsed: object = json.loads(bytes(body))
     except ValueError:
         raise ModelCatalogError("not_json") from None
+    return parsed
+
+
+async def fetch_models(
+    request: _Request, *, client_factory: ClientFactory | None = None
+) -> tuple[str, ...]:
+    """One bounded ``GET`` of *request*; the ids it lists. Raises :class:`ModelCatalogError`."""
+    return parse_model_ids(await fetch_json(request, client_factory=client_factory))
+
+
+async def fetch_chatgpt_models(
+    request: _Request, account: str, *, client_factory: ClientFactory | None = None
+) -> tuple[ChatGPTModel, ...]:
+    """The signed-in account's listed models (PRD-268 section 6.5).
+
+    The bearer token is obtained here, through the account's serialized refresh, and lives
+    only in the request headers of this call. Raises :class:`ModelCatalogError`.
+    """
+    from agenthicc.providers.chatgpt.credentials import ChatGPTCredentials
+    from agenthicc.providers.chatgpt.errors import ChatGPTAuthError
+    from agenthicc.providers.chatgpt.models import ModelListShapeError, parse_models
+    from agenthicc.providers.chatgpt.state import store_for_home
+
+    try:
+        token = await ChatGPTCredentials(store_for_home(None), account).access_token()
+    except ChatGPTAuthError:
+        raise ModelCatalogError("not_signed_in") from None
+    authorised = _Request(
+        url=request.url, headers={"Authorization": f"Bearer {token}"}, params=request.params
+    )
+    payload = await fetch_json(authorised, client_factory=client_factory)
+    try:
+        models = parse_models(payload)
+    except ModelListShapeError as exc:
+        failure: FailureClass = "no_list" if exc.failure == "no_list" else "no_models"
+        raise ModelCatalogError(failure) from None
+    if len(models) > MAX_MODELS_PER_ENDPOINT:
+        raise ModelCatalogError("too_many")
+    return models
+
+
+async def list_chatgpt_models(
+    account: str, *, url: str | None = None, client_factory: ClientFactory | None = None
+) -> tuple[ChatGPTModel, ...]:
+    """The signed-in account's listed models, for a caller with no configuration (``provider login``).
+
+    *url* defaults to OpenAI's models endpoint; a test points it at a fake server.
+    """
+    from agenthicc.providers.chatgpt import models as chatgpt_models
+
+    request = _Request(url=url or chatgpt_models.MODELS_URL, headers={}, params={})
+    return await fetch_chatgpt_models(request, account, client_factory=client_factory)
 
 
 # ── the cache ─────────────────────────────────────────────────────────────────
@@ -427,6 +535,7 @@ def _parse_cache(data: object) -> list[ModelCatalogEntry]:
         profile, provider = raw.get("profile"), raw.get("provider")
         host, models = raw.get("endpoint_host"), raw.get("models")
         fetched_at = raw.get("fetched_at")
+        account = raw.get("account", "")
         if (
             not isinstance(profile, str)
             or not isinstance(provider, str)
@@ -436,15 +545,24 @@ def _parse_cache(data: object) -> list[ModelCatalogEntry]:
             or not all(isinstance(model, str) and _usable_id(model) for model in models)
             or not isinstance(fetched_at, (int, float))
             or isinstance(fetched_at, bool)
+            or not isinstance(account, str)
         ):
             raise ValueError("malformed model cache entry")
+        details: tuple[ChatGPTModel, ...] = ()
+        if raw.get("details"):
+            from agenthicc.providers.chatgpt.models import models_from_json
+
+            details = models_from_json(raw["details"])
         entries.append(
             ModelCatalogEntry(
                 profile=profile,
                 provider=provider,
                 endpoint_host=host,
-                models=tuple(sorted(set(models))),
+                # Order is the server's (a ChatGPT list is not sorted); duplicates are dropped.
+                models=tuple(dict.fromkeys(models)),
                 fetched_at=float(fetched_at),
+                account=account,
+                details=details,
             )
         )
     return entries
@@ -520,7 +638,12 @@ class ModelCatalogCache:
         self._memory[identity.key] = (stored, identity.credential_source)
         return stored
 
-    def store(self, identity: EndpointIdentity, models: tuple[str, ...]) -> ModelCatalogEntry:
+    def store(
+        self,
+        identity: EndpointIdentity,
+        models: tuple[str, ...],
+        details: tuple[ChatGPTModel, ...] = (),
+    ) -> ModelCatalogEntry:
         """Remember a successful discovery in memory and on disk."""
         entry = ModelCatalogEntry(
             profile=identity.profile,
@@ -528,6 +651,8 @@ class ModelCatalogCache:
             endpoint_host=identity.host,
             models=models,
             fetched_at=self._clock(),
+            account=identity.account,
+            details=details,
         )
         self._memory[identity.key] = (entry, identity.credential_source)
         # Merge with what another session wrote since this one read the file.
@@ -546,18 +671,26 @@ class ModelCatalogCache:
     def _write_disk(self) -> None:
         from agenthicc.runners.process_lease import atomic_replace
 
+        def entry_json(entry: ModelCatalogEntry) -> dict[str, object]:
+            row: dict[str, object] = {
+                "profile": entry.profile,
+                "provider": entry.provider,
+                "endpoint_host": entry.endpoint_host,
+                "models": list(entry.models),
+                "fetched_at": entry.fetched_at,
+            }
+            if entry.account:
+                # Only a ChatGPT plan entry carries these: the account's client id and the
+                # display names and reasoning levels (no token, no email).
+                from agenthicc.providers.chatgpt.models import model_to_json
+
+                row["account"] = entry.account
+                row["details"] = [model_to_json(model) for model in entry.details]
+            return row
+
         payload = {
             "version": CACHE_VERSION,
-            "entries": [
-                {
-                    "profile": entry.profile,
-                    "provider": entry.provider,
-                    "endpoint_host": entry.endpoint_host,
-                    "models": list(entry.models),
-                    "fetched_at": entry.fetched_at,
-                }
-                for entry in (self._disk or {}).values()
-            ],
+            "entries": [entry_json(entry) for entry in (self._disk or {}).values()],
         }
         try:
             atomic_replace(
@@ -574,7 +707,11 @@ class ModelCatalogCache:
         held = {**self._disk_entries(), **{key: pair[0] for key, pair in self._memory.items()}}
         return [
             CacheRow(
-                label=entry.profile or f"{entry.provider} (execution)",
+                label=(
+                    f"chatgpt (...{entry.account[-6:]})"
+                    if entry.account
+                    else entry.profile or f"{entry.provider} (execution)"
+                ),
                 provider=entry.provider,
                 host=entry.endpoint_host,
                 count=len(entry.models),
@@ -646,8 +783,15 @@ class ModelCatalog:
 
     def endpoints(self) -> list[str]:
         """Every endpoint discovery can reach: saved profiles, then ``@execution``."""
-        names = sorted(self._config.providers)
-        return [*names, EXECUTION_KEY] if execution_scope(self._config) is not None else names
+        names = sorted(
+            name
+            for name, profile in self._config.providers.items()
+            if profile.provider != "chatgpt"
+        )
+        listed = [*names, EXECUTION_KEY] if execution_scope(self._config) is not None else names
+        if credential_state(self._config, "chatgpt", "", os.environ).usable:
+            listed = [*listed, CHATGPT_KEY]
+        return listed
 
     def scope_names(self) -> list[str]:
         """What ``/model`` completes first: the providers, then the saved profiles."""
@@ -672,6 +816,8 @@ class ModelCatalog:
 
     def label(self, endpoint: str) -> str:
         """The name shown for *endpoint*: the profile, or its provider for ``@execution``."""
+        if endpoint == CHATGPT_KEY:
+            return "chatgpt"
         return self._config.execution.provider if endpoint == EXECUTION_KEY else endpoint
 
     def host(self, endpoint: str) -> str:
@@ -790,14 +936,31 @@ class ModelCatalog:
                 self._say(
                     f"Models for {identity.label}: the model cache could not be read; fetching."
                 )
-            models = await fetch_models(request, client_factory=self._client_factory)
+            if identity.provider == "chatgpt":
+                listed = await fetch_chatgpt_models(
+                    request, identity.account, client_factory=self._client_factory
+                )
+                models = tuple(model.slug for model in listed)
+                details = listed
+            else:
+                models = await fetch_models(request, client_factory=self._client_factory)
+                details = ()
         except ModelCatalogError as error:
             self._failed[endpoint] = error
             self._note(endpoint, error)
             raise
         self._failed.pop(endpoint, None)
-        self._cache.store(identity, models)
+        self._cache.store(identity, models, details)
         return models
+
+    def details(self, endpoint: str) -> tuple[ChatGPTModel, ...]:
+        """The cached display names and reasoning levels of *endpoint* (ChatGPT only)."""
+        try:
+            identity, _request = resolve_endpoint(self._config, endpoint)
+        except ModelCatalogError:
+            return ()
+        entry = self._cache.lookup(identity)
+        return () if entry is None else entry.details
 
     async def resolve_serving(self, model_id: str) -> list[str]:
         """Endpoints that serve *model_id*, discovering the ones not yet known.
@@ -821,7 +984,7 @@ class ModelCatalog:
         if endpoint in self._noted:
             return
         self._noted.add(endpoint)
-        name = self._config.execution.provider if endpoint == EXECUTION_KEY else endpoint
+        name = self.label(endpoint)
         self._say(f"Models for {name}: {error.text}; using the built-in list.")
 
     def mark_noted(self, endpoint: str) -> None:

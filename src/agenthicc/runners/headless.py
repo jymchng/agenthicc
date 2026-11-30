@@ -1527,7 +1527,36 @@ async def _close_headless_session(
             owner_lease.release()
 
 
+def _chatgpt_background_refusal(ctx: CLIContext | None) -> str:
+    """Why this headless run may not use the ChatGPT plan, or ``""`` (PRD-268 D-11).
+
+    ``--headless`` is not the interactive session a person is driving, so it counts as
+    background use and needs the consent given at sign-in. Another provider is never refused.
+    """
+    from agenthicc.config import load_config
+    from agenthicc.runners.preflight import background_use_refusal
+
+    config = ctx.config if ctx is not None and ctx.config is not None else None
+    if config is None:
+        try:
+            config = load_config(
+                config_path=ctx.config_path if ctx is not None else None,
+                cli_overrides=list(ctx.set_overrides) if ctx is not None else [],
+                cli_secret_overrides=list(ctx.set_secret_overrides) if ctx is not None else [],
+            )
+        except ValueError:
+            return ""  # the run reports its own configuration error
+    return background_use_refusal(config)
+
+
 async def _run_headless(ctx: CLIContext | None = None) -> None:
+    refusal = _chatgpt_background_refusal(ctx)
+    if refusal:
+        print(
+            json.dumps({"status": "error", "code": "background_consent", "message": refusal}),
+            flush=True,
+        )
+        raise SystemExit(1)
     if ctx is not None and ctx.workflow_name:
         try:
             await _run_headless_workflow_stream(ctx)

@@ -218,6 +218,8 @@ class _Inputs:
     model: str
     #: The reasoning effort shown beside the model (PRD-278); empty shows nothing.
     effort: str
+    #: The session runs on the ChatGPT plan (PRD-268): the line says so beside the model.
+    plan_usage: bool
     workers: tuple[int, int] | None
     #: The running workflow: name, phase number, phase count, phase, status.
     workflow: tuple[str, int, int, str, str] | None
@@ -370,6 +372,12 @@ def _builtin_parts(inputs: _Inputs) -> list[_Part]:
         tone = "warning" if effort_is_costly(inputs.effort) else "muted"
         label = f"effort {inputs.effort}" if reader else inputs.effort
         parts.append(_Part(4, (_form(label if reader else _tint(tone, escape(label))),)))
+
+    # 4. The ChatGPT plan, when the session is billed to it (PRD-268). It stays when the
+    # effort is dropped: OpenAI's UI guidance asks for the indicator.
+    if inputs.plan_usage:
+        label = "using ChatGPT plan" if reader else "Using ChatGPT plan"
+        parts.append(_Part(4, (_form(label if reader else _tint("info", label)),)))
 
     # 5. Workers, workflow phase, background sessions, startup, terminals.
     if inputs.workers is not None:
@@ -659,6 +667,7 @@ class StatusLine:
             context_window=_signal_int(conv, "context_window"),
             model=short_model(model, ExecutionSettings.provider) if model else "",
             effort=effort_indicator(_signal_text(conv, "effort")),
+            plan_usage=_signal_bool(conv, "plan_usage"),
             workers=workers,
             workflow=workflow,
             workflow_stack_label=stack_label,
@@ -757,6 +766,8 @@ def status_sentence(app_state: AppState) -> str:
     effort = effort_indicator(_signal_text(conv, "effort"))
     if effort:
         sentences.append(f"Effort {effort}")
+    if _signal_bool(conv, "plan_usage"):
+        sentences.append("Using ChatGPT plan")
     percent = context_percent(
         _signal_int(conv, "context_tokens"), _signal_int(conv, "context_window")
     )

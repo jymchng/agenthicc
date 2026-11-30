@@ -237,7 +237,9 @@ async def test_prd266_bare_model_id_unknown_keeps_existing_error(tmp_path: Path)
     harness = Harness(tmp_path)
     await harness.run("no-such-model")
     assert "Unknown provider or profile 'no-such-model'." in harness.output
-    assert "Choose one of: anthropic, openai, ollama, litellm, alpha, beta." in harness.output
+    assert (
+        "Choose one of: anthropic, openai, ollama, litellm, chatgpt, alpha, beta." in harness.output
+    )
     assert harness.switched == [] and harness.menus == []
 
 
@@ -377,6 +379,7 @@ async def test_prd266_slash_trigger_completes_model_argument(tmp_path: Path) -> 
         "/model anthropic",
         "/model beta",
         "/model cache",
+        "/model chatgpt",
         "/model litellm",
         "/model ollama",
         "/model openai",
@@ -416,6 +419,7 @@ def test_prd266_without_a_catalog_the_scopes_are_still_offered() -> None:
         "/model anthropic",
         "/model beta",
         "/model cache",
+        "/model chatgpt",
         "/model litellm",
         "/model ollama",
         "/model openai",

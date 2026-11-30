@@ -280,7 +280,7 @@ def _profile_config() -> AgenthiccConfig:
 def test_the_model_picker_offers_a_choice_exactly_when_a_turn_on_it_would_pass(
     environment: dict[str, str],
 ) -> None:
-    """The picker and the start-up check ask `credential_variable` the same question."""
+    """The picker and the start-up check ask `credential_state` the same question."""
     from agenthicc.runners.model_switch import model_choices
 
     for profile in ("", "work", "vault", "bare"):
@@ -301,15 +301,15 @@ def test_an_anthropic_token_makes_the_picker_offer_anthropic() -> None:
 
     config = _config()
 
-    assert model_choice(config, "anthropic", environ={}).missing_env == "ANTHROPIC_API_KEY"
+    assert model_choice(config, "anthropic", environ={}).credential.source == "ANTHROPIC_API_KEY"
     assert model_choice(config, "anthropic", environ={"ANTHROPIC_AUTH_TOKEN": "t"}).available
 
 
 def test_the_execution_key_serves_only_the_provider_it_was_written_for() -> None:
-    from agenthicc.runners.preflight import credential_variable
+    from agenthicc.runners.preflight import CredentialKind, credential_state
 
     config = _config("anthropic", api_key_env="MY_ANTHROPIC_KEY")
 
-    assert credential_variable(config, "anthropic", "", {}) == "MY_ANTHROPIC_KEY"
-    assert credential_variable(config, "openai", "", {}) == "OPENAI_API_KEY"
-    assert credential_variable(config, "ollama", "", {}) == ""
+    assert credential_state(config, "anthropic", "", {}).source == "MY_ANTHROPIC_KEY"
+    assert credential_state(config, "openai", "", {}).source == "OPENAI_API_KEY"
+    assert credential_state(config, "ollama", "", {}).kind is CredentialKind.KEYLESS

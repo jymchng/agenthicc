@@ -22,6 +22,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agenthicc.providers.chatgpt.errors import ChatGPTPlanError
 
 __all__ = [
     "FAILURE_ATTRIBUTE",
@@ -34,6 +38,8 @@ __all__ = [
     "failure_host",
     "failure_payload",
     "failure_reason",
+    "plan_error",
+    "plan_failure_detail",
     "reported_failure",
     "status_failure_kind",
 ]
@@ -48,6 +54,15 @@ class FailureKind(StrEnum):
 
     MISSING_CREDENTIALS = "missing_credentials"
     REJECTED_CREDENTIALS = "rejected_credentials"
+    #: ChatGPT plan failures (PRD-268 section 6.9). Each has one action; none is retried and
+    #: none switches provider, account or billing route.
+    PLAN_SIGNED_OUT = "plan_signed_out"
+    PLAN_USAGE_DISABLED = "plan_usage_disabled"
+    PLAN_REAUTH = "plan_reauth"
+    PLAN_FORBIDDEN = "plan_forbidden"
+    PLAN_NOT_ELIGIBLE = "plan_not_eligible"
+    PLAN_USAGE_LIMIT = "plan_usage_limit"
+    PLAN_UNSUPPORTED = "plan_unsupported"
     RATE_LIMITED = "rate_limited"
     OVERLOADED = "overloaded"
     CONTEXT_TOO_LONG = "context_too_long"
@@ -265,6 +280,30 @@ def _type_kind(exc: BaseException) -> FailureKind | None:
     return None
 
 
+#: Class names that mark a failure of the ChatGPT plan: the token source and the transport's
+#: in-stream error (names, so the transport module is not imported for another provider).
+_PLAN_TYPE_NAMES = frozenset({"ChatGPTAuthError", "ResponsesStreamError"})
+
+
+def plan_error(exc: BaseException, provider: str = "") -> ChatGPTPlanError | None:
+    """The ChatGPT plan reading of *exc*, or ``None`` for any other provider's failure."""
+    if provider != "chatgpt" and not any(
+        _attribute(item, "provider") == "openai_responses"
+        or any(cls.__name__ in _PLAN_TYPE_NAMES for cls in type(item).__mro__)
+        for item in _chain(exc)
+    ):
+        return None
+    from agenthicc.providers.chatgpt.errors import plan_error_of
+
+    return plan_error_of(exc)
+
+
+def plan_failure_detail(exc: BaseException, provider: str = "chatgpt") -> str:
+    """The request parameter a ``PLAN_UNSUPPORTED`` failure names, or ``""``."""
+    plan = plan_error(exc, provider)
+    return plan.param if plan is not None else ""
+
+
 def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind:
     """Return the :class:`FailureKind` of *exc* raised by a turn of *provider*.
 
@@ -272,13 +311,16 @@ def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind
     the most specific: a 429 with ``insufficient_quota`` is a billing failure),
     then the HTTP status, the SDK exception class, and last the fixed message
     prefixes. Anything unrecognised is :attr:`FailureKind.INTERNAL`.
-    *provider* is accepted for per-provider rules and does not change the
-    result for the built-in SDKs.
+    A ChatGPT plan failure (PRD-268) is read first, through
+    :func:`agenthicc.providers.chatgpt.errors.plan_error_of`; *provider* ``chatgpt`` or a
+    chain that names the plan route triggers it, so no other provider loads that module.
     """
-    del provider  # every built-in rule is provider-neutral today
     if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
         return FailureKind.CANCELLED
     chain = _chain(exc)
+    plan = plan_error(exc, provider)
+    if plan is not None and plan.kind:
+        return FailureKind(plan.kind)
     for item in chain:
         for identifier in _identifiers(item):
             kind = _TYPE_CODES.get(identifier)
@@ -338,8 +380,11 @@ def failure_copy(
     timeout_s: float | None = None,
     host: str = "",
     log_path: Path | None = None,
+    detail: str = "",
 ) -> FailureCopy:
     """The message and action for *kind*, with every value substituted.
+
+    *detail* names the request parameter of a ``PLAN_UNSUPPORTED`` failure (PRD-268).
 
     *gave_up* is the clause of a failure that was retried first (``gave up
     after 10 attempts over 17m 15s (121 requests)``, PRD-277): it joins the
@@ -355,6 +400,7 @@ def failure_copy(
         timeout_s=timeout_s,
         host=host,
         log_path=log_path,
+        detail=detail,
     )
     if not gave_up or kind is FailureKind.CANCELLED:
         return copy
@@ -372,12 +418,21 @@ def _copy_for(
     timeout_s: float | None,
     host: str,
     log_path: Path | None,
+    detail: str,
 ) -> FailureCopy:
     from agenthicc.config import PROVIDER_API_KEY_ENVVAR
 
     name = provider or "the provider"
     retry = FailureAction("Send the message again to retry.")
     if kind is FailureKind.MISSING_CREDENTIALS:
+        if provider == "chatgpt":
+            return FailureCopy(
+                kind,
+                "You are not signed in to ChatGPT.",
+                FailureAction(
+                    f"Run `{_LOGIN}`, or run /model to switch provider.", (_LOGIN, "/model")
+                ),
+            )
         env_var = PROVIDER_API_KEY_ENVVAR.get(provider, "")
         hint = (
             f"Set {env_var}, or run /model to switch provider."
@@ -392,6 +447,8 @@ def _copy_for(
             f"{name} rejected the API key{suffix}.",
             FailureAction("Check the key, or run /model to switch provider.", ("/model",)),
         )
+    if kind in _PLAN_KINDS:
+        return _plan_copy(kind, detail)
     if kind is FailureKind.RATE_LIMITED:
         wait = f"Wait {_seconds(retry_after_s)}" if retry_after_s else "Wait a moment"
         return FailureCopy(
@@ -438,6 +495,82 @@ def _copy_for(
         kind,
         f"The turn failed unexpectedly{typed}.",
         FailureAction(f"Run /logs to see the diagnostics log{where}.", ("/logs",)),
+    )
+
+
+_LOGIN = "agenthicc provider login chatgpt"
+_USAGE_URL = "https://chatgpt.com/settings/usage"
+_PLAN_KINDS = frozenset(
+    {
+        FailureKind.PLAN_SIGNED_OUT,
+        FailureKind.PLAN_USAGE_DISABLED,
+        FailureKind.PLAN_REAUTH,
+        FailureKind.PLAN_FORBIDDEN,
+        FailureKind.PLAN_NOT_ELIGIBLE,
+        FailureKind.PLAN_USAGE_LIMIT,
+        FailureKind.PLAN_UNSUPPORTED,
+    }
+)
+
+
+def _plan_copy(kind: FailureKind, detail: str) -> FailureCopy:
+    """The copy of a ChatGPT plan failure (PRD-268 section 6.9): one message, one action.
+
+    Nothing here offers to resend, retry later by guessing a reset time, or switch route:
+    a person picks an API-key provider with ``/model`` themselves.
+    """
+    switch = "/model"
+    if kind is FailureKind.PLAN_SIGNED_OUT:
+        return FailureCopy(
+            kind,
+            "You are not signed in to ChatGPT.",
+            FailureAction(f"Run `{_LOGIN}`.", (_LOGIN,)),
+        )
+    if kind is FailureKind.PLAN_USAGE_DISABLED:
+        return FailureCopy(
+            kind,
+            "ChatGPT plan usage is off.",
+            FailureAction(
+                f"Enable it when you sign in (`{_LOGIN}`), or run /model to use your own API key.",
+                (_LOGIN, switch),
+            ),
+        )
+    if kind is FailureKind.PLAN_REAUTH:
+        return FailureCopy(
+            kind,
+            "Your ChatGPT session expired or the connection was removed.",
+            FailureAction(f"Run `{_LOGIN}`.", (_LOGIN,)),
+        )
+    if kind is FailureKind.PLAN_FORBIDDEN:
+        return FailureCopy(
+            kind,
+            "ChatGPT plan usage isn't permitted here (region or policy).",
+            FailureAction(f"Check {_USAGE_URL}, or run /model to use your own API key.", (switch,)),
+        )
+    if kind is FailureKind.PLAN_NOT_ELIGIBLE:
+        return FailureCopy(
+            kind,
+            "This ChatGPT account is not eligible for plan usage in other apps.",
+            FailureAction(
+                f"Check your plan at {_USAGE_URL}, or run /model to use your own API key.",
+                (switch,),
+            ),
+        )
+    if kind is FailureKind.PLAN_USAGE_LIMIT:
+        return FailureCopy(
+            kind,
+            "Your ChatGPT plan usage limit was reached.",
+            FailureAction(
+                f"Manage usage at {_USAGE_URL}. Nothing was switched; /model picks another "
+                "provider only if you choose it.",
+                (switch,),
+            ),
+        )
+    named = f" ({detail})" if detail else ""
+    return FailureCopy(
+        kind,
+        f"ChatGPT plan usage does not support part of this request{named}.",
+        FailureAction("Change that setting; the request was not sent again."),
     )
 
 

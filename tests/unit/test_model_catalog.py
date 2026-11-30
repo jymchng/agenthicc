@@ -465,6 +465,7 @@ def test_prd266_scopes_come_first_and_a_cold_cache_offers_the_static_scopes(
         "openai",
         "ollama",
         "litellm",
+        "chatgpt",
         "alpha",
         "beta",
         "local",

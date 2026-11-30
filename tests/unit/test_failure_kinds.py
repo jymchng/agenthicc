@@ -217,7 +217,9 @@ def test_the_lauren_transport_wrapper_keeps_the_kind(
 
 
 def test_every_kind_is_covered_by_a_real_exception() -> None:
-    assert {case[2] for case in CASES} == set(FailureKind)
+    # The ChatGPT plan kinds (PRD-268) have their own table in test_chatgpt_errors.py.
+    plan_kinds = {kind for kind in FailureKind if kind.value.startswith("plan_")}
+    assert {case[2] for case in CASES} == set(FailureKind) - plan_kinds
 
 
 def test_the_prefix_allow_list_matches_the_installed_sdks_wording() -> None:
