@@ -12,7 +12,7 @@ related_prds:
 
 # SUBAGENT-22 — A worker's default context is the model's usable window
 
-Implements proposal E3 of [SUBAGENT-20](SUBAGENT-20-capability-gaps-and-enhancements.md),
+Implements proposal E3 of SUBAGENT-20,
 tracked as [issue #56](https://github.com/jymchng/agenthicc/issues/56), which
 the owner labelled `should-implement`.
 

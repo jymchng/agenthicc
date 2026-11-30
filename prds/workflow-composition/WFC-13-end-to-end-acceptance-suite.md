@@ -14,7 +14,7 @@ tags: [testing, e2e, cassettes, acceptance, performance]
 ## 1. Summary
 
 Unit and integration tests prove each piece. The six outcomes of
-[WFC-00](WFC-00-programme-and-study.md) are only true if the pieces compose in
+WFC-00 are only true if the pieces compose in
 a real session: stack, tools, reload, trust, surface and skills together. This
 PRD defines nine scenario tests, the harness they share, a traceability table
 that ties every WFC acceptance criterion to a named test, and the CI gate that

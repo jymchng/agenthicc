@@ -1,13 +1,10 @@
 # Tool robustness and effectiveness (TOOLR series)
 
 A review of every tool agenthicc offers its agents, and the PRDs that act on it.
-Start with [TOOLR-00](TOOLR-00-tool-review.md): the inventory, the method, each
-finding with its evidence (several reproduced against the shipped tools), and
-the routing table below.
+The study that produced them (TOOLR-00) is no longer kept in this directory.
 
 | PRD | Title | Priority |
 |---|---|---|
-| [TOOLR-00](TOOLR-00-tool-review.md) | Review of every tool agenthicc gives its agents | — |
 | [TOOLR-01](TOOLR-01-lossless-file-edits.md) | Lossless, exact and atomic file edits | P0 |
 | [TOOLR-02](TOOLR-02-command-execution-hygiene.md) | Command execution that is isolated, bounded and runs the project's own interpreter | P0 |
 | [TOOLR-03](TOOLR-03-git-tool-correctness.md) | Git tools that are non-interactive, bounded and exact | P1 |
