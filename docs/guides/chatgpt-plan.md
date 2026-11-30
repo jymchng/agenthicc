@@ -36,6 +36,27 @@ pre-flight stops the first prompt and says to run `/model`. `/model` lists the a
 models (fetched from `GET /v1/models`, cached for 24 hours per account) with their display
 names, context windows and supported reasoning levels; `/model chatgpt` opens that list.
 
+## On a machine with no browser (a VPS)
+
+OpenAI's Sign in with ChatGPT is a loopback flow, so `provider login chatgpt` needs a
+browser that can reach `127.0.0.1` on the machine you sign in on. On a server, use
+`--no-browser` (it prints the address and accepts the final callback address pasted back).
+
+Codex has a **device-code** flow instead: you open a page on any device and type a short
+code. OpenAI's SIWC pages do not offer it, and the token it issues belongs to Codex's own
+client, which Codex sends to `chatgpt.com/backend-api/codex`, not to the public API this
+provider uses. Which endpoint accepts that token is not known until someone tries it, so
+there is a probe, not yet a login command:
+
+```bash
+uv run python scripts/chatgpt_device_probe.py            # prints a code and a URL
+```
+
+It follows Codex's protocol, keeps the tokens in memory, sends one small request to each
+endpoint and prints a redacted table of what OpenAI answered. It uses Codex's public client
+id, an unofficial use of that registration (PRD-268 D-1 ruled it out; the owner overrode it
+for this flow). Use your own account, on your own machine.
+
 ## What agenthicc does not do
 
 - It never reads the Codex CLI's `~/.codex/auth.json`, never uses the Codex OAuth client,
