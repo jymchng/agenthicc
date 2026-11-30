@@ -520,7 +520,14 @@ Limits to know about:
 - A type with `permissions.workspace_paths` retains its scoped roots in a
   worktree. Repository-relative roots point into the worker's checkout.
 - A retry of a worker (see [Controlling pools](#controlling-pools-from-the-model))
-  runs in your workspace, not in a fresh worktree.
+  is isolated exactly as its first attempt was. A worker that ran in a worktree is
+  retried in a new one, cut from a fresh snapshot of your workspace *as it is now*
+  (so it holds what the other workers applied), and its patch is applied back the
+  same way. It does not start from the failed attempt's edits: those stay on that
+  attempt's kept branch, which the retry leaves alone. A worker that ran shared is
+  retried shared. A retry that needs a worktree and cannot get one is refused with
+  the reason (`the retry needs its own worktree, as the first attempt had, but …`);
+  it never runs in your workspace instead.
 - After a crash, `git worktree list` and `git worktree prune` find and clear
   orphaned worktrees; `git branch --list 'agenthicc/*'` lists their branches.
 
@@ -1016,7 +1023,8 @@ The default is `queue` in the terminal and `fail` in other runners.
   a finished pool as a new attempt with the original type, model, policy,
   pool scope and depth. It refuses a pool still running, a retry that would exceed
   `subagents.max_active_pools` (a retry reactivates its pool), a worker that
-  succeeded or never started, and an unknown worker, each with its reason.
+  succeeded or never started, an unknown worker, and a retry whose worktree
+  cannot be made, each with its reason.
 
 Retryability does not depend on which pool the TUI panel shows: the
 conversation registry keeps every live pool and the 32 most recent finished
