@@ -52,7 +52,12 @@ from agenthicc.result_contracts import (
 )
 from agenthicc.security import AgentCapabilityScope
 from agenthicc.subagents.communication import AgentMessageBroker, make_child_communication_tools
-from agenthicc.subagents.governance import expand_tool_allowlist, resolve_depth_tier
+from agenthicc.subagents.governance import (
+    depth_limit_message,
+    expand_tool_allowlist,
+    nesting_notice,
+    resolve_depth_tier,
+)
 from agenthicc.subagents.policy import (
     SubagentExecutionPolicy,
     child_app_state,
@@ -2092,7 +2097,8 @@ class SubagentWorker:
             if parent_workflow_tools is not None
             else None
         )
-        filtered.extend(self._nested_spawn_tools(inherited_tools))
+        nested_spawn_tools = self._nested_spawn_tools(inherited_tools)
+        filtered.extend(nested_spawn_tools)
         if self._communication is not None:
             filtered.extend(make_child_communication_tools(self._communication, self._task.task_id))
         if self._spec.output_schema is not None:
@@ -2182,6 +2188,7 @@ class SubagentWorker:
             system += "\n\n" + self._policy.prompt_section()
             if self._policy.system_prompt_suffix:
                 system += "\n\n" + self._policy.system_prompt_suffix
+        system += nesting_notice(self._depth, self._max_depth, can_spawn=bool(nested_spawn_tools))
         if self._worker_workspace is not None:
             system += _WORKSPACE_SECTION
         if self._communication is not None:
@@ -2853,10 +2860,7 @@ class SubagentPool:
         stop_grace_s: float = 5.0,
     ) -> None:
         if isinstance(depth, bool) or isinstance(max_depth, bool) or not 1 <= depth <= max_depth:
-            raise SubagentAdmissionError(
-                f"Subagent depth limit exceeded: current depth {depth}, limit {max_depth}. "
-                "Increase subagents.max_depth to allow nested pools."
-            )
+            raise SubagentAdmissionError(depth_limit_message(depth, max_depth))
         if isinstance(max_tasks, bool) or max_tasks < 1:
             raise SubagentAdmissionError("Subagent task ceiling must be a positive integer.")
         if isinstance(max_active_pools, bool) or max_active_pools < 1:

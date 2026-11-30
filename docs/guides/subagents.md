@@ -792,8 +792,18 @@ the worker withholds the tool at the limit even if a role explicitly allows it.
 To opt a custom type into bounded nesting, raise `max_depth` and add
 `spawn_subagents` to that type's `allowed_tools`. The direct pool constructor
 also refuses any child depth above the configured maximum, so tool visibility is
-not the only guard. Refusals include current depth, limit, and the setting to
-change.
+not the only guard. Refusals include current depth, limit, `Remaining nesting
+levels: 0`, and the setting to change.
+
+Every worker is also told where it stands. Its system prompt ends the role and
+policy text with a `NESTING DEPTH` section: its depth of the most `max_depth`
+allows, the nesting levels it has left (`max_depth − depth`), and whether
+`spawn_subagents` is actually available to it. A worker with levels left and the
+tool is told what a pool it starts will have (depth + 1, one level fewer); a
+worker at the limit is told it cannot start subagents; a worker whose role or
+mode withholds the tool is told so even when levels remain. The notice is
+advisory text: tool visibility and the pool's own depth check still enforce the
+limit.
 
 The default fan-out settings are finite:
 

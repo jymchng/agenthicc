@@ -225,7 +225,11 @@ def make_spawn_subagents_tool(
         _worker_model,
     )
     from agenthicc.config import SubagentSettings
-    from agenthicc.subagents.governance import resolve_depth_tier, validate_depth_tiers
+    from agenthicc.subagents.governance import (
+        depth_limit_message,
+        resolve_depth_tier,
+        validate_depth_tiers,
+    )
     from agenthicc.subagents.types import DEFAULT_REGISTRY
     from agenthicc.tools.capabilities import get_tool_capabilities, tool_read
 
@@ -334,10 +338,7 @@ def make_spawn_subagents_tool(
             return {
                 "ok": False,
                 "status": "refused",
-                "error": (
-                    f"Subagent depth limit exceeded: current depth {pool_depth}, limit "
-                    f"{_settings.max_depth}. Increase subagents.max_depth to allow nested pools."
-                ),
+                "error": depth_limit_message(pool_depth, _settings.max_depth),
                 "depth": pool_depth,
                 "parent_pool_id": parent_pool_id,
             }

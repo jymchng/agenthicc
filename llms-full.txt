@@ -56,7 +56,10 @@ role allow-list, the parent's capability gate, and—when supplied—the same
 approval service and workspace policy, further narrowed by type permissions.
 Workers do not share the parent's short-term message memory. The default
 `subagents.max_depth = 1` withholds delegation; a type can delegate only when
-explicitly permitted and below the configured depth limit. Pools have finite
+explicitly permitted and below the configured depth limit. Each worker's system
+prompt states its depth, the nesting levels it has left and whether
+`spawn_subagents` is available to it; a refusal at the limit reports
+`Remaining nesting levels: 0`. Pools have finite
 task, concurrency, process-wide active-pool, and worker-count
 ceilings, but no turn, tool-call, time or cost limit; they carry bounded ancestry for cycle refusal and report depth and
 parent-pool identity. Empty provider finals receive one bounded finalisation

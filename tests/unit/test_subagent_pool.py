@@ -475,7 +475,7 @@ class TestSubagentPoolGovernance:
 
         with pytest.raises(
             pool_module.SubagentAdmissionError,
-            match=r"current depth 2, limit 1.*subagents.max_depth",
+            match=r"current depth 2, limit 1\. Remaining nesting levels: 0\..*subagents.max_depth",
         ):
             self._pool(depth=2, max_depth=1)
 
@@ -682,6 +682,72 @@ class TestSubagentWorkerRouting:
 
         assert "spawn_subagents" in await visible_tool_names(depth=1, max_depth=2)
         assert "spawn_subagents" not in await visible_tool_names(depth=2, max_depth=2)
+
+    async def test_worker_prompt_states_the_nesting_levels_it_has_left(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SUBAGENT-23: the notice follows the tool the worker really has."""
+        from agenthicc.config import SubagentSettings
+        from agenthicc.subagents.pool import SubagentWorker
+        from agenthicc.subagents.types import SubagentTypeRegistry, SubagentTypeSpec
+        from agenthicc.tools.base import tool_name
+
+        delegating = SubagentTypeSpec(
+            name="delegating",
+            allowed_tools=frozenset({"spawn_subagents"}),
+            system_prompt="Delegate focused work.",
+        )
+        plain = SubagentTypeSpec(
+            name="plain", allowed_tools=frozenset(), system_prompt="Work alone."
+        )
+        registry = SubagentTypeRegistry()
+        registry.register(delegating)
+        registry.register(plain)
+
+        async def run(
+            spec: SubagentTypeSpec, *, depth: int, max_depth: int
+        ) -> tuple[str, set[str]]:
+            worker = SubagentWorker(
+                task=SubagentTask("t1", spec.name, "inspect"),
+                spec=spec,
+                index=1,
+                parent_runner=SimpleNamespace(_transport=object()),
+                parent_model="model",
+                tool_surface=ToolSurface(0, tuple([])),
+                depth=depth,
+                pool_id="pool-parent",
+                max_depth=max_depth,
+                subagent_settings=SubagentSettings(max_depth=max_depth),
+                subagent_registry=registry,
+            )
+            captured = await self._run_with_capture(monkeypatch, worker)
+            tools = captured["tools"]
+            assert isinstance(tools, tuple)
+            return str(captured["system"]), {tool_name(tool) for tool in tools}
+
+        # The default depth limit: no levels left, and the tool is not there.
+        system, tools = await run(delegating, depth=1, max_depth=1)
+        assert "## NESTING DEPTH" in system
+        assert "depth 1 of at most 1" in system
+        assert "You have 0 nesting levels left" in system
+        assert "spawn_subagents is not available to you" in system
+        assert "spawn_subagents" not in tools
+
+        # Nesting enabled and the tool offered: the levels left, and what the pool gets.
+        system, tools = await run(delegating, depth=1, max_depth=3)
+        assert "spawn_subagents" in tools
+        assert "You have 2 nesting levels left" in system
+        assert "runs at depth 2, and its workers have 1 left" in system
+        system, tools = await run(delegating, depth=2, max_depth=3)
+        assert "You have 1 nesting level left" in system
+        assert "its workers have 0 left" in system
+
+        # Levels remain but the role withholds the tool: it is told, not promised.
+        system, tools = await run(plain, depth=1, max_depth=3)
+        assert "spawn_subagents" not in tools
+        assert "You have 2 nesting levels left" in system
+        assert "not available to you in this role or mode" in system
 
     async def test_builtin_workers_never_expose_spawn_tool_at_default_depth(
         self,

@@ -266,6 +266,9 @@ soon as it is registered.
   `spawn_subagents` applies each type's own unless the call passes `timeout_s`.
 - `allowed_tools` is a ceiling applied after the parent's phase and mode filters,
   so a worker can never exceed the parent.
+- Each worker's prompt states its depth, the nesting levels it has left and
+  whether `spawn_subagents` is available to it; a refusal at the depth limit says
+  `Remaining nesting levels: 0`.
 - No subagent type can commit to git.
 - Workers get no parent transcript and a fresh short-term memory; task text must
   be self-contained.
