@@ -125,7 +125,12 @@ labelled untrusted process data; call `inspect_terminal` for all of it.
   that asked for it was handed that outcome directly.
 - Terminals from an earlier run of the same session are history and are not
   announced. A terminal that was still running when the previous process died is
-  announced once as `orphaned`, and its process may still be running.
+  announced once as `orphaned`. The notice says what became of its process:
+  still running (with its pid and the choice to stop it with `stop_terminal` or
+  leave it), no longer running (with the last output recorded), or not
+  identifiable. agenthicc does not reattach to the process, and stops nothing on
+  its own. See
+  [Terminals an earlier process left behind](workflows.md#terminals-an-earlier-process-left-behind).
 - At most 8 are announced at one boundary; the rest follow at the next.
 - A workflow phase's turns see them too, at the phase's tool boundaries. A
   terminal announced to a phase is not announced to the session again.

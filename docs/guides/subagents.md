@@ -910,6 +910,14 @@ a duplicate pool. If the process crashes, resume marks unfinished workers
 `interrupted` and preserves results already written. It does not automatically
 rerun interrupted work. A graceful session shutdown records `cancelled` instead.
 
+An interrupted background or phase-owned pool is announced once, as one notice
+for the pool rather than one per worker. The notice names the workers that
+finished and those that did not, says that nothing was run again, and points to
+`collect_subagent_results` for the finished results. Whether to spawn the
+unfinished tasks again is the agent's decision: a worker that did not finish may
+have left partial changes. See
+[Subagent pools a restart interrupted](workflows.md#subagent-pools-a-restart-interrupted).
+
 ### Background pools
 
 In a direct terminal turn, `spawn_subagents` returns a durable `running` receipt

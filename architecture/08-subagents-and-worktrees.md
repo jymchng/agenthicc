@@ -87,6 +87,13 @@ yields `PendingNotice`s; `JournalNoticeSource` combines four kinds:
 A notice has a stable `message_id`, so delivery is idempotent across restarts.
 Worker and process text inside a notice is labelled untrusted.
 
+A pool that a restart interrupted is one `worker` notice for the whole pool
+(`subagent-pool-interrupted:<pool id>`). It names the workers that finished and
+those that did not, and acknowledges every worker of the pool when it is
+delivered. Nothing is run again. An orphaned terminal's notice says whether its
+process is still running and whether `stop_terminal` may stop it
+([11](11-background-sessions-and-terminals.md)).
+
 Delivery happens at a turn's tool boundary ([05](05-agent-turn.md)). When no
 turn is running, `TUISession` schedules a wake turn, unless a wake is paused,
 a resume is pending, the workflow is paused, or recovery records are open.

@@ -54,6 +54,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by `failure_copy(gave_up=)`. `network_retry` and `provider_recovery_retry` no longer have
   scrollback renderers; `retry_episode` does.
 
+### Fixed — resuming a workflow no longer loses or repeats work silently (PRD-279)
+
+- **Every built-in workflow is resumed by the recovery gate.** `nox -s workflow_recovery` now
+  starts each built-in with a scripted model, stops it after its first phase, and resumes it from
+  the checkpoint on disk. A new built-in is picked up from the registry.
+- **`parallel_code_plan` can be resumed.** Its checkpoint was written as a plain `code_plan`
+  context: a resume in the first phase raised `TypeError`, and a later one was refused with
+  `checkpoint_phase_mismatch`. A workflow's own codec now encodes a context that subclasses a
+  framework context, and each boundary checkpoint names the phase a resume enters.
+- **A failed checkpoint write no longer ends the run.** The write is tried once more. If it still
+  fails, the run pauses on the last checkpoint that was saved, and the transcript says which phase
+  and time `/workflow resume` continues from. Only a run with no checkpoint at all fails.
+- **A terminal left running by an earlier process is announced with what became of it.** If its
+  process is still running, the agent is given its pid and may stop it with `stop_terminal`, which
+  signals it only while it is provably the process that terminal started. If it is gone, the agent
+  gets the last recorded output. Nothing is stopped at resume, and an orphan stays news until the
+  agent has been told, however many restarts that takes.
+- **An interrupted subagent pool is announced once, as a pool.** The notice names the workers
+  that finished and those that did not. Nothing is run again; a phase that owned the pool cannot
+  transition until it has collected it, and the refusal says the pool was interrupted.
+- **Counters that must survive a resume.** `WorkflowRunHandle.phase_counter()` and
+  `set_phase_counter()` keep a counter of the current phase in the checkpoint.
+- **The guide says what a resume restores**, restarts and does not restore.
+
 ### Added — the reasoning effort beside the model (PRD-278)
 
 - **An effort indicator.** The status line, the welcome banner and the screen-reader status

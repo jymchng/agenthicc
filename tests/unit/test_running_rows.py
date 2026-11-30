@@ -132,6 +132,8 @@ class _Handle:
         self.phase_index = 0
         self.topology_phase_names = ("clarify", "decide_goals", "implement_goal", "summarize")
         self.workflow = None
+        self.checkpoint_diagnostic = ""
+        self.error_revision = 0
 
 
 def _session(state: AppState) -> object:
@@ -187,6 +189,7 @@ def test_the_real_handle_announces_phase_and_lifecycle_changes(tmp_path: object)
     handle.phase_index = 0
     handle.phase_iteration = 0
     handle.checkpoint_supported = False
+    handle.phase_progress = {}
     handle.workflow = None
     handle.topology_phase_names = ()
     handle.update_phase("clarify", 0, 1)
@@ -215,6 +218,7 @@ def test_a_failing_listener_never_breaks_the_workflow() -> None:
     handle.phase_index = 0
     handle.phase_iteration = 0
     handle.checkpoint_supported = False
+    handle.phase_progress = {}
     handle.workflow = None
     handle.topology_phase_names = ()
     handle.update_phase("clarify", 0, 1)  # does not raise

@@ -2028,12 +2028,34 @@ class TUISession:
         if handle is not None:
             handle.on_change = self._publish_workflow_progress
 
+    def _announce_unsaved_workflow_state(self, handle: WorkflowRunHandle) -> None:
+        """Say in the transcript that a paused run resumes from an earlier state (PRD-279).
+
+        A checkpoint write failed while the run paused, and the handle went
+        back to the last one saved. The line is durable and written once per
+        failure: the event ID carries the run and its error revision.
+        """
+        diagnostic = handle.checkpoint_diagnostic
+        if not diagnostic or handle.lifecycle != "paused":
+            return
+        self._ctx.app_state.conversation.append_event(
+            "error",
+            {
+                "message": (
+                    f"{handle.workflow_name}: {diagnostic} "
+                    f"/workflow resume {handle.run_id} continues from there."
+                )
+            },
+            event_id=f"workflow-checkpoint-unsaved:{handle.run_id}:{handle.error_revision}",
+        )
+
     def _publish_workflow_progress(self, handle: WorkflowRunHandle) -> None:
         """Mirror *handle*'s workflow, phase and lifecycle into presentation state."""
         import dataclasses as _dc
 
         from agenthicc.workflows.plugin import WorkflowRun
 
+        self._announce_unsaved_workflow_state(handle)
         app_state = self._ctx.app_state
         lifecycle = handle.lifecycle
         status = {
@@ -3060,9 +3082,10 @@ class TUISession:
             checkpoint = record.checkpoint
             assert checkpoint is not None
             disposition = "interrupted" if record.interrupted else "paused"
+            unsaved = f" {record.checkpoint_diagnostic}" if record.checkpoint_diagnostic else ""
             self._ctx.app_state.conversation.notification.set(
                 f"Workflow '{checkpoint.workflow_name}' is {disposition} at "
-                f"{checkpoint.current_phase or 'its saved state'}. "
+                f"{checkpoint.current_phase or 'its saved state'}.{unsaved} "
                 f"Use /workflow resume {record.run_id} to continue."
             )
         except Exception as exc:  # noqa: BLE001
