@@ -250,9 +250,10 @@ Keep the same workflow run, stack frame, phase invocation, branch ownership,
 provider history, configuration, resolved provider profile, effective mode,
 remaining parent deadline, and tool exchange. If a worker is in a provider
 request, tool call, retry backoff, question wait, or cleanup, its task
-continues from that state. Keep pool lineage, admission slots, absolute worker
-deadlines, attempt counters, progress clocks, worktree identities, pending
-artifact publication, and usage attribution.
+continues from that state. Keep pool lineage, admission slots, attempt
+counters, progress clocks, worktree identities, pending artifact publication,
+and usage attribution. A worker has no time limit, so a handoff has none to
+carry or reset: a worker simply keeps running.
 
 The same runtime remains responsible for admission during handoff. A spawn
 racing detach has one outcome. A durable admission stays in its owning phase
@@ -325,7 +326,7 @@ storage. Project safe IDs, statuses, counts, and reason codes in the hub.
 | Runtime process dies | Use verified process identity and owner fencing to release stale claims and mark the corresponding background attempt recoverable. Preserve journaled effects and terminal results. Settle genuinely lost workers as interrupted, ensure owned resources are accounted for, and resume the original checkpoint only via the existing authorized recovery path. |
 | Runtime or worker identity is uncertain | Surface an actionable recovery state. Preserve the live fence until identity or permitted recovery is established. |
 | Operator cancels, resets, or abandons | Settle the addressed execution scope and its resources before releasing it. Preserve bounded evidence and the cause of termination. Detach, attach, and reconcile do not share the cancellation action. |
-| Parent or worker deadline expires during or after handoff | Apply the existing deadline behavior using the remaining time. Keep the original phase checkpoint and the terminal evidence available for collection or recovery. |
+| The parent's own deadline expires during or after handoff | Apply the existing deadline behavior using the remaining time; workers have no deadline and keep running. Keep the original phase checkpoint and the terminal evidence available for collection or recovery. |
 
 ## Acceptance criteria and verification
 
@@ -346,8 +347,8 @@ execution continuity.
 | A5 | Operator and parent communications survive cutover. | Integration with a queued message, pending approval, pending operator question, and a pool's direct update or `ask_parent`. Race responses from the terminal and inbox. Assert ordered input, one winning response per request, stable IDs and deadlines, and delivery only in the owning phase. Drop and duplicate activity hints. Check append-before-ack replay and zero parked provider polling. |
 | A6 | Request and lease fencing make the handoff idempotent. | Unit transition matrix with the store's real compare-and-set contract. Race repeated aliases, capacity reservation, detach and attach, dispatch restart, stale PID/token, and stale finalizer. Assert one writer, one committed controller generation, one background attempt, and one slot per adoption. |
 | A7 | Loss of the client or service does not replay a live pool. | Subprocess fault injection before prepare, after durable prepare, after commit before acknowledgement, after acknowledgement, and during service restart. Verify the correct durable disposition and inspect real worker continuity after the client is gone. Inject a verified runtime death separately and prove one recovery decision, truthful interrupted outcomes, and zero automatic relaunch of lost workers. |
-| A8 | Policies and resources remain in force after adoption. | Compare effective mode and tool schemas before and after handoff, including an explicitly restricted role and a denied and allowed write. Gate two mutating workers in separate worktrees with a dirty parent snapshot. Verify unchanged worktree identities, one apply per accepted patch, durable artifacts, correct usage, retained retry/backoff counters, and original deadline enforcement. Include a nested pool where the existing lineage policy allows one. |
-| A9 | Pause, cancel, reset, abandon, and timeout remain distinct. | Through the service and after live reattach, cover explicit pause before detach, operator resume after workers finish, worker cancel, run abort, phase reset, and deadline expiry. Assert checkpoint and pool lifecycle evidence, scope-limited cleanup, and reason codes. |
+| A8 | Policies and resources remain in force after adoption. | Compare effective mode and tool schemas before and after handoff, including an explicitly restricted role and a denied and allowed write. Gate two mutating workers in separate worktrees with a dirty parent snapshot. Verify unchanged worktree identities, one apply per accepted patch, durable artifacts, correct usage, retained retry/backoff counters, and no worker time limit before or after. Include a nested pool where the existing lineage policy allows one. |
+| A9 | Pause, cancel, reset, abandon, and timeout remain distinct. | Through the service and after live reattach, cover explicit pause before detach, operator resume after workers finish, worker cancel, run abort, phase reset, and the parent's deadline expiry. Assert checkpoint and pool lifecycle evidence, scope-limited cleanup, and reason codes. |
 | A10 | Ineligible and ordinary sessions retain their documented behavior. | Regression cases for a live legacy terminal-owned pool, disabled service, exhausted capacity, unavailable local transport, a terminal-bound operation, old checkpoints, and an ordinary session without active pools. Assert typed refusal or supported handoff, single session identity, and the existing dead-worker recovery behavior. |
 | A11 | The CLI and TUI remain responsive at cutover. | Exercise a gated provider request and multiple live workers while the client confirms handoff. Assert causal completion with gates held, a single confirmation, accessible status, and no false cancelled or completed row. Measure warmed handoff time as time spent in local routing, persistence, and acknowledgement. Test on supported platforms using their real control transport and process identity adapters. |
 | A12 | A handoff never cancels a live worker in an ordinary session. | Subprocess PTY test: five gated Explorers in a session with no workflow, with the parent yielded, mid provider request, and inside an explicit foreground spawn. Issue each alias. Assert the same runtime, pool and worker IDs, no `subagent_worker_result` or cancellation record and no `parent_cancelled` anywhere before release, and five successful results after. In-process test: a terminal-owned session refuses with `runtime_not_hosted` and leaves the workers, the store and the handoff state untouched. |
@@ -380,7 +381,7 @@ and observe the owner and provider trace from outside its process.
 | A5 | [Pending question, ordered provider input and lost acknowledgement](../../tests/e2e/test_live_subagent_handoff.py), [approval and scoped worker questions](../../tests/integration/test_workflow_phase_subagents.py) |
 | A6 | [A single lease, duplicate requests, stale generations and concurrent capacity reservations](../../tests/unit/test_live_handoff_store.py) |
 | A7 | [Controller loss at the durable transitions and verified runtime death](../../tests/e2e/test_live_subagent_handoff.py) |
-| A8 | [Dirty worktree snapshots, isolated edits, mode capabilities, worker deadlines and transport retries](../../tests/integration/test_workflow_phase_subagents.py) |
+| A8 | [Dirty worktree snapshots, isolated edits, mode capabilities and transport retries](../../tests/integration/test_workflow_phase_subagents.py) |
 | A9 | [Live cancellation](../../tests/e2e/test_live_subagent_handoff.py), [pause, resume, reset, abandon and expiry](../../tests/integration/test_workflow_phase_subagents.py) |
 | A10 | [Capacity and transport failure](../../tests/e2e/test_live_subagent_handoff.py), [legacy phase refusal and terminal-bound operations](../../tests/integration/test_workflow_phase_subagents.py) |
 | A11 | [Shell return with provider gates held](../../tests/e2e/test_live_subagent_handoff.py), [bounded authenticated control and native process identity](../../tests/unit/test_hosted_transport.py) |

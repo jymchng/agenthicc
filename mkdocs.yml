@@ -84,6 +84,7 @@ nav:
       - Architecture: guides/architecture.md
       - Architecture diagram: guides/architecture-diagram.md
       - Configuration: guides/configuration.md
+      - Using OpenAI: guides/openai-login.md
       - Connecting MCP servers: guides/mcp.md
       - Project bootstrap: guides/project-bootstrap.md
       - TUI: guides/tui.md

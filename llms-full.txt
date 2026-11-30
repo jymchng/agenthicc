@@ -83,12 +83,10 @@ description while the JSON-schema enum contains the same registered names.
 `DEFAULT_REGISTRY` remains a deprecated compatibility path, and changes made
 after session construction are not visible to that session.
 
-Its optional `timeout_s` argument is a finite wall-clock deadline in seconds
-for each worker of the call. Omitted, each worker runs under its role's own
-`SubagentTypeSpec.max_turn_time_s` (`DEFAULT_SUBAGENT_TIMEOUT_S`, `3600`, for a
-role that declares none). A
-timed-out or otherwise failed worker is represented in the aggregate; a pool
-with any failure is not placed in the resume cache. Complete cache keys include
+A worker has no wall-clock deadline: `spawn_subagents` takes no `timeout_s` and
+runs each worker until it finishes, fails, or is stopped on purpose. A failed
+worker is represented in the aggregate; a pool with any failure is not placed in
+the resume cache. Complete cache keys include
 role, task, context, inherited parent policy, per-type permission and routing
 revisions, and the effective output schema, so changed constraints, routing, or
 contracts cannot reuse stale output. Structured cached values are revalidated
@@ -106,11 +104,6 @@ background or phase-owned pool is announced as one notice for the pool
 naming the workers that finished and those that did not; a phase that owned it
 has its transition tools refused with `subagents_pending` and
 `interrupted_pools` until it collects the pool (PRD-279).
-
-### DEFAULT_SUBAGENT_TIMEOUT_S
-
-`3600.0`, the finite worker timeout in seconds of a role that declares no
-`max_turn_time_s`.
 
 ## Structured result contracts — `agenthicc.result_contracts`
 
@@ -6241,12 +6234,6 @@ links, and propagates cancellation to linked sessions.
 
 Concurrent typed subagents for agenthicc (PRD-124).
 
-### DEFAULT_SUBAGENT_TIMEOUT_S
-
-```python
-DEFAULT_SUBAGENT_TIMEOUT_S = 3600.0
-```
-
 ### SubagentPermissionConstraints
 
 ```python
@@ -6266,11 +6253,11 @@ class SubagentTypeSpec
 ```
 
 Fields: `name`, `allowed_tools`, `system_prompt`,
-`max_turn_time_s`, `model`, `policy`, `description` (defaults to an empty string
+`model`, `policy`, `description` (defaults to an empty string
 for plugin compatibility), `effort`, `context`, `output_schema`, `permissions`,
 and `completion_evidence`. `allowed_tools=None` means the worker inherits every
 tool its parent session exposes (mode, phase and capability policy still apply).
-A type has no turn limit.
+A type has no turn limit and no time limit.
 `completion_evidence` is `"none"` (default; the text is the product),
 `"mutation"` (a successful workspace-mutating tool call is required) or
 `"action"` (a successful mutating or command-running call is required); the
@@ -6791,9 +6778,8 @@ projection-only and cannot contribute; the timeline re-derives no state.
 ### SubagentPoolState.diagnostics
 
 `SubagentPoolState.diagnostics(now) -> dict[str, object]`: `wall_clock_s`,
-`stuck_workers` (workers `running` at or past `STUCK_TIMEOUT_FRACTION` = 0.8 of
-`WorkerState.timeout_s`), `success_rate_by_type`,
-`transcript_write_failures`, and per-worker `elapsed_s` / `timeout_ratio`.
+`success_rate_by_type`, `transcript_write_failures`, and per-worker `elapsed_s`.
+None of them is a limit.
 `SubagentPoolState` also carries `started_at` and `transcript_write_failures`.
 A failed transcript write increments `TranscriptWriter.write_failures`, calls
 the writer's `on_failure` callback, and the pool emits one
@@ -7065,7 +7051,7 @@ Correlated continuation handle containing the pool broker and live task.
 ### run_pool
 
 ```python
-def run_pool(tasks: 'list[SubagentTask]', parent_runner: 'AgentRunnerBase', parent_model: 'str', tool_surface: 'ToolSurface', max_concurrent: 'int' = 4, app_state: 'AppState | None' = None, processor: 'EventProcessor | None' = None, conv_store: 'ConversationStore | None' = None, registry: 'SubagentTypeRegistry' = <agenthicc.subagents.types.SubagentTypeRegistry object at 0x7df3d2626120>, tool_registry: 'ToolRegistry | None' = None, usage_ledger: "'UsageLedger | None'" = None, conversation_id: 'str' = '', parent_run_id: 'str' = '', provider_options: 'Mapping[str, object] | None' = None, timeout_s: 'float | None' = None, approval_svc: "'ApprovalService | None'" = None, workspace_access: "'WorkspaceAccessPolicy | None'" = None, conversation_journal: "'ConversationJournal | None'" = None, task_fingerprint: 'str' = '', policy: 'SubagentExecutionPolicy | None' = None, communication: 'AgentMessageBroker | None' = None, provider: 'str' = 'unknown', default_model: 'str' = '', default_effort: 'str' = '', default_context: 'int | None' = None, call_model: 'str | None' = None, call_effort: 'str | None' = None, execution_settings: 'ExecutionSettings | None' = None, allowed_models: 'frozenset[str] | None' = None) -> 'AggregatedResult'
+def run_pool(tasks: 'list[SubagentTask]', parent_runner: 'AgentRunnerBase', parent_model: 'str', tool_surface: 'ToolSurface', max_concurrent: 'int' = 4, app_state: 'AppState | None' = None, processor: 'EventProcessor | None' = None, conv_store: 'ConversationStore | None' = None, registry: 'SubagentTypeRegistry' = <agenthicc.subagents.types.SubagentTypeRegistry object at 0x7df3d2626120>, tool_registry: 'ToolRegistry | None' = None, usage_ledger: "'UsageLedger | None'" = None, conversation_id: 'str' = '', parent_run_id: 'str' = '', provider_options: 'Mapping[str, object] | None' = None, approval_svc: "'ApprovalService | None'" = None, workspace_access: "'WorkspaceAccessPolicy | None'" = None, conversation_journal: "'ConversationJournal | None'" = None, task_fingerprint: 'str' = '', policy: 'SubagentExecutionPolicy | None' = None, communication: 'AgentMessageBroker | None' = None, provider: 'str' = 'unknown', default_model: 'str' = '', default_effort: 'str' = '', default_context: 'int | None' = None, call_model: 'str | None' = None, call_effort: 'str | None' = None, execution_settings: 'ExecutionSettings | None' = None, allowed_models: 'frozenset[str] | None' = None) -> 'AggregatedResult'
 ```
 
 Create a SubagentPool and run it. Convenience wrapper; it forwards provider,

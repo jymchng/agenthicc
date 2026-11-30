@@ -196,10 +196,6 @@ def make_spawn_subagents_tool(
     conversation_id / parent_run_id:
         Correlation identifiers used for provider conversation continuity and
         usage-ledger records.  They do not merge worker message histories.
-    timeout_s (returned tool argument):
-        Optional wall-clock timeout in seconds for each worker in one
-        invocation. Omitted, each worker runs under its own role's
-        ``max_turn_time_s``; given, it applies to every worker of the call.
     approval_svc:
         The parent session's approval service. Worker approvals use the
         inherited mode and are attributed to the requesting worker.
@@ -218,7 +214,6 @@ def make_spawn_subagents_tool(
         SubagentAdmissionError,
         SubagentPool,
         SubagentTask,
-        _validate_timeout_s,
         _worker_context_window,
         _worker_memory_tokens,
         _worker_effort,
@@ -312,7 +307,6 @@ def make_spawn_subagents_tool(
     async def spawn_subagents(
         tasks: list[_SpawnTaskInput],
         max_concurrent: int = default_max_concurrent,
-        timeout_s: float | None = None,
         model: str | None = None,
         effort: str | None = None,
     ) -> dict[str, object]:
@@ -328,9 +322,6 @@ def make_spawn_subagents_tool(
                    - workflow (str, optional): Run an eligible named workflow.
                    - params (mapping, optional): String parameters for that workflow.
             max_concurrent: Maximum number of subagents running at once; it must not exceed the configured pool limit.
-            timeout_s: Optional maximum wall-clock seconds for each worker in this
-                       call. Omit it and each worker runs under its own role's
-                       limit (shorter for writers, one hour for the rest).
             model: Optional model override; available only when the operator enables it.
             effort: Optional reasoning-effort override; available only when enabled.
         """
@@ -357,11 +348,6 @@ def make_spawn_subagents_tool(
             "max_concurrent_limit_source": concurrency_limit_source,
             "max_active_pools": _settings.max_active_pools,
         }
-        try:
-            effective_timeout_s = None if timeout_s is None else _validate_timeout_s(timeout_s)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-
         if (model is not None or effort is not None) and not _allow_call_overrides:
             return {
                 "ok": False,
@@ -738,7 +724,6 @@ def make_spawn_subagents_tool(
             conversation_id=conversation_id,
             parent_run_id=parent_run_id,
             provider_options=provider_options,
-            timeout_s=effective_timeout_s,
             approval_svc=approval_svc,
             workspace_access=workspace_access,
             conversation_journal=conversation_journal,
@@ -916,7 +901,7 @@ def make_spawn_subagents_tool(
         structured_values: list[Mapping[str, object]] = [value for value in result.values]
         # Only a completely successful pool is a safe resume cache entry.
         # Caching a partial result would make a resumed call silently reuse a
-        # failed/timeout outcome and report it as successful.
+        # failed outcome and report it as successful.
         if conversation_journal is not None and result.failed == 0:
             # This write is deliberately separate from the parent tool
             # exchange. The parent runner commits that exchange after this

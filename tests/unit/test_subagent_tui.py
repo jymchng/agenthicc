@@ -122,6 +122,49 @@ class TestScrollBufferRenderers:
         assert "3" in out or "Spawning" in out
         assert out.splitlines()[0].startswith("◈ Subagents")
 
+    def test_a_stored_pool_started_event_with_timeout_s_still_renders(self) -> None:
+        """SUBAGENT-31: a persisted event from before the cap was removed carried limits."""
+        out = self._render_event(
+            "subagent_pool_started",
+            {
+                "total": 2,
+                "timeout_s": 3_600.0,
+                "workers": [
+                    {"label": "explorer #1", "task": "check auth", "timeout_s": 3_600.0},
+                    {"label": "implementer #1", "task": "fix it", "timeout_s": 180.0},
+                ],
+            },
+        )
+        assert out.splitlines()[0].startswith("◈ Subagents")
+        assert "explorer #1" in out and "implementer #1" in out
+
+    def test_a_stored_pool_started_kernel_event_with_timeout_s_still_replays(self) -> None:
+        from agenthicc.kernel import Event
+        from agenthicc.kernel.reducer import root_reducer
+        from agenthicc.kernel.state import AppState as KernelState
+
+        stored = Event.create(
+            "SubagentPoolStarted",
+            {
+                "event": "pool_opened",
+                "total": 1,
+                "timeout_s": 3_600.0,
+                "workers": [
+                    {
+                        "worker_id": "w",
+                        "label": "explorer #1",
+                        "type": "explorer",
+                        "timeout_s": 180.0,
+                    }
+                ],
+            },
+        ).to_dict()
+        state = KernelState.create()
+
+        replayed, effects = root_reducer(state, Event.from_dict(stored))
+
+        assert replayed == state and effects == []
+
     def test_pool_started_lists_workers(self) -> None:
         out = self._render_event(
             "subagent_pool_started",

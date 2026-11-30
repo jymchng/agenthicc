@@ -1,10 +1,10 @@
 """Role specifications and registries for concurrent subagent workers.
 
 ``SubagentTypeSpec`` is intentionally declarative: it supplies a stable role
-name, system prompt, maximum turn count, timeout default, and provider tool
-allow-list.  The pool still intersects that allow-list with the parent
-session's visible tools and capability policy, so registering a name does not
-grant a new security capability.  Built-in prompts require workers to report
+name, system prompt, completion evidence, and provider tool allow-list.  The
+pool still intersects that allow-list with the parent session's visible tools
+and capability policy, so registering a name does not grant a new security
+capability.  Built-in prompts require workers to report
 evidence and keep their task scope; custom registries may add roles and plain
 text aggregators without changing the worker lifecycle.
 """
@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_REGISTRY",
-    "DEFAULT_SUBAGENT_TIMEOUT_S",
     "SubagentAggregator",
     "SubagentPermissionConstraints",
     "SubagentTypeRegistry",
@@ -37,11 +36,6 @@ __all__ = [
 #: (a successful workspace-mutating tool call) or ``action`` (a successful
 #: mutating or execute-capability tool call).
 CompletionEvidence = Literal["none", "mutation", "action"]
-
-# Research and build tasks can legitimately take longer than a normal agent
-# turn. The spawn_subagents tool exposes this as its default invocation
-# timeout; callers can still request a shorter or longer finite deadline.
-DEFAULT_SUBAGENT_TIMEOUT_S = 3_600.0
 
 # ── type specifications ───────────────────────────────────────────────────────
 
@@ -97,10 +91,6 @@ class SubagentTypeSpec:
         Full system prompt injected as the ``@agent(system=...)`` argument.
         Must be a self-contained instruction — the task description is appended
         as the first user message, not here.
-    max_turn_time_s:
-        Wall-clock timeout per worker execution.  Default: one hour.  It is the
-        limit a worker runs under unless the ``spawn_subagents`` call passes an
-        explicit ``timeout_s``, which then applies to every worker of the call.
     completion_evidence:
         ``"none"`` (default): the worker's text is its product.
         ``"mutation"``: success requires a successful workspace-mutating tool
@@ -119,7 +109,6 @@ class SubagentTypeSpec:
     name: str
     allowed_tools: frozenset[str] | None
     system_prompt: str
-    max_turn_time_s: float = DEFAULT_SUBAGENT_TIMEOUT_S
     #: Optional per-definition model; empty inherits the parent model.
     model: str = ""
     #: A stricter mode/capability snapshot for this definition.
@@ -245,7 +234,6 @@ _BUILTIN_SPECS: list[SubagentTypeSpec] = [
         description="Implement a narrowly scoped code change and verify it.",
         allowed_tools=None,
         system_prompt=_IMPLEMENTER_PROMPT,
-        max_turn_time_s=180.0,
         completion_evidence="mutation",
     ),
     SubagentTypeSpec(
@@ -253,7 +241,6 @@ _BUILTIN_SPECS: list[SubagentTypeSpec] = [
         description="Carry out an implementation or build task end to end.",
         allowed_tools=None,
         system_prompt=_EXECUTOR_PROMPT,
-        max_turn_time_s=300.0,
         completion_evidence="action",
     ),
     SubagentTypeSpec(
@@ -261,7 +248,6 @@ _BUILTIN_SPECS: list[SubagentTypeSpec] = [
         description="Write and run tests for the requested component.",
         allowed_tools=None,
         system_prompt=_TESTER_PROMPT,
-        max_turn_time_s=180.0,
         completion_evidence="action",
     ),
     SubagentTypeSpec(
@@ -275,14 +261,12 @@ _BUILTIN_SPECS: list[SubagentTypeSpec] = [
         description="Write or update accurate documentation for the requested change.",
         allowed_tools=None,
         system_prompt=_DOCUMENTER_PROMPT,
-        max_turn_time_s=150.0,
     ),
     SubagentTypeSpec(
         name="verifier",
         description="Adversarially verify a requirement using source evidence and tests.",
         allowed_tools=None,
         system_prompt=_VERIFIER_PROMPT,
-        max_turn_time_s=150.0,
     ),
     SubagentTypeSpec(
         name="researcher",

@@ -40,7 +40,6 @@ def _registry(tool_name: str) -> SubagentTypeRegistry:
             name="researcher",
             allowed_tools=frozenset({tool_name}),
             system_prompt="Use the research tool and report its result.",
-            max_turn_time_s=10.0,
         )
     )
     return registry
@@ -53,7 +52,6 @@ def _implementer_registry(*tool_names: str) -> SubagentTypeRegistry:
             name="implementer",
             allowed_tools=frozenset(tool_names),
             system_prompt="Make the requested change with the available tools.",
-            max_turn_time_s=10.0,
             completion_evidence="mutation",
         )
     )
@@ -90,7 +88,6 @@ def _contract_registry() -> SubagentTypeRegistry:
             name="reporter",
             allowed_tools=frozenset(),
             system_prompt="Return the requested report.",
-            max_turn_time_s=10.0,
             output_schema={
                 "type": "object",
                 "properties": {
@@ -140,7 +137,6 @@ async def test_structured_result_submission_uses_contract_schema_and_returns_val
     try:
         result = await spawn(
             tasks=[{"type": "reporter", "task": "Count reviewed files."}],
-            timeout_s=30,
         )
         worker = journal.fold_subagent_worker_results()[0]
     finally:
@@ -185,7 +181,6 @@ async def test_structured_result_is_redacted_before_delivery_and_persistence(
 
     result = await spawn(
         tasks=[{"type": "reporter", "task": "Return a safe report."}],
-        timeout_s=30,
     )
 
     worker = journal.fold_subagent_worker_results()[0]
@@ -220,8 +215,8 @@ async def test_structured_result_lifecycle_resume_preserves_validated_values(
     )
     tasks = [{"type": "reporter", "task": "Count reviewed files."}]
 
-    first = await spawn(tasks=tasks, timeout_s=30)
-    resumed = await spawn(tasks=tasks, timeout_s=30)
+    first = await spawn(tasks=tasks)
+    resumed = await spawn(tasks=tasks)
 
     assert first["ok"] is True
     assert resumed["ok"] is True
@@ -253,7 +248,6 @@ async def test_structured_result_validation_failure_is_typed_and_counts_as_failu
 
     result = await spawn(
         tasks=[{"type": "reporter", "task": "Count reviewed files."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -279,7 +273,6 @@ async def test_contract_worker_without_submission_fails(tmp_path: Path) -> None:
 
     result = await spawn(
         tasks=[{"type": "reporter", "task": "Count reviewed files."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -318,7 +311,6 @@ async def test_structured_result_projector_failure_is_typed_and_counts_as_failur
 
     result = await spawn(
         tasks=[{"type": "reporter", "task": "Count reviewed files."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -357,7 +349,6 @@ async def test_renderer_failure_is_contained_as_a_failed_worker(
 
     result = await spawn(
         tasks=[{"type": "reporter", "task": "Count reviewed files."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -390,7 +381,6 @@ async def test_real_subagent_executes_mock_requested_tool_and_continues() -> Non
 
     result = await spawn(
         tasks=[{"type": "researcher", "task": "Find the chapter-7 fact."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is True
@@ -483,7 +473,6 @@ async def test_ctrl_b_backgrounds_a_pool_and_keeps_it_session_owned(
             spawn_task = asyncio.create_task(
                 spawn(
                     tasks=[{"type": "researcher", "task": "Wait for the test release."}],
-                    timeout_s=30,
                 )
             )
         for _ in range(200):
@@ -501,7 +490,6 @@ async def test_ctrl_b_backgrounds_a_pool_and_keeps_it_session_owned(
         assert receipt["status"] == "backgrounded"
         replayed = await spawn(
             tasks=[{"type": "researcher", "task": "Wait for the test release."}],
-            timeout_s=30,
         )
         assert replayed == receipt
         assert supervisor.pending == 1
@@ -556,7 +544,6 @@ async def test_session_shutdown_cancels_a_backgrounded_pool(tmp_path) -> None:
             spawn_task = asyncio.create_task(
                 spawn(
                     tasks=[{"type": "researcher", "task": "Wait for shutdown."}],
-                    timeout_s=30,
                 )
             )
         for _ in range(200):
@@ -617,7 +604,6 @@ async def test_real_pool_runs_two_tool_workers_and_filters_unallowed_tools() -> 
             {"type": "researcher", "task": "Research beta."},
         ],
         max_concurrent=2,
-        timeout_s=30,
     )
 
     assert result["ok"] is True
@@ -645,7 +631,6 @@ async def test_real_implementer_exposes_the_filesystem_write_tool() -> None:
 
     result = await spawn(
         tasks=[{"type": "implementer", "task": "Expand chapter 1."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -668,7 +653,6 @@ async def test_implementer_prose_without_a_tool_is_reported_as_failure() -> None
 
     result = await spawn(
         tasks=[{"type": "implementer", "task": "Expand chapter 1."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -701,7 +685,6 @@ async def test_empty_final_response_is_a_failure_that_keeps_the_tool_inventory()
 
     result = await spawn(
         tasks=[{"type": "researcher", "task": "Find the chapter-9 fact."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -738,7 +721,6 @@ async def test_empty_final_response_gets_one_finalization_turn() -> None:
     )
     result = await spawn(
         tasks=[{"type": "researcher", "task": "Return the full rewritten chapter-10 content."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is True
@@ -775,7 +757,6 @@ async def test_implementer_success_requires_a_successful_mutating_tool_call() ->
 
     result = await spawn(
         tasks=[{"type": "implementer", "task": "Expand chapter 1."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is True
@@ -822,7 +803,6 @@ async def test_subagent_inherits_parent_policy(parent_mode: str) -> None:
 
     result = await spawn(
         tasks=[{"type": "implementer", "task": "Expand chapter 1."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -863,7 +843,6 @@ async def test_subagent_can_pause_for_parent_clarification_and_resume() -> None:
 
     pending = await spawn(
         tasks=[{"type": "researcher", "task": "Choose the correct API version."}],
-        timeout_s=30,
     )
     assert pending["status"] == "awaiting_clarification"
     question = pending["pending_questions"][0]
@@ -915,7 +894,6 @@ async def test_implementer_rejects_a_mutating_tool_error_result() -> None:
 
     result = await spawn(
         tasks=[{"type": "implementer", "task": "Expand chapter 1."}],
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -942,7 +920,6 @@ async def test_nested_depth_tier_refuses_concurrency_above_inherited_limit() -> 
     result = await spawn(
         tasks=[{"type": "researcher", "task": "Check API compatibility."}],
         max_concurrent=99,
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -971,7 +948,6 @@ async def test_concurrency_below_one_is_refused_without_reporting_a_used_value()
     result = await spawn(
         tasks=[{"type": "researcher", "task": "Check API compatibility."}],
         max_concurrent=0,
-        timeout_s=30,
     )
 
     assert result["ok"] is False
@@ -993,7 +969,6 @@ async def test_accepted_concurrency_is_reported_as_used() -> None:
     result = await spawn(
         tasks=[{"type": "researcher", "task": "Check API compatibility."}],
         max_concurrent=2,
-        timeout_s=30,
     )
 
     assert result["max_concurrent"] == 2
@@ -1051,8 +1026,8 @@ async def test_redriven_turn_replays_a_finished_pool_with_its_results(
     )
     tasks = [{"type": "researcher", "task": "Check API compatibility."}]
 
-    first = await spawn(tasks=tasks, timeout_s=30)
-    replayed = await spawn(tasks=tasks, timeout_s=30)
+    first = await spawn(tasks=tasks)
+    replayed = await spawn(tasks=tasks)
 
     assert first["status"] == "completed"
     assert replayed["status"] == "completed"
@@ -1089,7 +1064,7 @@ async def test_usage_is_reported_and_nothing_limits_it() -> None:
     ledger = UsageLedger("session")
     spawn = _usage_spawn(transport, ledger=ledger)
 
-    result = await spawn(tasks=_TASKS, timeout_s=30)  # type: ignore[operator]
+    result = await spawn(tasks=_TASKS)  # type: ignore[operator]
 
     assert result["ok"] is True
     assert "[pool usage]" not in result["results"]
@@ -1103,7 +1078,7 @@ async def test_a_budget_argument_is_no_longer_accepted() -> None:
     spawn = _usage_spawn(transport)
 
     with pytest.raises(TypeError, match="budget"):
-        await spawn(tasks=_TASKS, timeout_s=30, budget={"cost_usd": 1.0})  # type: ignore[operator]
+        await spawn(tasks=_TASKS, budget={"cost_usd": 1.0})  # type: ignore[operator]
     assert transport.calls == []
 
 
@@ -1131,7 +1106,7 @@ async def test_pool_completed_event_carries_usage() -> None:
         processor=_Processor(),
     )
 
-    await spawn(tasks=_TASKS, timeout_s=30)  # type: ignore[operator]
+    await spawn(tasks=_TASKS)  # type: ignore[operator]
 
     completed = next(
         event.payload  # type: ignore[attr-defined]
@@ -1173,9 +1148,7 @@ async def test_pool_without_a_supervisor_stays_foreground(
         conv_store=conv_store,
     )
     try:
-        spawn_task = asyncio.create_task(
-            spawn(tasks=[{"type": "researcher", "task": "Wait."}], timeout_s=30)
-        )
+        spawn_task = asyncio.create_task(spawn(tasks=[{"type": "researcher", "task": "Wait."}]))
         await asyncio.wait_for(started.wait(), timeout=5)
         state = conv_store.subagent_pool_state()
         assert state is not None
@@ -1235,7 +1208,6 @@ async def test_background_capable_turn_returns_running_at_once(tmp_path) -> None
             receipt = await asyncio.wait_for(
                 spawn(  # type: ignore[operator]
                     tasks=[{"type": "researcher", "task": "Wait."}],
-                    timeout_s=30,
                 ),
                 timeout=1,
             )
@@ -1297,7 +1269,6 @@ async def test_on_clarification_fail_ends_a_backgrounded_workers_wait_at_once(
         ):
             receipt = await spawn(  # type: ignore[operator]
                 tasks=[{"type": "researcher", "task": "Ask first."}],
-                timeout_s=30,
             )
         assert receipt["status"] == "running"
         # The worker is not left waiting out the 300 s message timeout.
@@ -1364,7 +1335,7 @@ async def _spawn_documenter(
     # The parent turn binds its workspace policy exactly like this.
     token = set_current_workspace_access(policy)
     try:
-        return await spawn(tasks=[{"type": "documenter", "task": task}], timeout_s=30)  # type: ignore[no-any-return]
+        return await spawn(tasks=[{"type": "documenter", "task": task}])  # type: ignore[no-any-return]
     finally:
         reset_current_workspace_access(token)
 
@@ -1442,7 +1413,6 @@ async def test_a_nested_worker_retries_its_own_pool_and_is_refused_elsewhere(
             name="delegator",
             allowed_tools=frozenset({"spawn_subagents"}),
             system_prompt="Delegate work.",
-            max_turn_time_s=20.0,
         )
     )
     registry.register(
@@ -1450,7 +1420,6 @@ async def test_a_nested_worker_retries_its_own_pool_and_is_refused_elsewhere(
             name="researcher",
             allowed_tools=frozenset(),
             system_prompt="Research.",
-            max_turn_time_s=20.0,
         )
     )
     child_pools: dict[str, str] = {}
@@ -1547,7 +1516,6 @@ async def test_a_nested_worker_retries_its_own_pool_and_is_refused_elsewhere(
                 {"type": "delegator", "task": "worker B"},
             ],
             max_concurrent=2,
-            timeout_s=60,
         )
     finally:
         journal.close()
@@ -1593,13 +1561,13 @@ async def test_two_background_pools_collect_independently_and_stay_on_the_panel(
     try:
         with bind_turn_notices(source), bind_background_task_owner(supervisor, interactive=True):
             first = await spawn(  # type: ignore[operator]
-                tasks=[{"type": "researcher", "task": "alpha"}], timeout_s=30
+                tasks=[{"type": "researcher", "task": "alpha"}]
             )
             # Criterion 9: the running background pool is on the panel's signal.
             shown = conv_store.subagent_pool_state()
             assert shown is not None and shown.pool_id == first["pool_id"] and shown.active
             second = await spawn(  # type: ignore[operator]
-                tasks=[{"type": "researcher", "task": "beta"}], timeout_s=30
+                tasks=[{"type": "researcher", "task": "beta"}]
             )
         assert first["pool_id"] != second["pool_id"]
 
