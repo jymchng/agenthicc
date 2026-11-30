@@ -104,7 +104,8 @@ override a built-in command at the same path.
 
 | Top-level | Invocations | Module |
 |---|---|---|
-| login, logout, whoami | `login`, `logout`, `whoami` | `cli/commands/auth.py` |
+| login, logout, whoami | `login`, `logout`, `whoami` (agenthicc.ai account) | `cli/commands/auth.py` |
+| provider | `provider login`, `provider logout` (ChatGPT plan sign-in, PRD-268), `provider status [PROVIDER]` | `cli/commands/provider.py` |
 | agents | `agents`, `agents list`, `agents status`, `agents cancel`, `agents resume`, `agents retry`, `agents priority`, `agents approve`, `agents reject`, `agents input`, `agents inbox list`, `agents inbox answer`, `agents inbox approve`, `agents inbox reject`, `agents inbox expire`, `agents notifications`, `agents rename`, `agents labels`, `agents purge`, `agents archive`, `agents delete`, `agents restore`, `agents actions`, `agents action` | `cli/commands/background.py`, `cli/commands/worktrees.py` |
 | run | `run` | `cli/commands/background.py` |
 | config | `config show`, `config validate`, `config profiles`, `config init` | `cli/commands/config.py` |

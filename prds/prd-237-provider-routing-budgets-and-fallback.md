@@ -39,6 +39,9 @@ provider attribution, and reproducible resume behavior.
 Non-goals: automatic provider signup, credential copying between providers,
 or retrying every HTTP error indiscriminately.
 
+The `chatgpt` provider (PRD-268) is never a fallback source or target: OpenAI's terms and
+guidance forbid a silent billing change, pooling or rotating accounts (PRD-268 D-8, section 6.8).
+
 ## 4. Requirements
 
 1. Define routes by task class (main turn, compaction, title, subagent, review)

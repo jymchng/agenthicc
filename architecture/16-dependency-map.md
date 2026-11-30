@@ -24,7 +24,7 @@ hand. Regenerate it after a change that moves code between packages.
 | `agents` | `effort`, `result_contracts`, `tools` | `tui` | `config`, `plugins`, `runners`, `skills`, `subagents`, `workflows` |
 | `auth` | — | — | `tools` |
 | `background` | `cli`, `reactive`, `runners`, `tools`, `tui` | `cli`, `runners`, `runs`, `schedules`, `tui`, `workflows`, `worktrees` | `agents`, `commands`, `config`, `effort`, `kernel`, `memory`, `runs`, `subagents`, `workflows` |
-| `cli` | `background`, `config`, `plugins`, `project_bootstrap`, `runners`, `runs`, `schedules`, `session_service`, `worktrees` | `background`, `runners`, `runs` | `auth`, `commands`, `effort`, `kernel`, `performance`, `sessions`, `skills`, `subagents`, `tools`, `tui`, `workflows` |
+| `cli` | `background`, `config`, `plugins`, `project_bootstrap`, `runners`, `runs`, `schedules`, `session_service`, `worktrees` | `background`, `runners`, `runs` | `auth`, `commands`, `effort`, `kernel`, `performance`, `providers`, `sessions`, `skills`, `subagents`, `tools`, `tui`, `workflows` |
 | `commands` | — | `tui` | `background`, `cli`, `config`, `effort`, `memory`, `mentions`, `plugins`, `project_bootstrap`, `release_notes`, `runners`, `schedules`, `skills`, `tools`, `tui`, `user_state`, `workflows`, `worktrees` |
 | `config` | `kernel`, `tools` | `cli`, `config_template`, `subagents`, `tools` | `effort`, `plugins`, `security`, `skills`, `subagents` |
 | `config_template` | `config` | `project_bootstrap` | — |
@@ -34,12 +34,13 @@ hand. Regenerate it after a change that moves code between packages.
 | `mentions` | — | `tui` | `tools`, `tui` |
 | `modes` | `tools` | — | `plugins` |
 | `performance` | — | — | `tui` |
+| `providers` | — | — | `runners`, `tools` |
 | `plugins` | `runners`, `tools`, `workflows` | `agent_tools`, `cli`, `runners`, `testing`, `workflows` | `agent_tools`, `commands`, `skills`, `subagents` |
 | `project_bootstrap` | `config_template`, `tools` | `cli` | — |
 | `reactive` | — | `background`, `tools`, `tui` | — |
 | `release_notes` | — | — | `tools` |
 | `result_contracts` | — | `agents`, `subagents` | — |
-| `runners` | `background`, `cli`, `kernel`, `memory`, `plugins`, `skills`, `subagents`, `supervised_tasks`, `tools`, `tui`, `workflows` | `background`, `cli`, `plugins`, `runs`, `schedules`, `session_service`, `subagents`, `testing`, `tui`, `user_state`, `workflows`, `worktrees` | `ads`, `agent_tools`, `agents`, `auth`, `commands`, `config`, `effort`, `mentions`, `schedules`, `session_service`, `sessions`, `testing`, `user_state` |
+| `runners` | `background`, `cli`, `kernel`, `memory`, `plugins`, `skills`, `subagents`, `supervised_tasks`, `tools`, `tui`, `workflows` | `background`, `cli`, `plugins`, `runs`, `schedules`, `session_service`, `subagents`, `testing`, `tui`, `user_state`, `workflows`, `worktrees` | `ads`, `agent_tools`, `agents`, `auth`, `commands`, `config`, `effort`, `mentions`, `providers`, `schedules`, `session_service`, `sessions`, `testing`, `user_state` |
 | `runs` | `background`, `cli`, `runners` | `cli` | `config`, `tui`, `workflows`, `worktrees` |
 | `schedules` | `background`, `runners` | `cli`, `tui` | `tui`, `worktrees` |
 | `security` | `kernel` | `subagents` | `config` |

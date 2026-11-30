@@ -248,8 +248,9 @@ sent and no process is started. The header, `/status` (a `Pre-flight` row) and
 | Tools | `bwrap` is missing on Linux in a project with `.agenthicc/environment.toml`, or `rg` is missing (an info notice: search falls back to the built-in scanner) | No |
 
 The `/model` picker asks the same question of each choice
-(`runners.preflight.credential_variable`), so it offers a provider exactly when a
-turn on it would pass this check, and names the variable to set when it would not.
+(`runners.preflight.credential_state`, which `provider status`, the model catalog and
+detached launches also ask), so it offers a provider exactly when a turn on it would pass
+this check, and says what to set or run when it would not.
 
 A failed check prints one notice under the header, naming the fix:
 

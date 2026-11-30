@@ -64,7 +64,7 @@ interactive TUI sessions.
 
 ## Command groups
 
-Nine groups have subcommands. Each group name is also callable on its own
+Ten groups have subcommands. Each group name is also callable on its own
 (`agenthicc mcp`, `agenthicc config`) and prints that group's help;
 `agenthicc agents` alone opens the agents hub instead.
 
@@ -73,6 +73,7 @@ Nine groups have subcommands. Each group name is also callable on its own
 | `agents` | The agents hub and its scriptable commands (background agents, their inbox) |
 | `config` | Manage configuration |
 | `mcp` | Manage configured MCP servers |
+| `provider` | Sign in to a provider with your own account, and check which credential each provider uses |
 | `schedules` | Manage durable repository-scoped workflow automations |
 | `session` | Inspect, control, and attach to client-neutral sessions |
 | `sessions` | Manage saved sessions |
@@ -106,9 +107,12 @@ help string the command registers.
 | `attach --run RUN_ID [--json]` | Explicit compatibility form for attaching a goal run |
 | `init [--write] [--force]` | Create `AGENTS.md` and a commented `.agenthicc` configuration template |
 | `run [--background] [--workflow NAME] [--intent TEXT] [--title TEXT]` | Start an agent turn or workflow |
-| `login` | Authenticate with agenthicc.ai |
-| `logout` | Log out and revoke stored tokens |
-| `whoami` | Show the currently authenticated user |
+| `login` | Authenticate with agenthicc.ai (agenthicc.ai account) |
+| `logout` | Log out and revoke stored tokens (agenthicc.ai account) |
+| `whoami` | Show the currently authenticated user (agenthicc.ai account) |
+| `provider login chatgpt [--no-browser] [--new-account] [--allow-background]` | Sign in with ChatGPT for plan usage (PRD-268). Needs `agenthicc[chatgpt]`. Ends by listing the account's models and how to select `chatgpt`; `--allow-background` records the background-use consent OpenAI's terms require (detached runs, schedules, `/loop` and `--headless` refuse without it). See the [guide](../guides/chatgpt-plan.md) |
+| `provider logout chatgpt [--all]` | Revoke and clear the saved ChatGPT sign-in; keeps the client id and host id, and says when OpenAI did not confirm the revocation |
+| `provider status [PROVIDER]` | Show where PROVIDER's credential comes from (default: the active provider): its kind and source, never a token. `provider status chatgpt` shows the ChatGPT plan sign-in state, account, background-use answer and the usage-management link |
 | `config show` | Print the merged effective configuration |
 | `config validate` | Validate the effective provider configuration |
 | `config profiles` | List configured provider profiles |

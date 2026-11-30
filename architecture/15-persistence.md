@@ -40,6 +40,7 @@ is fast to query is derived from it and can be rebuilt.
 | `~/.agenthicc/agenthicc.toml` | `config.py` | User configuration |
 | `~/.agenthicc/trust.json` | `plugins/trust.py` | Extension trust records |
 | `~/.agenthicc/tokens.json` | `auth.py` | Owner-only token file beside the keyring |
+| `~/.agenthicc/providers/chatgpt/` | `providers/chatgpt/store.py` | ChatGPT plan sign-in: `host.json`, `accounts/<client_id>.json` (`0600`, atomic) and `.lock`, `active` (PRD-268) |
 | `~/.agenthicc/state.json`, `state/` | `user_state.py`, the agents hub, command usage, agent defaults | Small per-user preferences |
 | `~/.agenthicc/keybindings.toml` | `tui/keymap.py` | Key bindings |
 | `~/.agenthicc/global.db` | `GlobalMemoryLayer` | Global memory tier |
