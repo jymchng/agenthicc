@@ -94,10 +94,14 @@ It never inspects or attaches to other host processes.
 - **Lifecycle states.** `starting`, `running`, `stopping`, then one of `exited`,
   `failed`, `timed_out`, `cancelled`, `stopped`, `orphaned`, or, for a start
   that never produced a process, `rejected` and `spawn_failed`.
-- **Control is by ownership.** Only a live runtime entry created by this
-  manager can be signalled. A PID read from disk is never signalled, so PID
-  reuse cannot become a way to kill an arbitrary process. A record left active
-  by a previous process is marked `orphaned`.
+- **Control is by ownership.** A live runtime entry created by this manager
+  can be signalled. A record left active by a previous process is marked
+  `orphaned`: its process is never reattached, and nothing is signalled when the
+  session resumes. `stop_orphan()` signals an orphan's process group only on
+  request, and only while a process with the recorded PID also has the start
+  identity recorded at launch (`process_start_token`), so PID reuse cannot
+  become a way to kill an arbitrary process. `orphan_liveness()` reports
+  `alive`, `gone` or `unverified`.
 - **Services.** A `service` terminal can carry a readiness probe (URL, TCP or
   an output marker).
 - **Completion.** `unannounced_finished()` lists terminals that ended and that

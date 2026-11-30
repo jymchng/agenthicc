@@ -1107,11 +1107,27 @@ class WaitTerminalReadinessTool(Tool):
         return await manager.wait_readiness(arg_str(args, "terminal_id"), readiness)
 
 
+#: What ``stop_terminal`` says about an orphaned terminal, by ``stop_orphan`` result.
+_ORPHAN_STOP_MESSAGES: dict[str, str] = {
+    "stopped": "The orphaned process (pid {pid}) was stopped.",
+    "gone": "The orphaned process (pid {pid}) is no longer running; nothing was signalled.",
+    "unverified": (
+        "A process has pid {pid}, but it cannot be confirmed to be the one this terminal "
+        "started, so nothing was signalled. Check it yourself before stopping it."
+    ),
+    "still_running": "The orphaned process (pid {pid}) did not exit after it was killed.",
+}
+
+
 class StopTerminalTool(Tool):
     """Stop one exact owned terminal through its process-group owner."""
 
     name = "stop_terminal"
-    description = "Stop one owned terminal gracefully, with bounded escalation."
+    description = (
+        "Stop one owned terminal gracefully, with bounded escalation. An orphaned terminal, "
+        "whose process an earlier run of this session left running, is stopped only while "
+        "that process can be proven to be the one the terminal started."
+    )
     parameters = {
         "type": "object",
         "properties": {
@@ -1136,9 +1152,17 @@ class StopTerminalTool(Tool):
         record = manager.get(terminal_id)
         if record is None:
             return {"ok": False, "state": "unknown", "terminal_id": terminal_id}
+        orphan = (
+            await manager.stop_orphan(terminal_id, force=arg_bool(args, "force", False))
+            if not stopped
+            else "not_orphaned"
+        )
         manager.observe(terminal_id)
         result = record.result()
-        result["stop_requested"] = stopped
+        result["stop_requested"] = stopped or orphan == "stopped"
+        if orphan != "not_orphaned":
+            result["orphan"] = orphan
+            result["message"] = _ORPHAN_STOP_MESSAGES[orphan].format(pid=record.pid)
         return result
 
 

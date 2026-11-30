@@ -16,12 +16,14 @@ from agenthicc.runners.session_conversation import SessionConversation
 from agenthicc.runners.workflow_checkpoint_store import WorkflowCheckpointStore
 from agenthicc.runners.prompt_contract import PromptContract
 from agenthicc.workflows.checkpoint import (
+    MAX_PHASE_COUNTERS,
     CheckpointValidationError,
     WorkflowCheckpoint,
     WorkflowCheckpointTopology,
     context_from_payload,
     context_to_payload,
     resolve_workflow_checkpoint_topology,
+    validate_phase_counter,
     workflow_fingerprint,
 )
 
@@ -304,7 +306,17 @@ class WorkflowRunHandle:
     phase_invocation: str = ""
     _resume_phase_invocation: bool = field(default=False, init=False, repr=False)
     checkpoint_revision: int = 0
+    #: False only once a failure found neither a way to save this run nor an
+    #: earlier checkpoint to resume from. A failed write alone never clears it
+    #: (PRD-279): the next save is attempted, and success sets it again.
     checkpoint_supported: bool = True
+    #: Why the newest state is not on disk, while the run is paused on an
+    #: earlier checkpoint. Empty when the last save succeeded. Never persisted
+    #: in a checkpoint; the store keeps it beside the checkpoint it refers to.
+    checkpoint_diagnostic: str = ""
+    #: Counters of the current phase that a resume must not restart, by name
+    #: (PRD-279). Saved with every checkpoint; cleared when the phase changes.
+    phase_progress: dict[str, int] = field(default_factory=dict)
     pause_requested: bool = False
     active_turn_id: str | None = None
     continuation_messages: list[str] = field(default_factory=list)
@@ -541,6 +553,9 @@ class WorkflowRunHandle:
         same_phase = self.current_phase == phase
         resume_same_phase = self.is_resuming_phase(phase)
         self._resume_phase_invocation = False
+        if not same_phase:
+            # Counters belong to the phase that recorded them.
+            self.phase_progress.clear()
         if phase is None:
             self.phase_invocation = ""
         elif (
@@ -562,6 +577,33 @@ class WorkflowRunHandle:
         if persist and self.context is not None and self.checkpoint_supported:
             self.persist_checkpoint(reason="phase_started")
         self._announce()
+
+    def phase_counter(self, name: str) -> int:
+        """Return a counter the current phase saved, or ``0`` if it saved none.
+
+        A phase re-entered by a resume starts again from its beginning, and a
+        counter kept in a local variable starts again with it. A runner whose
+        counter must survive (a budget that a restart would refill) reads it
+        here and writes it with :meth:`set_phase_counter`.
+        """
+        return self.phase_progress.get(name, 0)
+
+    def set_phase_counter(self, name: str, value: int) -> None:
+        """Record a counter of the current phase and save it with the run.
+
+        The counter is written into the next checkpoint, and one is saved now
+        when the run has a context. It is dropped when the run enters another
+        phase.
+        """
+        validate_phase_counter(name, value)
+        if name not in self.phase_progress and len(self.phase_progress) >= MAX_PHASE_COUNTERS:
+            raise CheckpointValidationError(
+                f"a phase may record at most {MAX_PHASE_COUNTERS} counters"
+            )
+        if self.phase_progress.get(name) == value:
+            return
+        self.phase_progress[name] = value
+        self.persist_checkpoint(reason=f"phase_progress:{name}")
 
     def claim(self, owner_id: str) -> None:
         """Acquire the durable run lease for this process."""
@@ -678,11 +720,21 @@ class WorkflowRunHandle:
         )
         return text[:512]
 
-    def _save_failure_diagnostic(self, *, error: str, kind: str) -> None:
-        """Best-effort durable record for a failure without a valid context."""
+    def _save_failure_diagnostic(
+        self, *, error: str, kind: str, resume_from: WorkflowCheckpoint | None = None
+    ) -> None:
+        """Best-effort durable record for a failure whose state was not saved.
+
+        With *resume_from*, the record says that checkpoint is still the
+        resume point; without it, the run cannot be resumed.
+        """
+        resume_point: dict[str, object] = (
+            {"resume_checkpoint_revision": resume_from.revision} if resume_from is not None else {}
+        )
         try:
             self.checkpoint_store.save_recovery_error(
                 {
+                    **resume_point,
                     "run_id": self.run_id,
                     "session_id": self.conversation.conversation_id,
                     "workflow_name": self.workflow_name,
@@ -752,17 +804,22 @@ class WorkflowRunHandle:
         """Persist one idempotent workflow failure disposition.
 
         Valid typed contexts become ``paused`` and remain eligible for exact
-        resume, regardless of the exception category. Missing/unsupported
-        contexts and checkpoint failures become a terminal diagnostic with a
-        fallback envelope. Repeated callers return without changing a
-        committed terminal/paused disposition.
+        resume, regardless of the exception category. A context that is
+        missing or unsupported becomes a terminal diagnostic with a fallback
+        envelope. Repeated callers return without changing a committed
+        terminal/paused disposition.
+
+        A failed checkpoint write does not end the run (PRD-279). The write is
+        tried once more. If it fails again and an earlier checkpoint of this
+        run is on disk, the handle goes back to that checkpoint, the run is
+        ``paused``, ``checkpoint_diagnostic`` says which phase and time a
+        resume continues from, and that checkpoint is returned. Only a run
+        with no checkpoint to go back to becomes ``failed``.
 
         ``recoverable`` is retained as a source-compatible, deprecated
         argument for older integrations. It is intentionally not used to
         disable resumability: exception classification is diagnostic, while
-        the typed-context/checkpoint capability is authoritative. A workflow
-        is non-resumable only when that capability is unavailable or its
-        checkpoint cannot be durably written.
+        the typed-context/checkpoint capability is authoritative.
         """
         normalized_kind = _normalize_failure_kind(kind)
         if self.lifecycle in {"complete", "discarded"}:
@@ -819,40 +876,101 @@ class WorkflowRunHandle:
         # accidentally downgrade an otherwise resumable workflow. All ordinary
         # exception kinds use the same policy; only durable capability decides.
         del recoverable
-        can_resume = self.resumable
-        if can_resume:
+        if self.context_ready and self.context is not None:
             self._prepare_context_for_failure_resume()
             self.lifecycle = "paused"
             self.pause_requested = True
-            try:
-                checkpoint = self.save_checkpoint(reason=normalized_kind)
-            except Exception as exc:
-                self.checkpoint_supported = False
-                self.lifecycle = "failed"
-                self.pause_requested = False
-                self.last_error = (
-                    f"{safe_error}; checkpoint save failed: {self._safe_failure_message(exc)}"
+            # An earlier failed write is not a verdict on this one.
+            self.checkpoint_supported = True
+            save_error: Exception | None = None
+            for _attempt in range(2):
+                try:
+                    checkpoint = self.save_checkpoint(reason=normalized_kind)
+                except Exception as exc:  # noqa: BLE001 - storage and codec errors alike
+                    save_error = exc
+                    continue
+                self._announce()
+                return checkpoint
+            assert save_error is not None
+            checkpoint_failure_kind = (
+                WorkflowFailureKind.CHECKPOINT_SERIALIZATION.value
+                if isinstance(save_error, (CheckpointValidationError, TypeError, ValueError))
+                else WorkflowFailureKind.CHECKPOINT_STORAGE.value
+            )
+            save_failure = self._safe_failure_message(save_error)
+            saved = self._return_to_saved_checkpoint()
+            if saved is not None:
+                self.checkpoint_diagnostic = (
+                    "The latest state could not be saved "
+                    f"({type(save_error).__name__}: {save_failure[:160]}); resuming continues "
+                    f"from phase {saved.current_phase or 'the saved state'!r} as of "
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(saved.updated_at))}."
                 )
+                self.last_error = f"{safe_error[:200]}. {self.checkpoint_diagnostic}"
                 self.failure_message = self.last_error[:512]
-                checkpoint_failure_kind = (
-                    WorkflowFailureKind.CHECKPOINT_SERIALIZATION.value
-                    if isinstance(exc, (CheckpointValidationError, TypeError, ValueError))
-                    else WorkflowFailureKind.CHECKPOINT_STORAGE.value
-                )
                 self._save_failure_diagnostic(
-                    error=self.failure_message,
+                    error=self.checkpoint_diagnostic[:512],
                     kind=checkpoint_failure_kind,
+                    resume_from=saved,
                 )
                 self._announce()
-                return None
+                return saved
+            self.checkpoint_supported = False
+            self.lifecycle = "failed"
+            self.pause_requested = False
+            self.last_error = f"{safe_error}; checkpoint save failed: {save_failure}"
+            self.failure_message = self.last_error[:512]
+            self._save_failure_diagnostic(
+                error=self.failure_message,
+                kind=checkpoint_failure_kind,
+            )
             self._announce()
-            return checkpoint
+            return None
 
         self.lifecycle = "failed"
         self.pause_requested = False
         self._save_failure_diagnostic(error=safe_error, kind=normalized_kind)
         self._announce()
         return None
+
+    def _return_to_saved_checkpoint(self) -> WorkflowCheckpoint | None:
+        """Point this handle at the checkpoint on disk a resume can still start from.
+
+        Called when the newest state could not be written. The run's phase,
+        context and counters become the saved ones, so what a resume continues
+        from in this process is what it would continue from after a restart.
+        ``None`` when no checkpoint of this run is on disk or it cannot be
+        resumed; the handle is then unchanged.
+        """
+        from agenthicc.runners.workflow_recovery import RECOVERABLE_WORKFLOW_STATUSES
+
+        try:
+            saved = self.checkpoint_store.load(self.run_id)
+            if (
+                saved is None
+                or saved.status not in RECOVERABLE_WORKFLOW_STATUSES
+                or not saved.context_ready
+                or saved.resumable is False
+            ):
+                return None
+            context = context_from_payload(
+                saved.context, memory=self.conversation.memory, workflow=self.workflow
+            )
+        except Exception:  # noqa: BLE001 - an unreadable checkpoint is no resume point
+            return None
+        self.context = context
+        self.context_ready = True
+        self.current_phase = saved.current_phase
+        self.phase_index = saved.phase_index
+        self.phase_iteration = saved.phase_iteration
+        self.phase_invocation = saved.phase_invocation
+        self.phase_progress = dict(saved.phase_progress)
+        self.checkpoint_revision = saved.revision
+        self.topology_version = saved.topology_version
+        self.topology_fingerprint = saved.topology_fingerprint
+        self.topology_profile = saved.topology_profile
+        self.topology_phase_names = saved.topology_phase_names
+        return saved
 
     def append_continuation(self, text: str) -> None:
         """Record a queued continuation exactly once in FIFO order."""
@@ -941,12 +1059,15 @@ class WorkflowRunHandle:
             topology_fingerprint=self.topology_fingerprint,
             topology_profile=self.topology_profile,
             topology_phase_names=self.topology_phase_names,
+            phase_progress=dict(self.phase_progress),
         )
 
     def save_checkpoint(self, *, reason: str = "") -> WorkflowCheckpoint:
         """Atomically persist the current run and update its revision."""
         checkpoint = self.build_checkpoint(reason=reason)
         self.checkpoint_store.save(checkpoint)
+        self.checkpoint_supported = True
+        self.checkpoint_diagnostic = ""
         delete_recovery_error = getattr(self.checkpoint_store, "delete_recovery_error", None)
         if callable(delete_recovery_error):
             try:
@@ -963,22 +1084,15 @@ class WorkflowRunHandle:
     def persist_checkpoint(self, *, reason: str = "") -> WorkflowCheckpoint | None:
         """Persist a recoverable boundary and fail closed on codec errors.
 
-        ``None`` means checkpointing is already disabled or no context exists.
-        A newly discovered codec/storage error is re-raised so the owning
-        failure finalizer can persist a diagnostic and tell the user whether
-        resume is possible; it must not disappear as a successful transition.
+        ``None`` means no context exists, or the run already failed with
+        nothing to resume from. A codec or storage error is raised so the
+        owning failure finalizer decides what the run can still resume from;
+        it must not disappear as a successful transition, and it does not
+        switch checkpointing off for the rest of the run.
         """
         if self.context is None or not self.checkpoint_supported:
             return None
-        try:
-            return self.save_checkpoint(reason=reason)
-        except Exception as exc:
-            from agenthicc.workflows.checkpoint import CheckpointValidationError
-
-            if isinstance(exc, CheckpointValidationError):
-                self.checkpoint_supported = False
-                raise
-            raise
+        return self.save_checkpoint(reason=reason)
 
     def persist_context_transition(self, *, reason: str = "phase_transition") -> None:
         """Persist a typed context's newly selected non-terminal state.
@@ -1080,6 +1194,7 @@ class WorkflowRunHandle:
             topology_fingerprint=checkpoint.topology_fingerprint,
             topology_profile=checkpoint.topology_profile,
             topology_phase_names=checkpoint.topology_phase_names,
+            phase_progress=dict(checkpoint.phase_progress),
         )
         if browser_manager is not None:
             importer = getattr(browser_manager, "restore_checkpoint", None)

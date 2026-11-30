@@ -213,6 +213,23 @@ class WorkflowRecoveryRecord:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     @property
+    def checkpoint_diagnostic(self) -> str:
+        """Why this run resumes from an earlier state than it reached (PRD-279).
+
+        Non-empty when the newest state could not be saved and the checkpoint
+        on disk is the resume point. Such a record is still recoverable.
+        """
+        fallback = self.fallback_error
+        if (
+            self.checkpoint is None
+            or fallback is None
+            or fallback.get("resume_checkpoint_revision") != self.checkpoint.revision
+        ):
+            return ""
+        message = fallback.get("failure_message")
+        return message[:512] if isinstance(message, str) else ""
+
+    @property
     def display_error(self) -> str:
         """Return a bounded user-facing diagnostic without sensitive payloads."""
         if self.error:
@@ -419,7 +436,9 @@ class WorkflowRecoveryCoordinator:
                     fallback = self.store.load_recovery_error(run_id)
                 except (CheckpointValidationError, ValueError):
                     fallback = None
-                if fallback is not None:
+                # A note that an earlier checkpoint was a resume point says
+                # nothing about a run that has since ended.
+                if fallback is not None and fallback.get("resumable") is not True:
                     records.append(
                         WorkflowRecoveryRecord(
                             run_id=run_id,
@@ -452,7 +471,13 @@ class WorkflowRecoveryCoordinator:
                 fallback = self.store.load_recovery_error(run_id)
             except (CheckpointValidationError, ValueError):
                 fallback = None
-            if fallback is not None and fallback.get("resumable") is False:
+            if fallback is not None and fallback.get("resumable") is True:
+                # The newest state was lost, not the run: this checkpoint is
+                # the resume point the diagnostic names. A note about another
+                # revision describes a write that has since been superseded.
+                if fallback.get("resume_checkpoint_revision") != checkpoint.revision:
+                    fallback = None
+            elif fallback is not None and fallback.get("resumable") is False:
                 error_code = "recovery_diagnostic_only"
                 fallback_message = fallback.get("failure_message")
                 error = (
@@ -714,6 +739,17 @@ class WorkflowRecoveryCoordinator:
             )
             if owner_id is not None:
                 handle.claim_owner_id = owner_id
+            try:
+                note = self.store.load_recovery_error(record.run_id)
+            except (CheckpointValidationError, ValueError):
+                note = None
+            message = note.get("failure_message") if note is not None else None
+            if (
+                note is not None
+                and note.get("resume_checkpoint_revision") == checkpoint.revision
+                and isinstance(message, str)
+            ):
+                handle.checkpoint_diagnostic = message[:512]
             return handle
         except Exception:
             if owner_id is not None:

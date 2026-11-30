@@ -30,8 +30,10 @@ class _Handle:
     def attach_context(self, _context: object) -> None:
         self.calls.append("attach")
 
-    def update_phase(self, name: str, _index: int, _iteration: int) -> None:
-        self.calls.append(f"phase:{name}")
+    def update_phase(
+        self, name: str, _index: int, _iteration: int, *, persist: bool = True
+    ) -> None:
+        self.calls.append(f"phase:{name}" if persist else f"cursor:{name}")
 
     def persist_checkpoint(self, *, reason: str) -> None:
         self.calls.append(f"checkpoint:{reason}")
@@ -108,6 +110,12 @@ async def test_parallel_runner_executes_each_phase_and_persists_boundaries() -> 
     assert context.summary.startswith("Parallel orchestration")
     assert "terminal:complete" in handle.calls
     assert any(item.startswith("checkpoint:") for item in handle.calls)
+    # Each boundary checkpoint names the phase a resume enters (PRD-279).
+    boundaries = [item for item in handle.calls if item.startswith(("cursor:", "checkpoint:"))]
+    assert boundaries[:2] == ["cursor:decompose", "checkpoint:parallel_phase:decompose"]
+    assert boundaries[-1] == "checkpoint:parallel_phase:complete"
+    assert "cursor:complete" not in handle.calls
+    assert context.state.name == "COMPLETE" and context.current_phase is None
 
 
 @pytest.mark.asyncio

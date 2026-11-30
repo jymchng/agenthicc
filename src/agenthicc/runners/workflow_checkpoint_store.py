@@ -182,11 +182,14 @@ class WorkflowCheckpointStore:
         return path
 
     def save_recovery_error(self, payload: Mapping[str, object]) -> Path:
-        """Atomically save a bounded diagnostic for an uncheckpointable run.
+        """Atomically save a bounded diagnostic for a run whose state was not saved.
 
         This is deliberately not a checkpoint. It exists so setup and storage
-        failures remain visible after the process returns to idle; callers
-        must not present it as resumable without a valid typed checkpoint.
+        failures remain visible after the process returns to idle. A record
+        with ``resume_checkpoint_revision`` says the newest state was lost but
+        the checkpoint of that revision is still a resume point (PRD-279), and
+        is marked ``resumable``; every other record is diagnostic only, and
+        callers must not present its run as resumable.
         """
         run_id = payload.get("run_id")
         session_id = payload.get("session_id")
@@ -213,12 +216,13 @@ class WorkflowCheckpointStore:
             "context_ready",
             "created_at",
             "updated_at",
+            "resume_checkpoint_revision",
         }
         safe_payload = {
             str(key): value for key, value in payload.items() if str(key) in allowed_fields
         }
         safe_payload["diagnostic_only"] = True
-        safe_payload["resumable"] = False
+        safe_payload["resumable"] = "resume_checkpoint_revision" in safe_payload
         self._validate_recovery_payload(safe_payload, run_id)
         existing = self.load_recovery_error(run_id)
         if existing is not None:
@@ -307,6 +311,7 @@ class WorkflowCheckpointStore:
             "updated_at",
             "diagnostic_only",
             "resumable",
+            "resume_checkpoint_revision",
         }
         unknown_fields = set(payload).difference(allowed_fields)
         if unknown_fields:
@@ -318,7 +323,20 @@ class WorkflowCheckpointStore:
             raise CheckpointValidationError(
                 "workflow recovery error identity does not match request"
             )
-        if payload.get("diagnostic_only") is not True or payload.get("resumable") is not False:
+        resume_revision = payload.get("resume_checkpoint_revision")
+        if resume_revision is not None and (
+            not isinstance(resume_revision, int)
+            or isinstance(resume_revision, bool)
+            or resume_revision < 0
+        ):
+            raise CheckpointValidationError(
+                "workflow recovery error resume_checkpoint_revision must be a non-negative integer"
+            )
+        # Only a record that names the checkpoint to resume from may say the
+        # run is resumable; anything else explains a failure and nothing more.
+        if payload.get("diagnostic_only") is not True or payload.get("resumable") is not (
+            resume_revision is not None
+        ):
             raise CheckpointValidationError("workflow recovery error disposition is invalid")
         string_limits = {
             "workflow_name": 128,

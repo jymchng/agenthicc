@@ -131,20 +131,33 @@ class PhasePoolGate(FailClosedGate):
                     "error": "The phase transition is already scheduled. No pool was started.",
                 },
             )
-        if ctx.tool_name in self._scope.transitions and (
-            (self._scope.available and self._scope.batch_has_pool_call) or self._scope.outstanding()
-        ):
-            return self.refuse(
-                ctx,
-                {
+        if ctx.tool_name in self._scope.transitions:
+            outstanding = self._scope.outstanding()
+            if (self._scope.available and self._scope.batch_has_pool_call) or outstanding:
+                # A pool a restart interrupted has no live worker to wait for.
+                # Say so, or the phase would retry the transition as if the
+                # results were only late (PRD-279).
+                interrupted = sorted(
+                    pool_id
+                    for pool_id, record in outstanding.items()
+                    if record.get("status") == "interrupted"
+                )
+                payload: dict[str, object] = {
                     "ok": False,
                     "error_code": "subagents_pending",
                     "error": (
                         "Collect all terminal subagent pools in an earlier tool batch "
                         "before retrying the workflow transition."
                     ),
-                },
-            )
+                }
+                if interrupted:
+                    payload["interrupted_pools"] = interrupted
+                    payload["error"] = (
+                        f"{payload['error']} A restart interrupted {', '.join(interrupted)}: "
+                        "its unfinished workers produced no result and were not run again. "
+                        "Collect it, then decide whether to spawn those tasks again."
+                    )
+                return self.refuse(ctx, payload)
         return BeforeToolHookDecision.proceed()
 
     async def after_tool_call(self, result: object, ctx: ToolCallContext) -> object:
