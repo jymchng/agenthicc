@@ -69,7 +69,10 @@ flowchart LR
 - `subscribe()` returns a queue of new states. `subscribe_events()` returns a
   queue of events. `add_sink()` registers a synchronous callback and returns its
   remover. A full subscriber queue drops and counts; it never blocks the loop.
-- Effects run as supervised tasks through an `EffectExecutor`.
+- Effects run as supervised tasks through an `EffectExecutor`. The only
+  implementation is `NoOpEffectExecutor`, and no session passes another, so the
+  effects the reducer returns do nothing today (see
+  [prds/ARCH-02](prds/ARCH-02-one-implementation-per-concept.md)).
 - `drain()` waits for the queue to empty. Tests must start `run()` before
   emitting and await `drain()` before asserting.
 
