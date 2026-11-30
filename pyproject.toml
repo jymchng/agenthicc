@@ -9,8 +9,10 @@ description = "State-driven agent operating system for autonomous software engin
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    # PRD-169 requires the canonical transaction-safe tool exchange API.
-    "lauren-ai[anthropic,openai,ollama,litellm]>=1.6.1,<2",
+    # PRD-169 requires the canonical transaction-safe tool exchange API; 1.7.0 added ApiKeyProvider
+    # (the per-request credential) and 1.8.0 added OpenAIResponsesTransport, ResponsesOptions and
+    # LLMConfig.for_openai_responses, which PRD-268 uses to run the ChatGPT plan provider.
+    "lauren-ai[anthropic,openai,ollama,litellm]>=1.8.0,<2",
     # lauren-ai 1.6.x passes ``temperature`` to ``AsyncMessages.stream()``, which
     # anthropic 1.x removed; lauren-ai itself only requires ``anthropic>=0.35``.
     "anthropic>=0.35,<1",
@@ -29,6 +31,9 @@ dependencies = [
 
 [project.optional-dependencies]
 cloud = ["keyring>=25.0"]
+# PRD-268: verifies the Sign in with ChatGPT ID token against OpenAI's JWKS. Imported only
+# by `agenthicc provider login chatgpt`; the base install and its module budgets are unchanged.
+chatgpt = ["PyJWT[crypto]>=2.8"]
 book = ["Pillow>=10"]
 cloakbrowser = ["cloakbrowser==0.5.3"]
 playwright = ["playwright>=1.52,<2"]
@@ -40,6 +45,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "hypothesis>=6.100",
     "pyte>=0.8",
+    "agenthicc[chatgpt]",  # the Sign in with ChatGPT ID-token tests (PRD-268)
     "agenthicc[book]",  # the book builder and TUI screenshot tests render real images
     "keyring>=25.7.0",
     "mypy>=1.15,<2",
