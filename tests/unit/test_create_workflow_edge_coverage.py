@@ -159,7 +159,7 @@ async def test_validator_and_inspection_tools_cover_unavailable_inputs(tmp_path:
     assert not report.ok
     assert report.render()
     tools = {getattr(item, "__name__", ""): item for item in make_inspection_tools()}
-    assert "validate_workflow_cache_contract" not in tools
+    assert (await tools["validate_workflow_cache_contract"](""))["ok"] is False  # type: ignore[operator]
 
 
 def test_name_that_ui_parser_cache_and_formatting_edges(

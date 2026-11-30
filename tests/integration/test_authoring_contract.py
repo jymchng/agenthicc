@@ -24,7 +24,6 @@ from agenthicc.tools.base import tool_name
 from agenthicc.tools.workspace_access import WorkspaceScope
 from agenthicc.tui.conversation_store import AppState
 from agenthicc.workflows.config import WorkflowConfig
-from tests.workflow_templates import finalize_sample_design
 from agenthicc.workflows.create_workflow import (
     CreateWorkflow,
     CreateWorkflowContext,
@@ -65,12 +64,7 @@ async def test_checkpoint_restart_preserves_repairs_and_exhausts_the_original_bu
             await cast("Awaitable[object]", invoke_tool(*args))
 
         if ctx.state is CreateWorkflowState.DESIGN:
-            await finalize_sample_design(
-                tools,
-                phases=("draft", "review"),
-                workflow_name="doc_review",
-                summary="Review documents",
-            )
+            await invoke("finalize_design", "Review documents", "doc_review")
         elif ctx.state is CreateWorkflowState.GENERATE:
             generation_budgets.append(ctx.repair_budget.used)
             if generation_budgets == [0, 1, 2]:

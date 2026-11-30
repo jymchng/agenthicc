@@ -1,6 +1,6 @@
 ---
 title: "PRD-272: Editable Phase Plans, at Design Time in create_workflow and at Run Time in Generated Workflows"
-status: Implemented, in part
+status: "Reverted (2026-11-30)"
 version: 0.2.0
 created: 2026-11-29
 scope: "whether and how an executing agent may create, read, update and delete phases: (A) the phases of the workflow being designed inside create_workflow, and (B) the planned work units of a generated workflow while it runs, as goal_flow does"
@@ -13,6 +13,8 @@ tags:
   - goal_flow
   - workflows
 ---
+
+> **Reverted on 2026-11-30: the owner reset `src/agenthicc/workflows/create_workflow/` to its state at commit ab27d2d0 (before PRD-271, 272, 273 and 276), so none of the behaviour below is in the tree. Kept as history.**
 
 # PRD-272 — Editable phase plans
 

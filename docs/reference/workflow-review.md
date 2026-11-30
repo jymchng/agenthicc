@@ -20,8 +20,7 @@
 
 `create_workflow` uses the shared scoped file tools, digest-bound verdict
 and persisted repair budget. Generation preserves the session mode and
-offers only its scoped file tools, read-only discovery, the execute-gated
-check of its own package and the handoff. The
+offers only its scoped writers, read-only discovery and handoff. The
 typed context stores the repair allowance and usage, and loading an
 authoring checkpoint requires both values.
 

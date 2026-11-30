@@ -14,7 +14,6 @@ from lauren_ai._transport._mock import MockTransport
 from agenthicc.plugins.trust import current_extension_trust
 from agenthicc.tui.runtime.commands import InterruptAgentCommand
 from agenthicc.workflows.create_workflow.authoring import PENDING_MARKER_NAME
-from tests.workflow_templates import design_plan_calls
 
 from .test_workflow_stack_session import _reply, _settle
 from .test_workflow_stack_session import stack_session as stack_session
@@ -46,10 +45,10 @@ async def test_abandoning_authoring_during_generation_discards_the_pending_packa
         return await complete(*args, **kwargs)
 
     monkeypatch.setattr(transport, "complete", pause_after_write)
-    for name, arguments in design_plan_calls(
-        ("inspect",), "abandon_fixture", "Inspect one fixture."
-    ):
-        transport.queue_tool_use(name, arguments)
+    transport.queue_tool_use(
+        "finalize_design",
+        {"workflow_name": "abandon_fixture", "design": "Inspect one fixture."},
+    )
     _reply(transport, "Designed.")
     transport.queue_tool_use("write_file", {"path": "runner.py", "content": "# partial design\n"})
 

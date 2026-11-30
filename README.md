@@ -344,12 +344,11 @@ Each authoring phase has its own prompt and bounded multi-turn budget. Set the p
 - `describe_cloakbrowser_tools`
 - `describe_playwright_tools`
 - `describe_runner_pattern`
-- `describe_phase_lifecycle`
-- `show_phase_lifecycle_template`
 - `describe_transition_tool_pattern`
+- `show_example_workflow`
 - `describe_prompt_cache_contract`
-- `show_workflow_template` (the custom-runner workflow package to adapt, one module per phase)
-- `show_example_workflow` (the declarative fallback, with no runner)
+- `show_workflow_template`
+- `validate_workflow_cache_contract`
 - `inspect_agenthicc_source`
 - `search_agenthicc_source`
 - `list_agenthicc_docs`
@@ -363,19 +362,11 @@ browser/MCP availability. `describe_authoring_session` returns the snapshot;
 blocked. Secrets, headers, prompt contents, and tool arguments are excluded.
 
 The catalog and inspection tools are read-only and available in Plan mode.
-The design and generation phases carry them; a phase's prompt names exactly the
-tools the phase carries. Generation also has package-scoped file tools
-(`write_file`, `append_file`, `read_file`, `make_directory`, `list_files`,
-`replace_in_file`, `delete_file`) and `validate_workflow_cache_contract`, a
-self-check bound to the run's own pending package. That check is execute-gated
-because it imports the candidate workflow, and it takes no path. A generated
-workflow keeps `runner.py` as its entry point and puts each phase in its own
-module under `phases/`; validation checks that layout every time and reports it
-as warnings only, so it never rejects a package
-([workflow guide](./docs/guides/workflows.md#one-module-per-phase)). Browser
-descriptions report the live backend tool names and distinguish a
-configuration-enabled optional integration from a selected or installed
-backend.
+`validate_workflow_cache_contract` is execute-gated because it imports the target
+workflow; generation receives it after the package is written and must use it
+only with a trusted generated path. Browser descriptions report the live
+backend tool names and distinguish a configuration-enabled optional integration
+from a selected or installed backend.
 
 ### Cache stability contract
 

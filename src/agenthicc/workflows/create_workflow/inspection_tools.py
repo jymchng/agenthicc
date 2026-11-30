@@ -3,34 +3,23 @@
 These give the authoring agent *ground truth* about the workflow-plugin API —
 the ``PhaseSpec`` field list is read live from the dataclass and the capability
 and role lists are read live from their enums, so the guidance can never drift
-from the real contract.  A canonical, known-valid workflow template is included
-so the agent has a correct package to adapt rather than one it hallucinates:
-``show_workflow_template`` returns the multi-file package of
-:mod:`agenthicc.workflows.create_workflow.template`, one module per phase
-(PRD-271).
+from the real contract.  A canonical, known-valid example workflow is included
+so the agent has a correct template to adapt rather than one it hallucinates.
 
-Three factories, each returning its tools by name (PRD-273):
-
-* :func:`make_inspection_tools` — the stateless reference tools. Every one is
-  read-only and takes no session state.
-* :func:`make_session_tools` — the two tools that report one turn's effective
-  :class:`~agenthicc.workflows.create_workflow.catalog.AuthoringSnapshot`.
-* :func:`make_package_check_tools` — the generation phase's self-check, bound
-  to the run's own pending package. It imports the candidate in the authoring
-  sandbox, so it carries the execute capability as well as read.
+Most tools here are read-only and take no session state. The cache-contract
+validator has an execute capability and inspects generated workflow code in
+the authoring sandbox.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from agenthicc.tools.base import ToolLike
-    from agenthicc.workflows.create_workflow.authoring import AuthoringLease
     from agenthicc.workflows.create_workflow.catalog import AuthoringSnapshot
-    from agenthicc.workflows.create_workflow.plan import PhasePlan
 
 # Curated one-line purposes for PhaseSpec fields.  The field *names* come from
 # the live dataclass (see describe_phasespec); this mapping only supplies human
@@ -65,6 +54,634 @@ _PHASESPEC_PURPOSE: dict[str, str] = {
     "require_successful_commands": "Gate the phase transition on successful command outcomes.",
     "require_readiness": "Require a successful service-readiness result before transition.",
 }
+
+# The recommended shape: a workflow that ships its own state-machine runner.
+# Known-valid — it parses and loads cleanly through the workflow loader.
+_RUNNER_EXAMPLE = '''\
+"""release_check — plan, verify, then report (example custom-runner workflow).
+
+The runner below is the shape to copy: a typed state enum, a typed context, one
+bounded async method per non-terminal state, an explicit
+``while not state.is_terminal`` / ``match`` driver, and transitions that happen
+only because a phase tool was called. Each transition tool accepts only
+``summary: str``, records its fixed outcome and bounded summary through
+``record_phase_transition()``, and performs no work verification. The VERIFY
+phase below owns the release checks before submitting its selected outcome.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import uuid
+from collections.abc import Callable, Mapping
+from enum import Enum, auto
+from typing import TYPE_CHECKING
+
+from agenthicc.workflows.code_plan.runner import CodePlanRunner
+from agenthicc.workflows.phase_lifecycle import (
+    PhaseAnnotation,
+    PhaseBoundaryError,
+    checkpoint_phase_boundary,
+    publish_phase_annotation,
+    reconcile_phase_cursor,
+)
+from agenthicc.workflows.checkpoint import topology_from_phase_specs
+from agenthicc.workflows.phase_transition import record_phase_transition
+from agenthicc.workflows.plugin import PhaseSpec, WorkflowInvocation, WorkflowParams, WorkflowPlugin
+
+if TYPE_CHECKING:
+    from lauren_ai._memory import ShortTermMemory
+    from agenthicc.tui.runtime.mode_manager import ModeManager
+    from agenthicc.workflows.config import WorkflowConfig
+
+log = logging.getLogger(__name__)
+
+#: Bounded retries per phase — never loop forever waiting for a tool call.
+_MAX_ATTEMPTS = 5
+
+# Stable workflow policy.  Keep phase-specific instructions and current
+# artifacts in the dynamic ``system_prompt`` argument to ``run_phase``.
+CACHE_CONTRACT = """
+[CACHE-STABLE WORKFLOW POLICY]
+Keep this workflow contract unchanged across phases. Ask the user a focused
+clarifying question through the existing `ask_user` tool whenever required
+information is missing, ambiguous, or would materially change the result.
+If `ask_user` returns `timed_out=true`, make the safest best-effort decision
+from available context, record the assumption, and do not pretend the user
+answered or repeat the same question solely because it timed out. A timeout is
+not a phase transition or permission approval, and generated workflows must
+not implement their own question timers. Wait for the answer when available;
+do not guess. Use the parent session's
+`WorkflowConfig.workspace_access` policy for every filesystem, mention, Git,
+and command-working-directory access; never construct a second workspace
+scope, allow-list, or unrestricted sandbox inside this workflow. Actual
+questions and answers, phase state, and artifacts are dynamic context and do
+not belong here. Use the parent session's `WorkflowConfig.conversation_id` and
+injected session memory unchanged across every phase, retry, and resume; never
+create a second conversation or replace the session memory.
+""".strip()
+
+
+class ReleaseState(Enum):
+    """Every state this workflow can be in."""
+
+    PLAN = auto()
+    VERIFY = auto()
+    REPORT = auto()
+    COMPLETE = auto()  # terminal
+    # Terminal for this local state machine; the session owner can still
+    # checkpoint a valid typed context for resume.
+    FAILED = auto()
+
+    @property
+    def is_terminal(self) -> bool:
+        """True when no further phase should run."""
+        return self in (ReleaseState.COMPLETE, ReleaseState.FAILED)
+
+
+@dataclasses.dataclass
+class ReleaseContext:
+    """Data carried across every phase of one run."""
+
+    intent: str
+    plan: str = ""
+    verdict: str = ""
+    blocker: str = ""
+    fail_reason: str = ""
+    artifacts: dict[str, str] = dataclasses.field(default_factory=dict)
+    run_id: str = ""
+    state: ReleaseState = ReleaseState.PLAN
+    phase_iteration: int = 0
+    plan_version: str = "release_check.v1"
+    phase_attempts: dict[str, int] = dataclasses.field(default_factory=dict)
+    completed_phases: list[str] = dataclasses.field(default_factory=list)
+    phase_history: list[dict[str, object]] = dataclasses.field(default_factory=list)
+    last_boundary: dict[str, object] = dataclasses.field(default_factory=dict)
+    # Session memory is injected by the session and deliberately excluded from
+    # the checkpoint payload. The restore hook reattaches the supplied object.
+    shared_memory: ShortTermMemory | None = dataclasses.field(default=None, repr=False)
+
+
+def _make_plan_tools(
+    event: asyncio.Event,
+    data: dict[str, object],
+) -> list[Callable[..., object]]:
+    """Return the only tool that can end the plan phase."""
+    from lauren_ai._tools import tool
+    from agenthicc.tools.capabilities import tool_control
+
+    @tool_control
+    @tool()
+    async def submit_release_plan(summary: str) -> dict[str, object]:
+        """Record a concise plan summary and advance to the verify phase.
+
+        Args:
+            summary: A short summary of the plan prepared during this phase.
+        """
+        return record_phase_transition(event, data, outcome="planned", summary=summary)
+
+    return [submit_release_plan]
+
+
+def _make_verify_tools(
+    event: asyncio.Event,
+    data: dict[str, object],
+) -> list[Callable[..., object]]:
+    """Return the pass/block decision tools for the verify phase."""
+    from lauren_ai._tools import tool
+    from agenthicc.tools.capabilities import tool_control
+
+    @tool_control
+    @tool()
+    async def release_passed(summary: str) -> dict[str, object]:
+        """Record the agent's selected passed outcome after phase work.
+
+        Args:
+            summary: A concise summary of work completed in the verify phase.
+        """
+        return record_phase_transition(event, data, outcome="passed", summary=summary)
+
+    @tool_control
+    @tool()
+    async def release_blocked(summary: str) -> dict[str, object]:
+        """Record the agent's selected blocked outcome after phase work.
+
+        Args:
+            summary: A concise summary of the blocker found in the verify phase.
+        """
+        return record_phase_transition(event, data, outcome="blocked", summary=summary)
+
+    return [release_passed, release_blocked]
+
+
+class ReleaseCheckRunner(CodePlanRunner):
+    """State-machine runner for release_check.
+
+    Subclasses ``CodePlanRunner`` purely to inherit its session wiring and the
+    public ``run_phase()`` helper. ``super().run()`` is never called, so none of
+    code_plan's own phases execute — this runner owns the whole flow.
+    """
+
+    workflow_name = "release_check"
+    @property
+    def total_phases(self) -> int:
+        """Derive progress from the plugin's PhaseSpec declaration."""
+        return len(self._phase_names())
+
+    @staticmethod
+    def _phase_names() -> tuple[str, ...]:
+        return tuple(spec.name for spec in ReleaseCheckWorkflow.phases)
+
+    def _publish_phase(self, ctx: ReleaseContext, state: ReleaseState) -> None:
+        """Project the active PhaseSpec through the shared lifecycle helper."""
+        phase_name = state.name.lower()
+        phase_index = self._phase_names().index(phase_name)
+        ctx.phase_attempts[phase_name] = ctx.phase_attempts.get(phase_name, 0) + 1
+        publish_phase_annotation(
+            self._cfg,
+            PhaseAnnotation(
+                workflow_name=self.workflow_name,
+                phase_name=phase_name,
+                phase_index=phase_index,
+                total_phases=self.total_phases,
+                run_id=ctx.run_id,
+                intent=ctx.intent,
+                model_id=str(getattr(self, "_model_id", "")),
+                phase_iteration=ctx.phase_iteration,
+                phase_attempt=ctx.phase_attempts[phase_name],
+                plan_version=ctx.plan_version,
+            ),
+            ctx,
+        )
+
+    def _checkpoint_boundary(
+        self,
+        ctx: ReleaseContext,
+        completed_phase: str,
+        next_state: ReleaseState,
+    ) -> None:
+        """Persist the selected next state before another provider turn."""
+        next_phase = None if next_state.is_terminal else next_state.name.lower()
+        names = self._phase_names()
+        next_index = names.index(next_phase) if next_phase is not None else names.index(completed_phase)
+        outcome = "failed" if next_state is ReleaseState.FAILED else "completed"
+        if next_state.is_terminal and next_state is not ReleaseState.FAILED:
+            outcome = "terminal"
+        boundary_key = "|".join(
+            (
+                completed_phase,
+                next_phase or "",
+                str(next_index),
+                str(ctx.phase_iteration),
+                outcome,
+            )
+        )
+        if (
+            ctx.last_boundary.get("boundary_key") == boundary_key
+            and ctx.last_boundary.get("durable") is True
+        ):
+            return
+        ctx.last_boundary = {
+            "completed_phase": completed_phase,
+            "next_state": next_state.name,
+            "next_phase": next_phase,
+            "outcome": outcome,
+            "plan_version": ctx.plan_version,
+            "boundary_key": boundary_key,
+            "durable": False,
+        }
+        if completed_phase not in ctx.completed_phases:
+            ctx.completed_phases.append(completed_phase)
+        ctx.phase_history.append(dict(ctx.last_boundary))
+        try:
+            checkpoint_phase_boundary(
+                self._cfg,
+                ctx,
+                completed_phase=completed_phase,
+                next_phase=next_phase,
+                phase_index=next_index,
+                phase_iteration=ctx.phase_iteration,
+                outcome=outcome,
+            )
+        except PhaseBoundaryError:
+            raise
+
+    def _reconcile_resume(self, ctx: ReleaseContext) -> None:
+        """Resolve the saved cursor before constructing the first resume prompt."""
+        resolution = reconcile_phase_cursor(
+            self._phase_names(),
+            ctx.state.name.lower(),
+            completed_phases=ctx.completed_phases,
+            terminal_phase="complete",
+        )
+        if resolution.phase_name == "complete":
+            ctx.state = ReleaseState.COMPLETE
+        else:
+            ctx.state = ReleaseState[resolution.phase_name.upper()]
+        if self._cfg.workflow_handle is not None and resolution.reconciled:
+            self._cfg.workflow_handle.attach_context(ctx)
+            self._cfg.workflow_handle.update_phase(
+                resolution.phase_name,
+                resolution.phase_index,
+                ctx.phase_iteration,
+                persist=False,
+            )
+            self._cfg.workflow_handle.save_checkpoint(reason="resume_reconciled")
+
+    async def run(self, intent: str) -> ReleaseContext:
+        """Drive plan → verify → report."""
+        from lauren_ai._memory import ShortTermMemory
+
+        handle = self._cfg.workflow_handle
+        run_id = handle.run_id if handle is not None else uuid.uuid4().hex
+        memory = (
+            self._cfg.session_memory
+            if self._cfg.session_memory is not None
+            else ShortTermMemory(max_tokens=self._cfg.cfg.execution.effective_usable_budget())
+        )
+        ctx = ReleaseContext(
+            intent=intent,
+            run_id=run_id,
+            state=ReleaseState.PLAN,
+            shared_memory=memory,
+        )
+        if handle is not None:
+            handle.attach_context(ctx)
+        state = ctx.state
+
+        while not state.is_terminal:
+            ctx.state = state
+            ctx.phase_iteration += 1
+            completed_phase = state.name.lower()
+            self._publish_phase(ctx, state)
+            match state:
+                case ReleaseState.PLAN:
+                    state = await self._plan(ctx, memory)
+                case ReleaseState.VERIFY:
+                    state = await self._verify(ctx, memory)
+                case ReleaseState.REPORT:
+                    state = await self._report(ctx, memory)
+            ctx.state = state
+            self._checkpoint_boundary(ctx, completed_phase, state)
+            log.info("release_check → %s", state.name)
+
+        ctx.state = state
+        if handle is not None:
+            handle.attach_context(ctx)
+        return ctx
+
+    async def resume(self, context: object) -> ReleaseContext:
+        """Resume the saved state with the session's existing conversation."""
+        from lauren_ai._memory import ShortTermMemory
+
+        if not isinstance(context, ReleaseContext):
+            raise TypeError("release_check resume requires ReleaseContext")
+        memory = (
+            self._cfg.session_memory
+            if self._cfg.session_memory is not None
+            else context.shared_memory
+        )
+        if memory is None:
+            memory = ShortTermMemory(
+                max_tokens=self._cfg.cfg.execution.effective_usable_budget()
+        )
+        context.shared_memory = memory
+        self._reconcile_resume(context)
+        handle = self._cfg.workflow_handle
+        if handle is not None:
+            handle.attach_context(context)
+        state = context.state
+        while not state.is_terminal:
+            context.state = state
+            context.phase_iteration += 1
+            completed_phase = state.name.lower()
+            self._publish_phase(context, state)
+            match state:
+                case ReleaseState.PLAN:
+                    state = await self._plan(context, memory)
+                case ReleaseState.VERIFY:
+                    state = await self._verify(context, memory)
+                case ReleaseState.REPORT:
+                    state = await self._report(context, memory)
+            context.state = state
+            self._checkpoint_boundary(context, completed_phase, state)
+        context.state = state
+        if handle is not None:
+            handle.attach_context(context)
+        return context
+
+    @staticmethod
+    def _phase_index(state: ReleaseState) -> int:
+        return {ReleaseState.PLAN: 0, ReleaseState.VERIFY: 1, ReleaseState.REPORT: 2}.get(
+            state, 0
+        )
+
+    async def _plan(self, ctx: ReleaseContext, memory: object) -> ReleaseState:
+        """Loop until submit_release_plan fires; return VERIFY or FAILED."""
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            event: asyncio.Event = asyncio.Event()
+            data: dict[str, object] = {}
+            await self.run_phase(
+                intent=ctx.intent,
+                text=ctx.intent if attempt == 1 else "Call submit_release_plan(summary) now.",
+                stable_system_prompt=CACHE_CONTRACT,
+                system_prompt=(
+                    "You are in the PLAN phase of release_check. Prepare the checks the "
+                    "verification phase must run, then call submit_release_plan(summary). "
+                    "The tool records only your bounded summary; it does not check the work. "
+                    "Only a successful transition-tool call changes phase; prose such as "
+                    "'done' never advances the workflow. Do not run the checks yet."
+                ),
+                max_turns=10,
+                shared_memory=memory,
+                tools=_make_plan_tools(event, data),
+            )
+            if event.is_set():
+                plan_summary = data.get("summary")
+                if not isinstance(plan_summary, str):
+                    ctx.fail_reason = "plan transition omitted its recorded summary"
+                    return ReleaseState.FAILED
+                ctx.plan = plan_summary
+                ctx.artifacts["plan"] = ctx.plan
+                return ReleaseState.VERIFY
+
+        ctx.fail_reason = "plan phase never called submit_release_plan()"
+        return ReleaseState.FAILED
+
+    async def _verify(self, ctx: ReleaseContext, memory: object) -> ReleaseState:
+        """Loop until a verdict tool fires; return REPORT or FAILED."""
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            event: asyncio.Event = asyncio.Event()
+            data: dict[str, object] = {}
+            await self.run_phase(
+                intent=ctx.intent,
+                text=(
+                    f"Run these checks:\\n{ctx.plan}"
+                    if attempt == 1
+                    else "Call release_passed(summary) or release_blocked(summary) now."
+                ),
+                stable_system_prompt=CACHE_CONTRACT,
+                system_prompt=(
+                    "You are in the VERIFY phase of release_check. Run the planned checks "
+                    "with the shell tools, then call release_passed(summary) or "
+                    "release_blocked(summary). These transition tools only record the "
+                    "selected outcome and bounded summary; verification is the work of this "
+                    "phase, not the tools. Only a successful call to one of these transition "
+                    "tools changes phase; prose never advances the workflow. You MUST call "
+                    "one of them."
+                ),
+                mode="Yolo",  # unlock write / execute tools for this phase
+                max_turns=20,
+                shared_memory=memory,
+                tools=_make_verify_tools(event, data),
+            )
+            if event.is_set():
+                outcome = data.get("outcome")
+                summary = data.get("summary")
+                if not isinstance(summary, str):
+                    ctx.fail_reason = "verify transition omitted its recorded summary"
+                    return ReleaseState.FAILED
+                if outcome == "passed":
+                    ctx.verdict = summary
+                elif outcome == "blocked":
+                    ctx.blocker = summary
+                else:
+                    ctx.fail_reason = "verify transition recorded an undeclared outcome"
+                    return ReleaseState.FAILED
+                ctx.artifacts["verify"] = summary
+                return ReleaseState.REPORT
+
+        ctx.fail_reason = "verify phase never reported a verdict"
+        return ReleaseState.FAILED
+
+    async def _report(self, ctx: ReleaseContext, memory: object) -> ReleaseState:
+        """Single turn; always returns COMPLETE."""
+        await self.run_phase(
+            intent=ctx.intent,
+            text=f"Plan:\\n{ctx.plan}\\n\\nResult: {ctx.verdict or ctx.blocker}",
+            stable_system_prompt=CACHE_CONTRACT,
+            system_prompt=(
+                "You are in the REPORT phase of release_check. Summarise what was checked "
+                "and whether the release is clear to ship. No phase-transition tool is "
+                "available in this terminal phase; the runner owns completion."
+            ),
+            max_turns=4,
+            shared_memory=memory,
+        )
+        return ReleaseState.COMPLETE
+
+
+@dataclasses.dataclass
+class ReleaseCheckParams(WorkflowParams):
+    """Per-phase model overrides read from [workflows.release_check]."""
+
+    plan_model: str = ""
+    verify_model: str = ""
+    report_model: str = ""
+
+    def get_phase_models(self) -> dict[str, str]:
+        """Map phase name to configured model override."""
+        return {
+            "plan": self.plan_model,
+            "verify": self.verify_model,
+            "report": self.report_model,
+        }
+
+
+class ReleaseCheckWorkflow(WorkflowPlugin):
+    """Plan the release checks, run them, then report."""
+
+    name = "release_check"
+    description = "Plan release checks, run them, then report."
+    invocation = WorkflowInvocation(
+        when_to_use="Plan and run release checks for a project.",
+        returns="The verification results and release report.",
+        interactive=True,
+    )
+    mode_bindings = []  # manual only — invoke with /workflow release_check
+    # Optional integrations are explicit metadata.  This example needs none;
+    # generated workflows must declare browser/MCP requirements here.
+    required_integrations: tuple[str, ...] = ()
+    optional_integrations: tuple[str, ...] = ()
+    integration_fallbacks: dict[str, str] = {}
+    # Declarative metadata for the registry and the TUI phase counter; the runner
+    # above is what actually executes, and it follows exactly this graph.
+    phases = [
+        PhaseSpec(
+            name="plan",
+            max_turns=10,
+            next="verify",
+            system_prompt_override=(
+                "You are in the PLAN phase of release_check. Call "
+                "submit_release_plan(summary); its sole argument is a concise summary, "
+                "and the tool only records it. Only a successful transition-tool call "
+                "changes phase, never prose."
+            ),
+        ),
+        PhaseSpec(
+            name="verify",
+            max_turns=20,
+            next="report",
+            mode_override="Yolo",
+            system_prompt_override=(
+                "You are in the VERIFY phase of release_check. Run the planned checks, "
+                "then call release_passed(summary) or release_blocked(summary). Both "
+                "tools have the same summary-only schema and record the fixed outcome; "
+                "verification happens in the phase, not in the tools. Only a successful "
+                "transition-tool call changes phase, never prose."
+            ),
+        ),
+        PhaseSpec(
+            name="report",
+            max_turns=4,
+            output_schema="free_text",
+            system_prompt_override=(
+                "You are in the REPORT phase of release_check. No phase-transition tool "
+                "is available; the runner owns completion."
+            ),
+        ),
+    ]
+
+    @classmethod
+    def resolve_checkpoint_topology(cls, context_payload):
+        """Return the same ordered graph used by the runner after restart."""
+        del context_payload
+        return topology_from_phase_specs(
+            cls.name, tuple(cls.phases), topology_version="release_check.v1"
+        )
+
+    @classmethod
+    def checkpoint_context_to_payload(cls, context: object) -> dict[str, object]:
+        """Encode resumable state without duplicating provider memory."""
+        if not isinstance(context, ReleaseContext):
+            raise TypeError("release_check checkpoint requires ReleaseContext")
+        return {
+            "intent": context.intent,
+            "run_id": context.run_id,
+            "plan": context.plan,
+            "verdict": context.verdict,
+            "blocker": context.blocker,
+            "fail_reason": context.fail_reason,
+            "artifacts": context.artifacts,
+            "state": context.state.name,
+            "phase_iteration": context.phase_iteration,
+            "plan_version": context.plan_version,
+        }
+
+    @classmethod
+    def checkpoint_context_from_payload(
+        cls,
+        payload: dict[str, object],
+        memory: object | None = None,
+    ) -> ReleaseContext:
+        """Restore state and attach the already-open session memory."""
+        raw_state = str(payload.get("state", ReleaseState.PLAN.name))
+        try:
+            state = ReleaseState[raw_state]
+        except KeyError as exc:
+            raise ValueError(f"unknown release_check state: {raw_state}") from exc
+        raw_artifacts = payload.get("artifacts", {})
+        artifacts = (
+            {str(key): str(value) for key, value in raw_artifacts.items()}
+            if isinstance(raw_artifacts, dict)
+            else {}
+        )
+        return ReleaseContext(
+            intent=str(payload.get("intent", "")),
+            run_id=str(payload.get("run_id", "")),
+            plan=str(payload.get("plan", "")),
+            verdict=str(payload.get("verdict", "")),
+            blocker=str(payload.get("blocker", "")),
+            fail_reason=str(payload.get("fail_reason", "")),
+            artifacts=artifacts,
+            state=state,
+            phase_iteration=int(payload.get("phase_iteration", 0)),
+            plan_version=str(payload.get("plan_version", "release_check.v1")),
+            phase_attempts={
+                str(key): int(value)
+                for key, value in payload.get("phase_attempts", {}).items()
+            } if isinstance(payload.get("phase_attempts", {}), dict) else {},
+            completed_phases=(
+                [str(item) for item in payload.get("completed_phases", [])]
+                if isinstance(payload.get("completed_phases", []), list)
+                else []
+            ),
+            phase_history=(
+                [dict(item) for item in payload.get("phase_history", []) if isinstance(item, dict)]
+                if isinstance(payload.get("phase_history", []), list)
+                else []
+            ),
+            last_boundary=(
+                {str(key): item for key, item in payload.get("last_boundary", {}).items()}
+                if isinstance(payload.get("last_boundary", {}), dict)
+                else {}
+            ),
+            shared_memory=memory,
+        )
+
+    @classmethod
+    def build_runner(
+        cls,
+        config: WorkflowConfig,
+        mode_manager: ModeManager | None,
+    ) -> ReleaseCheckRunner:
+        """Return this workflow's own state-machine runner."""
+        return ReleaseCheckRunner(config, mode_manager)
+
+    @classmethod
+    def build_params(cls, source: Mapping[str, object]) -> WorkflowParams:
+        """Build typed params from [workflows.release_check]."""
+        unknown = source.keys() - {"plan_model", "verify_model", "report_model"}
+        if unknown:
+            raise ValueError(f"Unknown release_check parameters: {sorted(unknown)}")
+        return ReleaseCheckParams(
+            plan_model=str(source.get("plan_model", "") or ""),
+            verify_model=str(source.get("verify_model", "") or ""),
+            report_model=str(source.get("report_model", "") or ""),
+        )
+'''
 
 # The fallback shape: a purely declarative graph, correct only when no phase
 # needs conditional routing, retries, or its own transition tools.
@@ -122,17 +739,29 @@ class DocReviewWorkflow(WorkflowPlugin):
 '''
 
 
-def make_inspection_tools() -> list[Callable[..., object]]:
-    """Return the stateless, read-only authoring reference tools.
+def make_inspection_tools(
+    snapshot: "AuthoringSnapshot | None" = None,
+) -> list[Callable[..., object]]:
+    """Return the authoring-surface inspection tools.
 
-    The design and generation phases both carry every tool returned here. No
-    two of them return the same payload: ``show_workflow_template`` is the one
-    custom-runner template, a multi-file package, and ``show_example_workflow``
-    is the declarative fallback. Keep this list in one place so the authoring prompts and their
-    tests cannot describe a stale subset of the tools.
+    The returned callables are the complete inspection surface used by the
+    design phase.  Keep this list in one place so the authoring prompt and its
+    tests cannot accidentally describe a stale subset of the tools.
     """
-    from lauren_ai._tools import tool as _tool
-    from agenthicc.tools.capabilities import tool_read
+    from lauren_ai._tools import set_metadata, tool as _tool
+    from agenthicc.tools.capabilities import (
+        CAPABILITIES_KEY,
+        ToolCapability,
+        tool_read,
+    )
+
+    # Validation reads a report but imports trusted Python and therefore also
+    # remains EXECUTE-gated. Keeping both labels preserves the read-only
+    # inspection contract without weakening the mode gate.
+    tool_read_execute = set_metadata(
+        CAPABILITIES_KEY,
+        frozenset({ToolCapability.READ, ToolCapability.EXECUTE}),
+    )
 
     def live_browser_schemas(
         factory: Callable[..., Iterable[object]],
@@ -281,6 +910,7 @@ def make_inspection_tools() -> list[Callable[..., object]]:
                 "operation_id": "optional bounded id; reuse it for safe mutation retries",
                 "artifacts": "screenshots are written below the session workspace artifact directory",
             },
+            "effective_session": dict(snapshot.browser) if snapshot is not None else {},
             "availability": (
                 "The integration flag and allow-all policy are enabled by default for the "
                 "local VPS/sandbox profile: localhost, private addresses, arbitrary HTTP(S) "
@@ -345,6 +975,7 @@ def make_inspection_tools() -> list[Callable[..., object]]:
                 "operation_id": "optional bounded id; reuse it for safe mutation retries",
                 "artifacts": "screenshots are written below the session workspace artifact directory",
             },
+            "effective_session": dict(snapshot.browser) if snapshot is not None else {},
             "browser_types": ["chromium", "firefox", "webkit"],
             "availability": (
                 "The backend setting and allow-all policy are enabled by default but the backend "
@@ -375,23 +1006,49 @@ def make_inspection_tools() -> list[Callable[..., object]]:
 
     @tool_read
     @_tool()
-    async def show_example_workflow() -> dict[str, object]:
-        """Return the declarative fallback: a known-valid workflow with no runner.
+    async def show_example_workflow(style: str = "runner") -> dict[str, object]:
+        """Return a complete, known-valid workflow package entry point to adapt.
 
-        A bare PhaseSpec graph is only correct when every phase is one
-        unconditional agent turn. A workflow whose phases retry, branch, loop,
-        or use their own transition tools ships its own state-machine runner:
-        copy `show_workflow_template()` for that shape instead.
+        Default style="runner" returns the shape you should almost always copy: a
+        workflow that ships its OWN state-machine runner — typed state enum, typed
+        dataclass context, one bounded async method per state, an explicit
+        `while not state.is_terminal` / `match` driver, `resume()`, per-phase
+        transition tools passed to `run_phase(..., tools=...)`, checkpoint codec
+        hooks, and `build_runner()` returning it. That is how `code_plan` and
+        `create_workflow` themselves are built.
+
+        style="declarative" returns the fallback: a bare PhaseSpec graph with no
+        runner. Only correct when every phase is one unconditional agent turn.
+
+        Read the real implementations for more depth with
+        inspect_agenthicc_source('agenthicc.workflows.code_plan.runner:CodePlanRunner').
+
+        Args:
+            style: "runner" (recommended, default) or "declarative".
         """
+        if style.strip().lower() == "declarative":
+            return {
+                "style": "declarative",
+                "path": ".agenthicc/workflows/doc_review",
+                "entry_point": ".agenthicc/workflows/doc_review/runner.py",
+                "source": _DECLARATIVE_EXAMPLE,
+                "note": (
+                    "No runner: every phase is one unconditional agent turn. If any phase "
+                    "needs a retry, a branch, a loop, or its own transition tool, use "
+                    "show_example_workflow('runner') instead."
+                ),
+            }
         return {
-            "style": "declarative",
-            "path": ".agenthicc/workflows/doc_review",
-            "entry_point": ".agenthicc/workflows/doc_review/runner.py",
-            "source": _DECLARATIVE_EXAMPLE,
+            "style": "runner",
+            "path": ".agenthicc/workflows/release_check",
+            "entry_point": ".agenthicc/workflows/release_check/runner.py",
+            "source": _RUNNER_EXAMPLE,
             "note": (
-                "No runner: every phase is one unconditional agent turn. If any phase "
-                "needs a retry, a branch, a loop, or its own transition tool, use "
-                "show_workflow_template() instead."
+                "Recommended. The runner owns the control flow and every transition is a "
+                "summary-only, record-only tool call with a fixed outcome; verification "
+                "belongs to phase work or a separate runner-owned gate. Subclassing "
+                "CodePlanRunner provides the session wiring and the public run_phase() "
+                "helper; super().run() is never called, so none of code_plan's phases execute."
             ),
         }
 
@@ -406,11 +1063,6 @@ def make_inspection_tools() -> list[Callable[..., object]]:
         transition tools MUST ship a runner — a bare PhaseSpec graph cannot
         express any of those.
         """
-        from agenthicc.workflows.create_workflow.layout import (
-            ENTRY_POINT_MAX_LINES,
-            MODULE_MAX_LINES,
-        )
-
         return {
             "when_required": [
                 "any phase that must retry until a specific tool is called",
@@ -420,62 +1072,12 @@ def make_inspection_tools() -> list[Callable[..., object]]:
                 "a human approval gate that blocks the handoff",
                 "bounded failure handling with an explicit terminal state",
             ],
-            "package_layout": {
-                "runner.py": (
-                    "the entry point, written last: the plugin class, every PhaseSpec, and "
-                    "the runner class with run(), resume(), the dispatch loop and the "
-                    "lifecycle helpers. Each per-state method only delegates to its phase "
-                    "module. No phase prompt, transition tool or gate is defined here"
-                ),
-                "state.py": "the state enum, the context dataclass and the checkpoint codec",
-                "contract.py": "CACHE_CONTRACT and any other stable text",
-                "phases/__init__.py": (
-                    "a docstring; it must not be empty, because an empty file fails validation"
-                ),
-                "phases/<phase>.py": (
-                    "one module per PhaseSpec, named after the phase: its PROMPT, "
-                    "make_tools(event, data), run(runner, ctx, memory) and optional "
-                    "gate(runner, ctx)"
-                ),
-                "<domain>/": "workflow-specific logic, in as many modules as it needs",
-            },
-            "phase_module_interface": {
-                "PROMPT": (
-                    "the phase's prompt text; the PhaseSpec declares the same object as "
-                    "system_prompt_override"
-                ),
-                "make_tools(event, data)": (
-                    "the phase's transition tools; omit it for a phase that ends without a "
-                    "tool call"
-                ),
-                "run(runner, ctx, memory)": (
-                    "the phase: calls runner.run_phase(...), checks the event, returns the "
-                    "next state"
-                ),
-                "gate(runner, ctx)": (
-                    "optional: the runner-owned check of this phase's result, run after the "
-                    "transition tool and before the state advances"
-                ),
-            },
-            "import_rule": (
-                "A phase module receives the runner as an argument and imports state.py and "
-                "contract.py, never runner.py; runner.py imports the phase modules. That "
-                "direction keeps the package free of import cycles."
-            ),
-            "layout_validation": (
-                "The layout is checked on every validation and reported under the layout "
-                "category as warnings only: a phase without its own module, a phase prompt, "
-                "transition-tool factory or gate left in runner.py, runner.py over "
-                f"{ENTRY_POINT_MAX_LINES} lines, or any file over {MODULE_MAX_LINES} lines. "
-                "A layout warning never fails validation."
-            ),
             "required_elements": [
                 "a typed State(Enum) with every non-terminal and terminal state, "
                 "and an is_terminal property",
                 "a typed @dataclass context carrying the intent, run id, current state, "
                 "phase iteration, per-phase outputs, and failure reason",
-                "one bounded async method per non-terminal state, returning the next state; "
-                "the method delegates to its phase module's run(runner, ctx, memory)",
+                "one bounded async method per non-terminal state, returning the next state",
                 "run(intent): build the context, then "
                 "'while not state.is_terminal' + 'match state' dispatch",
                 "resume(context): restore and re-enter the same dispatch path; never call "
@@ -490,9 +1092,8 @@ def make_inspection_tools() -> list[Callable[..., object]]:
                 "derive phase_index from the active topology for annotations, phase entry, "
                 "boundaries, failures, and resume; never use a full-registry index for a "
                 "profile-filtered graph",
-                "phase tool factories that set an asyncio.Event, each in its phase module as "
-                "make_tools(event, data); the phase's run() checks the event after the turn "
-                "returns and never parses the agent's prose",
+                "phase tool factories that set an asyncio.Event; the state method checks "
+                "the event after the turn returns and never parses the agent's prose",
                 "each @tool_control transition has exactly one required `summary: str` "
                 "argument and delegates only to record_phase_transition() with a fixed "
                 "outcome; transition tools record and signal but never verify phase work",
@@ -535,13 +1136,11 @@ def make_inspection_tools() -> list[Callable[..., object]]:
                 "that would execute code_plan's own "
                 "phases."
             ),
-            "api_references": {
-                "agenthicc.workflows.code_plan.runner:CodePlanRunner": (
-                    "the run_phase() signature and the session wiring a generated runner "
-                    "inherits; read it for the API, not as a file layout to copy"
-                ),
-            },
-            "example": "show_workflow_template()",
+            "reference_implementations": [
+                "agenthicc.workflows.code_plan.runner:CodePlanRunner",
+                "agenthicc.workflows.create_workflow.runner:CreateWorkflowRunner",
+            ],
+            "example": "show_example_workflow('runner')",
         }
 
     @tool_read
@@ -675,11 +1274,6 @@ def make_inspection_tools() -> list[Callable[..., object]]:
                 "from agenthicc.workflows.phase_transition import record_phase_transition"
             ),
             "canonical_decorators": "@tool_control\n@tool()\nasync def transition(...): ...",
-            "location": (
-                "Define each phase's transition tools in that phase's own module, "
-                "phases/<phase>.py, inside make_tools(event, data). Do not define them in "
-                "runner.py."
-            ),
             "provider_schema": {
                 "type": "object",
                 "properties": {"summary": {"type": "string"}},
@@ -777,7 +1371,7 @@ def make_inspection_tools() -> list[Callable[..., object]]:
             ],
             "required_policy": DEFAULT_WORKFLOW_CACHE_POLICY,
             "authoring_rules": [
-                "Declare a literal CACHE_CONTRACT in contract.py; phase modules import it.",
+                "Declare a literal CACHE_CONTRACT in runner.py.",
                 "Pass CACHE_CONTRACT as stable_system_prompt=... to every run_phase() call.",
                 "Use the existing ask_user tool for material clarification. If it returns "
                 "timed_out=true, make a safest best-effort decision, record the assumption, "
@@ -830,236 +1424,36 @@ def make_inspection_tools() -> list[Callable[..., object]]:
     @tool_read
     @_tool()
     async def show_workflow_template() -> dict[str, object]:
-        """Return the complete, known-valid custom-runner workflow package to adapt.
+        """Return the cache-stable custom-runner template."""
 
-        This is the layout to copy for almost every workflow. `files` maps each
-        package-relative path to its full source, in the order to write them:
-        `state.py` (state enum, context dataclass, checkpoint codec),
-        `contract.py` (the literal cache-stable `CACHE_CONTRACT`), one module
-        per phase under `phases/` (its `PROMPT`, `make_tools(event, data)`,
-        `run(runner, ctx, memory)` and optional `gate(runner, ctx)`), then
-        `runner.py` last: the plugin class, the PhaseSpecs, and the runner
-        class with `run()`, `resume()`, the explicit
-        `while not state.is_terminal` / `match` driver and `build_runner()`.
-
-        Read the real `run_phase()` signature with
-        inspect_agenthicc_source('agenthicc.workflows.code_plan.runner:CodePlanRunner').
-        """
-        from agenthicc.workflows.create_workflow.template import (
-            WORKFLOW_TEMPLATE_FILES,
-            WORKFLOW_TEMPLATE_NAME,
-        )
-
-        package = f".agenthicc/workflows/{WORKFLOW_TEMPLATE_NAME}"
         return {
             "style": "cache-stable-runner",
-            "path": package,
-            "entry_point": f"{package}/runner.py",
-            "files": dict(WORKFLOW_TEMPLATE_FILES),
-            "write_order": list(WORKFLOW_TEMPLATE_FILES),
-            "layout": {
-                "runner.py": "plugin class, PhaseSpecs, runner class with run(), resume() "
-                "and the dispatch loop; each per-state method delegates to its phase module",
-                "state.py": "state enum, context dataclass, checkpoint codec",
-                "contract.py": "CACHE_CONTRACT, the stable workflow policy",
-                "phases/<phase>.py": "PROMPT, make_tools(event, data), "
-                "run(runner, ctx, memory) and optional gate(runner, ctx)",
-            },
-            "required_call": (
-                "runner.run_phase(..., stable_system_prompt=CACHE_CONTRACT, system_prompt=PROMPT)"
-            ),
+            "path": ".agenthicc/workflows/release_check/runner.py",
+            "entry_point": ".agenthicc/workflows/release_check/runner.py",
+            "source": _RUNNER_EXAMPLE,
+            "required_call": "run_phase(..., stable_system_prompt=CACHE_CONTRACT, system_prompt=phase_prompt)",
             "note": (
-                "Recommended. Write one file per write_file call, in write_order, so an "
-                "interrupted generation leaves whole modules on disk. A phase module "
-                "receives the runner as an argument and imports state.py and contract.py, "
-                "never runner.py. The runner owns the control flow and every transition is "
-                "a summary-only, record-only tool call with a fixed outcome; verification "
-                "belongs to phase work or a runner-owned gate(runner, ctx) in the phase "
-                "module. Subclassing CodePlanRunner provides the session wiring and the "
-                "public run_phase() helper; super().run() is never called, so none of "
-                "code_plan's phases execute. Copy the stable CACHE_CONTRACT literally, keep "
-                "phase-specific data dynamic, use the existing ask_user tool for missing or "
-                "ambiguous requirements; handle timed_out=true with a best-effort decision "
-                "and explicit assumption, and inherit "
-                "WorkflowConfig.workspace_scope/workspace_access instead of creating a "
-                "second scope or bypassing authorization."
+                "Copy the stable CACHE_CONTRACT literally, keep phase-specific data dynamic, "
+                "use the existing ask_user tool for missing or ambiguous requirements; handle "
+                "timed_out=true with a best-effort decision and explicit assumption, and "
+                "inherit WorkflowConfig.workspace_scope/workspace_access instead of creating "
+                "a second scope or bypassing authorization."
             ),
         }
-
-    @tool_read
-    @_tool()
-    async def describe_work_plan_helper() -> dict[str, object]:
-        """Describe the opt-in helper for a phase that iterates over an editable list.
-
-        Use it when one phase of the workflow should run once per unit of work
-        and the executing agent may append, insert, postpone, bring forward,
-        skip or delete units while the workflow runs, as goal_flow does with its
-        goals. Every unit runs the same phase code; the agent changes what work
-        is queued, never what code runs.
-        """
-        from agenthicc.workflows import phase_plan as helper
-
-        return {
-            "module": helper.__name__,
-            "opt_in": (
-                "Create one WorkPlan in the workflow's context, keep it in the "
-                "checkpoint payload with to_payload() and from_payload(), put "
-                "render() in the dynamic prompt region, and offer "
-                "make_work_plan_tools(plan) to the phase that iterates."
-            ),
-            "tools": [
-                "append_unit(text)",
-                "insert_unit(index, text)",
-                "postpone_unit(unit_id, reason)",
-                "bring_forward_unit(unit_id, reason)",
-                "skip_unit(unit_id, reason)",
-                "delete_unit(unit_id, reason)",
-            ],
-            "runner_calls": [
-                "plan.next_unit()",
-                "plan.start(unit_id)",
-                "plan.complete(unit_id, evidence)",
-            ],
-            "guarantees": [
-                "Units have stable ids, never positions.",
-                "Every mutation commits a receipt with a new revision.",
-                "Deletion is logical; skip never claims the unit was verified.",
-                f"At most {helper.DEFAULT_MAX_UNITS} units; text over "
-                f"{helper.DEFAULT_MAX_TEXT_CHARS} characters is rejected, not truncated.",
-            ],
-            "not_offered": (
-                "No tool lets a running workflow define a prompt, a tool, a capability "
-                "or a new kind of phase. A new phase kind is a design change: edit the "
-                "workflow with create_workflow."
-            ),
-        }
-
-    return [
-        describe_phasespec,
-        list_tool_capabilities,
-        list_agent_roles,
-        describe_cloakbrowser_tools,
-        describe_playwright_tools,
-        describe_runner_pattern,
-        describe_phase_lifecycle,
-        show_phase_lifecycle_template,
-        describe_transition_tool_pattern,
-        show_example_workflow,
-        describe_prompt_cache_contract,
-        show_workflow_template,
-        describe_work_plan_helper,
-    ]
-
-
-def make_session_tools(snapshot: AuthoringSnapshot) -> list[Callable[..., object]]:
-    """Return the two tools that report one turn's effective authoring snapshot.
-
-    They are a factory of their own because their closures need the immutable
-    snapshot that is built from the phase's other tools.
-    """
-    from lauren_ai._tools import tool as _tool
-    from agenthicc.tools.capabilities import tool_read
-    from agenthicc.workflows.create_workflow.catalog import explain_tool_access as _explain
-
-    @tool_read
-    @_tool()
-    async def describe_authoring_session() -> dict[str, object]:
-        """Describe the bounded effective tool/session contract for this run."""
-        return snapshot.to_dict()
-
-    @tool_read
-    @_tool()
-    async def explain_authoring_tool_access(tool_name: str) -> dict[str, object]:
-        """Explain the mode/phase decision for one tool without executing it."""
-        entry = next((item for item in snapshot.tools if item.name == tool_name), None)
-        if entry is None:
-            return {
-                "ok": False,
-                "error": f"tool {tool_name!r} is not in this authoring snapshot",
-                "available": False,
-            }
-        policy_constraints = [
-            f"workspace policy: {snapshot.workspace.get('policy', 'unknown')}",
-            "network/browser/MCP policy is session-owned and cannot be widened by the workflow",
-        ]
-        if entry.source == "browser":
-            policy_constraints.append(
-                f"browser status: {snapshot.browser.get('dependency_status', 'unknown')}"
-            )
-        elif entry.source == "mcp":
-            policy_constraints.append("MCP server availability is session-owned")
-        decision = _explain(
-            entry,
-            active_mode=snapshot,
-            phase_capabilities=snapshot.phase_capabilities,
-            policy_constraints=policy_constraints,
-        )
-        return {"ok": True, **decision.to_dict()}
-
-    return [describe_authoring_session, explain_authoring_tool_access]
-
-
-def make_package_check_tools(
-    lease: AuthoringLease,
-    plan: PhasePlan,
-    available_integrations: Callable[[], Mapping[str, object]],
-) -> list[Callable[..., object]]:
-    """Return the generation phase's self-check for the run's own pending package.
-
-    The tool takes no path: the runner owns the canonical target, as it does
-    for ``mark_generation_complete``. *available_integrations* is read on each
-    call, because the session's dependency summary is recorded per turn. The
-    report also compares the package's phases and edges with *plan*, the
-    approved design (PRD-272).
-    """
-    from lauren_ai._tools import set_metadata, tool as _tool
-    from agenthicc.tools.capabilities import CAPABILITIES_KEY, ToolCapability
-
-    # The check reads a report but imports the candidate's Python, so it stays
-    # EXECUTE-gated as well: Safe asks for approval and Plan blocks it.
-    tool_read_execute = set_metadata(
-        CAPABILITIES_KEY,
-        frozenset({ToolCapability.READ, ToolCapability.EXECUTE}),
-    )
 
     @tool_read_execute
     @_tool()
-    async def validate_workflow_cache_contract() -> dict[str, object]:
-        """Check the package written so far, exactly as the validation phase will.
+    async def validate_workflow_cache_contract(path: str) -> dict[str, object]:
+        """Validate a generated workflow's cache contract in the sandbox."""
 
-        Runs the deterministic package validation (import, plugin and phase
-        graph, checkpoint, lifecycle, transition-tool and prompt-cache
-        contracts) on this run's pending package in the authoring sandbox.
-        Call it after writing or revising files and before
-        mark_generation_complete(summary); fix every error it reports.
-        """
         from pathlib import Path
-
-        from agenthicc.workflows.create_workflow.authoring import (
-            AuthoringError,
-            verify_authoring,
-        )
         from agenthicc.workflows.create_workflow.validation import validate_workflow_file
 
-        try:
-            await asyncio.to_thread(verify_authoring, lease)
-        except (AuthoringError, OSError) as exc:
-            return {
-                "ok": False,
-                "path": lease.target_path,
-                "errors": [
-                    "The pending package is no longer owned by this run: "
-                    f"{type(exc).__name__}: {exc}"
-                ],
-            }
         report = await asyncio.to_thread(
             validate_workflow_file,
-            lease.target_path,
-            expected_name=lease.workflow_name,
-            root=Path(lease.workspace_root),
-            available_integrations=available_integrations(),
-            authored=True,
-            phase_plan=plan,
+            path,
+            root=Path.cwd(),
+            strict_cache_contract=True,
         )
         return {
             "ok": report.ok,
@@ -1074,4 +1468,60 @@ def make_package_check_tools(
             "validation": report.validation,
         }
 
-    return [validate_workflow_cache_contract]
+    tools: list[Callable[..., object]] = [
+        describe_phasespec,
+        list_tool_capabilities,
+        list_agent_roles,
+        describe_cloakbrowser_tools,
+        describe_playwright_tools,
+        describe_runner_pattern,
+        describe_phase_lifecycle,
+        show_phase_lifecycle_template,
+        describe_transition_tool_pattern,
+        show_example_workflow,
+        describe_prompt_cache_contract,
+        show_workflow_template,
+        validate_workflow_cache_contract,
+    ]
+
+    if snapshot is not None:
+        from agenthicc.workflows.create_workflow.catalog import explain_tool_access as _explain
+
+        @tool_read
+        @_tool()
+        async def describe_authoring_session() -> dict[str, object]:
+            """Describe the bounded effective tool/session contract for this run."""
+            return snapshot.to_dict()
+
+        @tool_read
+        @_tool()
+        async def explain_authoring_tool_access(tool_name: str) -> dict[str, object]:
+            """Explain the mode/phase decision for one tool without executing it."""
+            entry = next((item for item in snapshot.tools if item.name == tool_name), None)
+            if entry is None:
+                return {
+                    "ok": False,
+                    "error": f"tool {tool_name!r} is not in this authoring snapshot",
+                    "available": False,
+                }
+            policy_constraints = [
+                f"workspace policy: {snapshot.workspace.get('policy', 'unknown')}",
+                "network/browser/MCP policy is session-owned and cannot be widened by the workflow",
+            ]
+            if entry.source == "browser":
+                policy_constraints.append(
+                    f"browser status: {snapshot.browser.get('dependency_status', 'unknown')}"
+                )
+            elif entry.source == "mcp":
+                policy_constraints.append("MCP server availability is session-owned")
+            decision = _explain(
+                entry,
+                active_mode=snapshot,
+                phase_capabilities=snapshot.phase_capabilities,
+                policy_constraints=policy_constraints,
+            )
+            return {"ok": True, **decision.to_dict()}
+
+        tools.extend([describe_authoring_session, explain_authoring_tool_access])
+
+    return tools

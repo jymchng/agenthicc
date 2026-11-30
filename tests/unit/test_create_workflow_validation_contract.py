@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from agenthicc.workflows.create_workflow.inspection_tools import _DECLARATIVE_EXAMPLE
+from agenthicc.workflows.create_workflow.inspection_tools import (
+    _DECLARATIVE_EXAMPLE,
+    _RUNNER_EXAMPLE,
+)
 from agenthicc.workflows.create_workflow.validation import validate_workflow_file
-from tests.workflow_templates import template_files, write_package, write_template_package
 
 pytestmark = pytest.mark.unit
 
@@ -31,55 +33,55 @@ def test_authored_workflow_needs_an_invocation_description(
         str(path), expected_name="doc_review", root=tmp_path, authored=True
     )
 
-    assert report.ok
-    assert any("invocation.when_to_use" in error for error in report.warnings)
+    assert not report.ok
+    assert any("invocation.when_to_use" in error for error in report.errors)
     if static_only:
         assert report.validation == "static_only"
 
 
 def test_strict_validation_rejects_a_second_agents_reader(tmp_path: Path) -> None:
-    package = write_template_package(
-        tmp_path / "release_check",
-        [
-            (
-                '    """Loop until submit_release_plan fires; return VERIFY or FAILED."""\n',
-                '    """Loop until submit_release_plan fires; return VERIFY or FAILED."""\n'
-                '    open("AGENTS.md", encoding="utf-8").read()\n',
-            )
-        ],
+    source = _RUNNER_EXAMPLE.replace(
+        "    async def _plan(self, ctx: ReleaseContext, memory: object) -> ReleaseState:\n",
+        "    async def _plan(self, ctx: ReleaseContext, memory: object) -> ReleaseState:\n"
+        '        open("AGENTS.md", encoding="utf-8").read()\n',
+        1,
     )
+    path = tmp_path / "release_check" / "runner.py"
+    path.parent.mkdir()
+    path.write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
-        str(package),
+        str(path.parent),
         expected_name="release_check",
         root=tmp_path,
+        strict_cache_contract=True,
     )
 
-    assert report.ok
-    assert any("AGENTS.md" in error for error in report.warnings)
+    assert not report.ok
+    assert any("AGENTS.md" in error for error in report.errors)
 
 
 def test_unrelated_plugin_error_does_not_corrupt_cache_contract_status(tmp_path: Path) -> None:
-    package = write_template_package(
-        tmp_path / "release_check",
-        [
-            (
-                '    description = "Plan release checks, run them, then report."',
-                '    description = ""',
-            )
-        ],
+    source = _RUNNER_EXAMPLE.replace(
+        '    description = "Plan release checks, run them, then report."',
+        '    description = ""',
+        1,
     )
+    path = tmp_path / "release_check" / "runner.py"
+    path.parent.mkdir()
+    path.write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
-        str(package),
+        str(path.parent),
         expected_name="release_check",
         root=tmp_path,
+        strict_cache_contract=True,
     )
 
-    assert report.ok
+    assert not report.ok
     assert report.cache_contract == "contract-native"
-    assert report.categories["plugin"] == "warning"
-    assert any("description is empty" in warning for warning in report.warnings)
+    assert report.categories["plugin"] == "fail"
+    assert any("description is empty" in error for error in report.errors)
 
 
 def test_malformed_phase_collection_is_reported_without_validator_crash(tmp_path: Path) -> None:
@@ -99,14 +101,14 @@ class Broken(WorkflowPlugin):
 
     report = validate_workflow_file(str(path), expected_name="broken", root=tmp_path)
 
-    assert report.ok
-    assert any("phases must be a list" in error for error in report.warnings)
+    assert not report.ok
+    assert any("phases must be a list" in error for error in report.errors)
 
 
 def test_validator_allows_imports_from_any_module(tmp_path: Path) -> None:
-    files = template_files()
-    # Appended to one phase module: every file of the package is checked alike.
-    files["phases/verify.py"] += """
+    source = (
+        _RUNNER_EXAMPLE
+        + """
 
 if False:
     import subprocess
@@ -131,12 +133,16 @@ if False:
     def use_imported_browser_module():
         return playwright_custom()
 """
-    package = write_package(tmp_path / "release_check", files)
+    )
+    package = tmp_path / "release_check"
+    package.mkdir()
+    (package / "runner.py").write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
         str(package),
         expected_name="release_check",
         root=tmp_path,
+        strict_cache_contract=True,
     )
 
     assert report.ok, report.render()
@@ -192,20 +198,20 @@ def test_package_validation_rejects_a_symlinked_source(tmp_path: Path) -> None:
 
 
 def test_required_unavailable_optional_integration_is_actionable(tmp_path: Path) -> None:
-    path = write_template_package(
-        tmp_path / "release_check",
-        [
-            (
-                "    required_integrations: tuple[str, ...] = ()",
-                '    required_integrations: tuple[str, ...] = ("cloakbrowser",)',
-            )
-        ],
+    source = _RUNNER_EXAMPLE.replace(
+        "    required_integrations: tuple[str, ...] = ()",
+        '    required_integrations: tuple[str, ...] = ("cloakbrowser",)',
+        1,
     )
+    path = tmp_path / "release_check"
+    path.mkdir()
+    (path / "runner.py").write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
         str(path),
         expected_name="release_check",
         root=tmp_path,
+        strict_cache_contract=True,
         available_integrations={
             "browser": {
                 "selected": True,
@@ -216,33 +222,33 @@ def test_required_unavailable_optional_integration_is_actionable(tmp_path: Path)
         },
     )
 
-    assert report.ok
+    assert not report.ok
     assert report.categories["optional_dependencies"] == "fail"
-    assert any("uv sync --extra cloakbrowser" in error for error in report.warnings)
+    assert any("uv sync --extra cloakbrowser" in error for error in report.errors)
     assert "binary_missing" in str(report.evidence["optional_integrations"])
 
 
 def test_required_unavailable_optional_integration_can_use_declared_fallback(
     tmp_path: Path,
 ) -> None:
-    path = write_template_package(
-        tmp_path / "release_check",
-        [
-            (
-                "    required_integrations: tuple[str, ...] = ()",
-                '    required_integrations: tuple[str, ...] = ("playwright",)',
-            ),
-            (
-                "    integration_fallbacks: dict[str, str] = {}",
-                '    integration_fallbacks: dict[str, str] = {"playwright": "text-only report"}',
-            ),
-        ],
+    source = _RUNNER_EXAMPLE.replace(
+        "    required_integrations: tuple[str, ...] = ()",
+        '    required_integrations: tuple[str, ...] = ("playwright",)',
+        1,
+    ).replace(
+        "    integration_fallbacks: dict[str, str] = {}",
+        '    integration_fallbacks: dict[str, str] = {"playwright": "text-only report"}',
+        1,
     )
+    path = tmp_path / "release_check"
+    path.mkdir()
+    (path / "runner.py").write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
         str(path),
         expected_name="release_check",
         root=tmp_path,
+        strict_cache_contract=True,
         available_integrations={
             "browser": {
                 "selected": True,
