@@ -228,6 +228,7 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-20 — Capability gaps and proposed enhancements, with evidence from five other harnesses (study)](subagents-nov/SUBAGENT-20-capability-gaps-and-enhancements.md)
 - [SUBAGENT-28 — Per-task model and effort (issue #61)](subagents-nov/SUBAGENT-28-per-task-model-and-effort.md)
 - [SUBAGENT-29 — Task dependencies inside one pool (issue #62)](subagents-nov/SUBAGENT-29-task-dependencies-in-a-pool.md)
+- [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)
 

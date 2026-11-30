@@ -488,6 +488,71 @@ did not expose a required tool, because the mode blocks it, because workspace
 authorization denies the path, or because the user denies approval. The
 returned aggregate preserves those failures for the parent to reason about.
 
+## Running a worker on another provider
+
+By default every worker uses the session's provider and transport; a model
+override can only pick another model of that provider. An operator can allow
+specific **saved provider profiles**:
+
+```toml
+[providers.cheap-openai]
+provider = "openai"
+model = "gpt-5-mini"
+api_key_env = "OPENAI_API_KEY"
+
+[subagents]
+provider_profiles = ["cheap-openai"]   # opt-in, per profile; empty = off
+```
+
+A task may then name one:
+
+```json
+{"type": "explorer", "task": "Survey the failing tests.", "provider": "cheap-openai"}
+```
+
+The decision, and what follows from it:
+
+- **The operator lists profiles; the model never names a provider, an endpoint
+  or a key.** The `provider` field is an enum of the listed profile names. A
+  role cannot choose a provider (only a task can, so the choice stays visible in
+  the call).
+- **Admission.** A name that is not listed (`provider_not_allowed`), not saved
+  (`provider_unknown`), declares `capabilities.tools = false`
+  (`provider_unusable`) or has no credential (`provider_credentials_missing`,
+  which names the environment variable to set, never a value) refuses the call
+  before any worker starts, naming `tasks[i].provider`.
+- **The Safe/Plan/Yolo ceiling.** Sending a task and its context to another
+  provider is outbound network use. Plan mode refuses it
+  (`provider_blocked_by_mode`). Safe mode asks once per call for the profiles it
+  names; a denial, or no way to ask, refuses it (`provider_not_approved`). Yolo
+  allows it. A call whose results are already cached asks nothing.
+- **Credentials stay in the process.** The profile resolves through the same
+  path as `/model` and the credential is held by the profile's transport only.
+  It is not in the task, the worker's prompt, the tool result, the approval
+  request, the `SubagentStarted` event, the transcript or the resume
+  fingerprint, which carry the profile name, its provider and its model.
+- **The profile is what the worker runs on.** Model: the task's `model`, else the
+  profile's model. A role's `model:`, `subagents.default_model` and the parent's
+  model are values for the session provider and are not used; a task `model` is
+  checked against the profile's provider and `subagents.allowed_models`. The
+  call-wide `model` does not apply to a routed task. Request options
+  (temperature, headers, body fields) come from the profile, never from the
+  session's. Effort: the task's `effort`, else the profile's own
+  `reasoning_effort`; the role's and operator's effort are for the session
+  provider. An effort the provider rejects is retried once without it, as for any
+  worker.
+- **Usage** is recorded under the profile's provider and model.
+- **Failure.** A transport that cannot start fails that worker with
+  `provider_unavailable` (the exception type only) and runs nothing. Provider
+  errors during the run follow the normal worker retry and failure rules.
+- **A routed worker cannot spawn its own pool**, because a nested pool is built
+  on the session's transport. Workers on the session provider may, and their
+  nested pools may route to the same listed profiles.
+
+The transport of a profile is built the first time one of its workers runs and
+is shared by the workers of that turn; it is not closed explicitly, as the main
+provider's is not.
+
 ## Task dependencies inside one pool
 
 A task may be named and may wait for other tasks of the same call:

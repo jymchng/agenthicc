@@ -306,6 +306,7 @@ default_effort = ""         # empty inherits the parent's provider effort
 # default_context = 16000   # worker memory budget in tokens; omitted keeps 8000
 # allowed_models = ["model-id", "openai/other-model"]
 allow_call_overrides = false # expose model/effort tool overrides only when true
+# provider_profiles = ["cheap-openai"] # saved [providers.*] a task may run its worker on
 max_depth = 1               # default: workers cannot delegate
 max_tasks = 64              # finite task-list ceiling at every depth
 max_concurrent = 16         # default concurrency and hard ceiling
@@ -342,9 +343,16 @@ parent model. When per-call overrides are enabled, those values, and a task's ow
 `model` and `effort`, take precedence over definitions and defaults (a task's
 value over the call's). `allowed_models` constrains routed models;
 provider-qualified entries are matched against the active provider. Subagents
-cannot change the session's provider endpoint. Context budgets are clamped to
+cannot change the session's provider endpoint, except through a listed `provider_profiles` profile. Context budgets are clamped to
 the selected model's window from `[memory.context_windows]`; an unsupported
 provider effort is warned about and retried once without that effort option.
+
+`provider_profiles` is the one way a worker can leave the session provider
+(SUBAGENT-30). It lists saved `[providers.NAME]` profiles, each of which must
+exist; empty, the default, keeps every worker on the session provider and hides
+the task's `provider` field. See
+[running a worker on another provider](subagents.md#running-a-worker-on-another-provider)
+for what that sends, what it asks, and what it never exposes.
 
 `max_depth = 1` preserves today's flat behavior. A pool at depth 1 does not
 expose `spawn_subagents` to its workers; if nesting is enabled, the tool is only

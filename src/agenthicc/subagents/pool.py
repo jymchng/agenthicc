@@ -53,6 +53,7 @@ from agenthicc.result_contracts import (
 )
 from agenthicc.security import AgentCapabilityScope
 from agenthicc.subagents.communication import AgentMessageBroker, make_child_communication_tools
+from agenthicc.subagents.providers import ProviderRefusal, ProviderRoute
 from agenthicc.subagents.dependencies import (
     DependencyOutcome,
     render_dependency_results,
@@ -87,6 +88,7 @@ from agenthicc.tools.base import ToolLike, tool_name
 from agenthicc.tools.surface import ToolSurface
 
 if TYPE_CHECKING:
+    from agenthicc.subagents.providers import ProviderRouter
     from agenthicc.workflows.stack_tools import WorkflowToolScope
     from agenthicc.plugins.authored_types import PublishedArtifact
     from agenthicc.runners.workflow_stack import WorkflowReturn
@@ -591,6 +593,10 @@ class SubagentTask:
     #: IDs of the tasks of this pool that must succeed before this one starts
     #: (SUBAGENT-29). Their results become this task's context.
     depends_on: tuple[str, ...] = ()
+    #: A saved ``[providers.NAME]`` profile this task's worker runs on instead of
+    #: the session provider (SUBAGENT-30). Admission has checked it against
+    #: ``subagents.provider_profiles``; the task never carries a credential.
+    provider: str | None = None
 
 
 class _EvidenceFields(TypedDict):
@@ -706,8 +712,16 @@ def _worker_model(
     parent_model: str,
     default_model: str,
     task_model: str | None,
+    route_model: str | None = None,
 ) -> str:
-    """Resolve one worker model without silently falling back from explicit choices."""
+    """Resolve one worker model without silently falling back from explicit choices.
+
+    On another provider's profile (*route_model*) the role's, the operator's and
+    the parent's models are the session provider's, so they are never used: the
+    task's model, else the profile's own.
+    """
+    if route_model is not None:
+        return task_model or route_model
     if task_model is not None:
         return task_model
     if spec.model.casefold() == "inherit":
@@ -723,13 +737,19 @@ def _worker_effort(
     default_effort: str,
     task_effort: str | None,
     provider_options: Mapping[str, object],
+    routed: bool = False,
 ) -> str:
-    """Resolve task, type, operator, then inherited provider reasoning effort."""
+    """Resolve task, type, operator, then inherited provider reasoning effort.
+
+    A *routed* worker (another provider's profile) skips the role's and the
+    operator's effort: those are values for the session provider. It takes the
+    task's, else the profile's own ``reasoning_effort``.
+    """
     if task_effort is not None:
         return task_effort
-    if spec.effort:
+    if spec.effort and not routed:
         return spec.effort
-    if default_effort:
+    if default_effort and not routed:
         return default_effort
     request_options = provider_options.get("request_options")
     try:
@@ -1420,18 +1440,42 @@ class SubagentWorker:
         conv_store: ConversationStore | None = None,
         conversation_journal: "ConversationJournal | None" = None,
         subagent_registry: SubagentTypeRegistry | None = None,
+        provider_router: "ProviderRouter | None" = None,
     ) -> None:
         self._task = task
         self._spec = spec
         self._index = index
         self._parent_runner = parent_runner
         self._parent_model = parent_model
+        self._provider_router = provider_router
+        #: The profile this worker runs on, or ``None`` for the session provider.
+        self._route: ProviderRoute | None = None
+        #: Why the named profile cannot be used, as ``"<code>: <message>"``.
+        self._route_error = ""
+        if task.provider is not None:
+            if provider_router is None:
+                self._route_error = (
+                    "provider_not_allowed: provider routing is not configured "
+                    "(subagents.provider_profiles)"
+                )
+            else:
+                routed = provider_router.route(task.provider)
+                if isinstance(routed, ProviderRefusal):
+                    self._route_error = f"{routed.code}: {routed.message}"
+                else:
+                    self._route = routed
+        route = self._route
         self._model_id = _worker_model(
             spec,
             parent_model=parent_model,
             default_model=default_model,
             task_model=task.model,
+            route_model=route.model if route is not None else None,
         )
+        if route is not None:
+            execution_settings = route.execution
+            provider = route.provider
+            provider_options = route.provider_options()
         self._provider = provider
         self._default_model = default_model
         self._depth = depth
@@ -1463,10 +1507,12 @@ class SubagentWorker:
             )
         self._allowed_models = effective_allowed_models
         self._model_error = ""
-        explicit_model = (
-            task.model is not None
-            or (spec.model and spec.model.casefold() != "inherit")
-            or bool(default_model and not spec.model)
+        explicit_model = task.model is not None or (
+            route is None
+            and (
+                (spec.model and spec.model.casefold() != "inherit")
+                or bool(default_model and not spec.model)
+            )
         )
         depth_model_restricted = (
             self._depth_tier is not None and self._depth_tier.allowed_models is not None
@@ -1495,12 +1541,15 @@ class SubagentWorker:
             default_effort=default_effort,
             task_effort=task.effort,
             provider_options=provider_options or {},
+            routed=route is not None,
         )
-        self._has_effort_override = bool(
-            task.effort
-            or spec.effort
-            or default_effort
-            or (self._effective_effort and self._model_id != self._parent_model)
+        self._has_effort_override = bool(task.effort) or (
+            route is None
+            and bool(
+                spec.effort
+                or default_effort
+                or (self._effective_effort and self._model_id != self._parent_model)
+            )
         )
         self._effort_fallback_used = False
         self._tool_surface = tool_surface
@@ -1597,6 +1646,12 @@ class SubagentWorker:
         self._last_completed_text = ""
         #: The tool a model still wrote as text after one correction, if any.
         self._unexecuted_tool_call = ""
+
+    def _transport(self) -> object:
+        """The transport this worker calls: its profile's, else the parent's."""
+        if self._route is not None and self._provider_router is not None:
+            return self._provider_router.transport(self._route)
+        return self._parent_runner._transport
 
     async def _undelivered_message_count(self) -> int:
         if self._communication is None:
@@ -1933,6 +1988,28 @@ class SubagentWorker:
                 text="",
                 error=self._model_error,
             )
+        refusal = self._route_error
+        if not refusal and self._route is not None:
+            try:
+                self._transport()
+            except Exception as exc:  # noqa: BLE001 - reported by type; the message may name config
+                refusal = (
+                    f"provider_unavailable: provider profile {self._route.profile!r} could not "
+                    f"start ({type(exc).__name__})"
+                )
+        if refusal:
+            code = refusal.partition(":")[0]
+            return SubagentResult(
+                task_id=self._task.task_id,
+                agent_type=self._task.agent_type,
+                label=self.label,
+                ok=False,
+                text="",
+                error=refusal,
+                error_code=code,
+                stop_reason=code,
+                not_started=True,
+            )
         try:
             text = await asyncio.wait_for(
                 self._execute(),
@@ -2001,7 +2078,8 @@ class SubagentWorker:
         """Create fresh depth-limited controls scoped to this worker's lineage."""
         scope = _worker_tool_scope(self._spec, self._registry, (self._policy,), self._depth_tier)
         if (
-            self._depth < self._max_depth
+            self._route is None  # a pool needs the session transport; see SUBAGENT-30
+            and self._depth < self._max_depth
             and scope.is_tool_allowed("spawn_subagents")
             and (self._spec.capabilities is None or "read" in self._spec.capabilities)
         ):
@@ -2040,6 +2118,7 @@ class SubagentWorker:
                 parent_pool_id=self._pool_id,
                 ancestry=(*self._ancestry, (self._task.agent_type, self._task.task_description)),
                 owner_lineage=(*self._owner_lineage, f"{self._pool_id}:{self._task.task_id}"),
+                provider_router=self._provider_router,
             )
             nested_tool = cast(_SpawnSubagentsWithCommunicationTools, nested_spawn)
             companion = cast(
@@ -2336,7 +2415,7 @@ class SubagentWorker:
             # OpenAI-compatible endpoints may return nullable usage fields.
             # Lauren's non-streaming runner adds those fields directly, so
             # isolate each worker behind the normalising proxy.
-            transport=_UsageNormalisingTransport(self._parent_runner._transport),
+            transport=_UsageNormalisingTransport(self._transport()),
             signals=signals,
             global_hooks=hooks or None,
         )
@@ -2842,6 +2921,7 @@ class SubagentPool:
         subagent_settings: "SubagentSettings | None" = None,
         max_workers: int = 32,
         stop_grace_s: float = 5.0,
+        provider_router: "ProviderRouter | None" = None,
     ) -> None:
         if isinstance(depth, bool) or isinstance(max_depth, bool) or not 1 <= depth <= max_depth:
             raise SubagentAdmissionError(
@@ -2872,6 +2952,11 @@ class SubagentPool:
                 raise SubagentAdmissionError(
                     f"Repeated subagent task in ancestry: {rendered_chain}"
                 )
+        if provider_router is None and any(task.provider is not None for task in tasks):
+            raise SubagentAdmissionError(
+                "provider_not_allowed: a task names a provider profile but provider routing is "
+                "not configured (subagents.provider_profiles)"
+            )
         refusal = validate_dependencies(
             [task.task_id for task in tasks],
             {task.task_id: task.depends_on for task in tasks},
@@ -2898,6 +2983,7 @@ class SubagentPool:
         self._default_effort = default_effort
         self._default_context = default_context
         self._execution_settings = execution_settings
+        self._provider_router = provider_router
         self._allowed_models = allowed_models
         self._max_workers = _validate_budget_limit("max_workers", max_workers)
         self._max_concurrent = _validate_budget_limit("max_concurrent", max_concurrent)
@@ -3191,6 +3277,7 @@ class SubagentPool:
             conv_store=self._conv_store,
             conversation_journal=self._journal,
             subagent_registry=self._registry,
+            provider_router=self._provider_router,
         )
         workspace = self._workspaces.get(task.task_id)
         if workspace is not None and self._isolation is not None:
@@ -4398,24 +4485,34 @@ class SubagentPool:
         self._append_scroll_event(event)
 
     def _routing_fields(self, task: SubagentTask) -> dict[str, object]:
-        """The model and effort *task* runs with, resolved as its worker resolves them."""
+        """The model, effort and provider *task* runs with, as its worker resolves them."""
         spec = self._worker_specs.get(task.task_id)
         if spec is None:
             return {}
-        return {
+        route: ProviderRoute | None = None
+        if task.provider is not None and self._provider_router is not None:
+            routed = self._provider_router.route(task.provider)
+            route = routed if isinstance(routed, ProviderRoute) else None
+        options = route.provider_options() if route is not None else self._provider_options
+        fields: dict[str, object] = {
             "model": _worker_model(
                 spec,
                 parent_model=self._parent_model,
                 default_model=self._default_model,
                 task_model=task.model,
+                route_model=route.model if route is not None else None,
             ),
             "effort": _worker_effort(
                 spec,
                 default_effort=self._default_effort,
                 task_effort=task.effort,
-                provider_options=self._provider_options,
+                provider_options=options,
+                routed=route is not None,
             ),
         }
+        if route is not None:
+            fields["provider"] = route.profile
+        return fields
 
     async def _emit_worker_started(self, worker: SubagentWorker) -> None:
         await self._emit_kernel_event(

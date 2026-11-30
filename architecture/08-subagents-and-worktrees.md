@@ -16,6 +16,7 @@ judged by what the runtime observed it do, not by what it says.
 | `subagents/directory.py` | Which workers may message which, across pools |
 | `subagents/delivery.py` | Runtime-authored notices: finished workers, questions, updates, finished terminals |
 | `subagents/phase.py` | Ownership of pools admitted by a workflow phase |
+| `subagents/providers.py` | `ProviderRouter`: the operator-listed provider profiles a worker may run on |
 | `subagents/dependencies.py` | Validation of a pool's task graph and the context a dependent receives |
 | `subagents/isolation.py` | One git worktree per file-changing worker |
 | `subagents/spawn_mode.py` | Foreground or background spawn, and the background receipt |
@@ -66,6 +67,12 @@ Rules the pool enforces:
   provider and `subagents.allowed_models`, and resolves the call-wide value into
   each task; the pool and worker read only the task. Nothing else is a per-task
   option.
+- **Another provider is opt-in per profile.** `subagents.provider_profiles` lists
+  saved profiles; a task may name one (SUBAGENT-30). `ProviderRouter` resolves it
+  through the `/model` path, `spawn_subagents` applies the Safe/Plan/Yolo ceiling
+  (network capability) and the worker takes the profile's transport, model and
+  request options. Credentials stay in the router's execution settings and
+  transport; tasks, prompts, events and fingerprints carry only the profile name.
 - **Dependencies are one fan-out only.** A task may name `depends_on` tasks of
   the same call (SUBAGENT-29). The graph is validated before any worker exists
   (cycles, unknown ids, duplicates: `subagents/dependencies.py`). At run time a
