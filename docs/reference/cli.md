@@ -118,7 +118,7 @@ help string the command registers.
 | `config validate` | Validate the effective provider configuration |
 | `config profiles` | List configured provider profiles |
 | `config init [--force]` | Create a template `agenthicc.toml` in `.agenthicc/` |
-| `agents list [--json] [--all] [--trash]` | List background agents, with the hub's status labels. An agent that ended its turn while a one-shot terminal of its own still runs stays `running` with the activity `Idle, waiting for terminal term-… (label)` until the terminal ends and the agent has answered it, or a hold limit runs out (`[background] terminal_hold_max_s`, `terminal_hold_max_wakes`, `terminal_hold_enabled`; see the [background guide](../guides/background-sessions.md#a-background-session-waits-for-its-terminals)) |
+| `agents list [--json] [--all] [--trash]` | List background agents, with the hub's status labels. An agent that ended its turn while a one-shot terminal or a background subagent pool of its own still runs stays `running` with the activity `Idle, waiting for terminal term-… (label)` or `Idle, waiting for subagent pool 1a2b3c4d (2 workers)` until that work ends and the agent has answered it, or a hold limit runs out (`[background] idle_hold_max_s`, `idle_hold_max_wakes`, `idle_hold_enabled`; see the [background guide](../guides/background-sessions.md#a-background-session-waits-for-its-terminals-and-pools)) |
 | `agents definitions list [--json]` | List all agent definitions and their source, state, and policy metadata |
 | `agents definitions show NAME` | Show all candidates for a definition name and each valid prompt |
 | `agents definitions validate` | Report invalid or untrusted definitions (exit status 1 when attention is required) |

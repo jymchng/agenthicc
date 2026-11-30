@@ -11,9 +11,7 @@ from rich.console import Console
 
 from agenthicc.commands import CommandContext, CommandDispatcher
 
-from tests.workflow_templates import design_plan_calls
-
-from .harness import reply, tool_call, tool_calls
+from .harness import reply, tool_call
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -47,25 +45,6 @@ class ReportFixture(WorkflowPlugin):
 """
 
 
-#: Tools a create_workflow turn must offer its provider (PRD-273).
-_REFERENCE_TOOLS = frozenset(
-    {"show_workflow_template", "inspect_agenthicc_source", "describe_authoring_session"}
-)
-_DESIGN_TOOLS = _REFERENCE_TOOLS | {
-    "add_phase",
-    "finalize_design",
-    "exit_create_workflow",
-}
-_GENERATION_TOOLS = _REFERENCE_TOOLS | {
-    "write_file",
-    "list_files",
-    "replace_in_file",
-    "delete_file",
-    "validate_workflow_cache_contract",
-    "mark_generation_complete",
-}
-
-
 def _queue_authoring(
     authored_session: AuthoredSession, script: ScriptedTransport, *, candidate: str = _SOURCE
 ) -> Path:
@@ -92,14 +71,10 @@ def _queue_authoring(
     )
     script.expect(
         "record the design",
-        # PRD-273: the provider is offered the tools the design prompt names, and
-        # not the package check, because no file exists in this phase.
-        lambda request: (
-            _DESIGN_TOOLS <= set(request.tools)
-            and "validate_workflow_cache_contract" not in request.tools
-        ),
-        tool_calls(
-            design_plan_calls(("report",), "report_fixture", "Summarize a fixture in one phase.")
+        lambda request: "finalize_design" in request.tools,
+        tool_call(
+            "finalize_design",
+            {"workflow_name": "report_fixture", "design": "Summarize a fixture in one phase."},
         ),
     )
     script.expect(
@@ -107,7 +82,7 @@ def _queue_authoring(
     )
     script.expect(
         "write the scoped package",
-        lambda request: marker.is_file() and _GENERATION_TOOLS <= set(request.tools),
+        lambda request: marker.is_file() and "write_file" in request.tools,
         tool_call("write_file", {"path": "runner.py", "content": candidate}),
     )
     script.expect(
@@ -188,14 +163,14 @@ async def test_failed_validation_returns_and_discards_the_candidate(
 ) -> None:
     context = authored_session.context
     context.cfg.workflows["authoring"] = {"max_repair_cycles": 0}
-    invalid = _SOURCE + "\ndef broken(:\n"
+    invalid = _SOURCE.replace('when_to_use="Summarize fixture evidence."', 'when_to_use=""')
     source = _queue_authoring(authored_session, script, candidate=invalid)
     script.expect(
         "receive the validation failure",
         lambda request: (
             request.contains("[WORKFLOW RETURN]")
             and request.contains("Status: failed")
-            and request.contains("syntax error")
+            and request.contains("invocation.when_to_use")
         ),
         reply("The invalid candidate was discarded."),
     )

@@ -1184,6 +1184,37 @@ The notice contains the pool ID, status and worker counts. Worker output
 reaches the model in the result of `collect_subagent_results(pool_id)`. Approval
 requests surface in the main session with the worker's name.
 
+### Background pools in a background session
+
+A [background session](background-sessions.md) (`--detach`, `/background`,
+`agents resume`, a schedule, `/loop`) runs its pools in the background too, with
+no terminal attached. When its agent ends its turn while a pool it started still
+runs, the worker does not finish: it stays `running`, shows the activity
+`Idle, waiting for subagent pool 1a2b3c4d (2 workers)` (in `agents list`, the hub
+and `agents status`), and wakes the agent with the same notice the terminal
+session sends when a worker finishes. The agent then calls
+`collect_subagent_results` and the worker goes idle again, or finishes when
+nothing is left. One hold covers pools and terminals together (a pool and a
+command can hold the session at once), so there is one set of bounds:
+
+- `[background] idle_hold_max_s` (default 3600 s, 1 to 604800): the longest the
+  session waits, idle, for the next pool or terminal to finish.
+- `[background] idle_hold_max_wakes` (default 50): the most wake turns.
+- The session's `wall_timeout_s`, when set, ends the hold too.
+
+When a bound runs out the session cancels the pools that still run, leaves a note
+in the conversation (naming the pool and why, and pointing at
+`collect_subagent_results` for what finished before the stop), and finishes
+`completed` with the exit reason `idle_hold_expired`. Cancelling or deleting the
+session ends the hold at once and cancels the pools without waking the agent.
+A pool never outlives the session that started it. Set
+`[background] idle_hold_enabled = false`, or `subagents.spawn_mode = "foreground"`,
+to have `spawn_subagents` block the turn in a background session as it did before
+(the prompt and the tool description then say so). A background session applies
+your `[subagents]` settings like the terminal session does, and a worker's
+`ask_parent` follows `on_clarification`, which defaults to `fail` there. See
+[Background sessions](background-sessions.md#a-background-session-waits-for-its-terminals-and-pools).
+
 ### Workflow phase pools
 
 When the operator detaches a hosted terminal, active workers keep their
@@ -1217,8 +1248,9 @@ requires collection first.
 ### Foreground pools
 
 Set `subagents.spawn_mode = "foreground"` to have the spawn wait for its
-aggregate. Headless runs, session-service runs, and phases without a supervised
-delivery path also wait. In the terminal, Ctrl+B detaches an active foreground
+aggregate. `--headless` runs (attached to a caller's stdin and stdout, with no session
+record to show or end a wait), a background session with `idle_hold_enabled = false`,
+and phases without a supervised delivery path also wait. In the terminal, Ctrl+B detaches an active foreground
 pool when its turn supports delivery and returns a `backgrounded` receipt. The
 same key moves a running foreground shell command to a terminal (see
 [Command execution](command-execution.md#moving-a-running-command-to-the-background));

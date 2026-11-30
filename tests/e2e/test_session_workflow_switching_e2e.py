@@ -6,7 +6,9 @@ from types import MappingProxyType
 from agenthicc.tools.surface import ToolSurface, ToolSurfaceHolder
 from agenthicc.runners.reload import SurfaceHolder
 import asyncio
+import importlib.util
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -29,7 +31,6 @@ from agenthicc.workflows.create_workflow import (
 )
 from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
 from agenthicc.workflows.create_workflow.validation import validate_workflow_file
-from tests.workflow_templates import load_runner_module, write_package
 
 pytestmark = pytest.mark.e2e
 
@@ -174,19 +175,28 @@ async def test_generated_workflow_checkpoint_survives_session_restart(
     """A generated custom workflow restores its typed state after reopening the journal."""
     inspection = make_inspection_tools()
     show_example = next(
-        tool for tool in inspection if getattr(tool, "__name__", "") == "show_workflow_template"
+        tool for tool in inspection if getattr(tool, "__name__", "") == "show_example_workflow"
     )
     result = await show_example()
-    files = result["files"]
-    assert isinstance(files, dict)
+    source = result["source"]
+    assert isinstance(source, str)
 
-    workflow_path = write_package(tmp_path / ".agenthicc" / "workflows" / "release_check", files)
+    workflow_path = tmp_path / ".agenthicc" / "workflows" / "release_check.py"
+    workflow_path.parent.mkdir(parents=True)
+    workflow_path.write_text(source, encoding="utf-8")
     report = validate_workflow_file(
         str(workflow_path), expected_name="release_check", root=tmp_path
     )
     assert report.ok, report.render()
 
-    module = load_runner_module(workflow_path)
+    spec = importlib.util.spec_from_file_location("e2e_generated_release_check", workflow_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(spec.name, None)
 
     journal_path = tmp_path / "restart-conversation.jsonl"
     conversation = SessionConversation.open(

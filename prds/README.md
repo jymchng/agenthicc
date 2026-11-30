@@ -12,12 +12,12 @@ merged). Deleted PRDs remain in git history.
 
 - [PRD-268 — Use a ChatGPT Plan (Including Its Codex Allowance) Through Sign in with ChatGPT (implemented, steps 0-5; Phase 0 passed 2026-11-30; real-account agent loop not yet verified)](prd-268-chatgpt-plan-sign-in-provider.md)
 - [PRD-270 — A Finished Background Terminal Reaches the Foreground Agent, and the Agent Is Told It Will (implemented)](prd-270-background-terminal-completion-contract.md)
-- [PRD-271 — create_workflow Authors One Module per Phase, Not One Large runner.py (implemented)](prd-271-create-workflow-phase-module-layout.md)
-- [PRD-272 — Editable Phase Plans, at Design Time in create_workflow and at Run Time in Generated Workflows (implemented, in part)](prd-272-editable-phase-plans.md)
-- [PRD-273 — Bring the create_workflow Tool Surface Up to Date (implemented, core)](prd-273-create-workflow-tool-surface-audit.md)
+- [PRD-271 — create_workflow Authors One Module per Phase, Not One Large runner.py (reverted)](prd-271-create-workflow-phase-module-layout.md)
+- [PRD-272 — Editable Phase Plans, at Design Time in create_workflow and at Run Time in Generated Workflows (reverted)](prd-272-editable-phase-plans.md)
+- [PRD-273 — Bring the create_workflow Tool Surface Up to Date (reverted)](prd-273-create-workflow-tool-surface-audit.md)
 - [PRD-274 — Say Why a Workflow Stopped When a Phase Runs Out of Attempts (implemented, core)](prd-274-visible-workflow-attempt-exhaustion.md)
 - [PRD-275 — What goal_flow Should Do When a Phase Keeps Ending Without Its Transition (implemented)](prd-275-goal-flow-attempt-policy.md)
-- [PRD-276 — create_workflow Validation Has One Mode, and It Advises (implemented)](prd-276-create-workflow-single-mode-advisory-validation.md)
+- [PRD-276 — create_workflow Validation Has One Mode, and It Advises (reverted)](prd-276-create-workflow-single-mode-advisory-validation.md)
 - [PRD-277 — Fold Provider Retries into One Live, Animated Line (implemented)](prd-277-live-retry-line.md)
 - [PRD-278 — Show the Reasoning Effort in the Status Line When One Is in Force (implemented)](prd-278-effort-indicator.md)
 - [PRD-279 — Close the Gaps in Workflow and Turn Resumability (implemented, core)](prd-279-resumability-gaps.md)
@@ -104,7 +104,7 @@ series holds ten PRDs, so the newest-ten rule prunes nothing.
 The SUBAGENT documents (prefix `SUBAGENT-`, separate from the numbered sequence)
 come from a cross-harness study of how coding agents define, run and govern
 subagents. SUBAGENT-01 to SUBAGENT-21, the research report and the series
-audits are no longer kept here; SUBAGENT-22 to SUBAGENT-34 (in `subagents-nov/`)
+audits are no longer kept here; SUBAGENT-22 to SUBAGENT-35 (in `subagents-nov/`)
 remain. Each document carries an implementation-status section with per-goal
 evidence.
 
@@ -121,6 +121,7 @@ evidence.
 - [SUBAGENT-32 — Project instruction files for the agent and every worker (implemented; issue #60 part 1)](subagents-nov/SUBAGENT-32-worker-project-instructions.md)
 - SUBAGENT-33 — Fork a worker from the parent's conversation (issue #60 part 2; planned, no PRD yet)
 - [SUBAGENT-34 — Subagent start and stop hooks (implemented; issue #63)](subagents-nov/SUBAGENT-34-subagent-start-and-stop-hooks.md)
+- [SUBAGENT-35 — A background session stays alive for its subagent pools and wakes the agent when one finishes (implemented; issue #68)](subagents-nov/SUBAGENT-35-wake-background-runners-for-pools.md)
 
 ### COMM series — agent communication across boundaries
 
@@ -135,7 +136,7 @@ audit names the source that proves it.
 - [COMM-03 — Deliver parent and peer mail to a worker at a tool boundary (implemented)](agent-comms-nov/COMM-03-tool-boundary-delivery-to-workers.md)
 - [COMM-04 — Address workers across pools and nesting levels (implemented)](agent-comms-nov/COMM-04-cross-pool-and-nested-worker-addressing.md)
 - [COMM-05 — Let an agent message another agenthicc session (implemented; on by default)](agent-comms-nov/COMM-05-model-facing-inter-session-messaging.md)
-- [COMM-06 — A background session stays alive, idle, for its terminals and wakes the agent when one ends (implemented)](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md)
+- [COMM-06 — A background session stays alive, idle, for its terminals and wakes the agent when one ends (implemented; extended to pools by SUBAGENT-35)](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md)
 
 ### MCP series — MCP capabilities in agenthicc (proposed)
 

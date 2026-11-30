@@ -16,6 +16,17 @@ related_prds:
 
 # COMM-06 — A background session stays alive, idle, for its terminals and wakes the agent when one ends
 
+> **Extended by [SUBAGENT-35](../subagents-nov/SUBAGENT-35-wake-background-runners-for-pools.md).**
+> The same hold now also covers subagent pools the agent started in the background
+> (issue #68), with one set of bounds. As part of it `background/terminal_hold.py` became
+> `background/idle_hold.py`, the settings `terminal_hold_enabled`, `terminal_hold_max_s` and
+> `terminal_hold_max_wakes` became `idle_hold_enabled`, `idle_hold_max_s` and
+> `idle_hold_max_wakes` (the old names are refused), `bind_terminal_hold` and
+> `turn_holds_for_terminals` became `bind_idle_hold` and `turn_holds_open`, and the exit
+> reason `terminal_hold_expired` became `idle_hold_expired`. This document keeps the
+> names it shipped with; the "worker does not start background pools" remark under Risks
+> no longer holds.
+
 Owner requirement, verbatim: "A backgrounded terminal when done must notify an IDLE
 backgrounded foreground agent."
 

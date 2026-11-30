@@ -557,18 +557,6 @@ def context_from_payload(
                     f"{state.name} checkpoint has no validation approval"
                 )
 
-        from agenthicc.workflows.create_workflow.plan import PhasePlan, PlanError
-
-        raw_plan = fields.get("phase_plan")
-        if raw_plan is None and state is not CreateWorkflowState.DESIGN:
-            raise CheckpointValidationError(
-                f"{state.name} checkpoint has no phase plan; start a new run"
-            )
-        try:
-            phase_plan = PhasePlan() if raw_plan is None else PhasePlan.from_payload(raw_plan)
-        except PlanError as exc:
-            raise CheckpointValidationError(f"phase plan is invalid: {exc.error}") from exc
-
         raw_artifacts = fields.get("artifacts", {})
         artifacts: dict[str, PhaseArtifact] = {}
         if isinstance(raw_artifacts, dict):
@@ -585,7 +573,6 @@ def context_from_payload(
             intent=intent,
             run_id=run_id,
             design=str(fields.get("design", "")),
-            phase_plan=phase_plan,
             workflow_name=workflow_name,
             generated_path=generated_path,
             generation_summary=str(fields.get("generation_summary", "")),

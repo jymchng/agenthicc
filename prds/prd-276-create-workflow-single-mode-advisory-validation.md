@@ -1,6 +1,6 @@
 ---
 title: "PRD-276: create_workflow Validation Has One Mode, and It Advises"
-status: Implemented
+status: "Reverted (2026-11-30)"
 version: 0.2.0
 created: 2026-11-29
 scope: "the generated-workflow validator as a whole: removing its strict/lenient switch so every check always runs, and reporting findings as warnings that do not reject a package"
@@ -14,6 +14,8 @@ tags:
   - create_workflow
   - validation
 ---
+
+> **Reverted on 2026-11-30: the owner reset `src/agenthicc/workflows/create_workflow/` to its state at commit ab27d2d0 (before PRD-271, 272, 273 and 276), so none of the behaviour below is in the tree. Kept as history.**
 
 # PRD-276 — One validation mode, and it advises
 

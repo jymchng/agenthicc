@@ -35,28 +35,6 @@ class _SmokePlugin(Protocol):
 __all__ = ["SmokeCheck", "SmokeReport", "run_generated_workflow_smoke"]
 
 
-class _RunnerConstructionError(Exception):
-    """The generated plugin's ``build_runner`` could not build a runner: unloadable."""
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class _CustomRunOutcome:
-    """What the fake-provider run of a custom runner showed.
-
-    :param detail: What the fake provider exercised, when the run completed.
-    :param behaviour_warning: The way the runner broke the phase contract
-        (advice), or an empty string.
-    :param codec_error: Why the checkpoint codec pair did not round-trip the
-        context the run produced (unloadable), or an empty string.
-    :param codec_checked: True only when a context was produced and round-tripped.
-    """
-
-    detail: str = ""
-    behaviour_warning: str = ""
-    codec_error: str = ""
-    codec_checked: bool = False
-
-
 @dataclasses.dataclass(frozen=True, slots=True)
 class SmokeCheck:
     """One deterministic smoke assertion."""
@@ -77,7 +55,6 @@ class SmokeReport:
     ok: bool
     checks: tuple[SmokeCheck, ...] = ()
     errors: tuple[str, ...] = ()
-    warnings: tuple[str, ...] = ()
     validation: Literal["passed", "static_only"] = "passed"
 
     @property
@@ -90,7 +67,6 @@ class SmokeReport:
             "ok": self.ok,
             "checks": [check.to_dict() for check in self.checks],
             "errors": list(self.errors),
-            "warnings": list(self.warnings),
             "validation": self.validation,
             "skipped": [check.to_dict() for check in self.skipped],
         }
@@ -101,8 +77,12 @@ class SmokeReport:
         for check in self.checks:
             lines.append(f"- {check.category}: {check.status} — {check.detail}")
         lines.extend(f"error: {error}" for error in self.errors)
-        lines.extend(f"warning: {warning}" for warning in self.warnings)
         return "\n".join(lines)
+
+
+def _run_id(value: object) -> object:
+    """The ``run_id`` a context carries, or ``None``: the smoke check compares two of them."""
+    return getattr(value, "run_id", None)
 
 
 def _source_paths(path: Path) -> tuple[Path, ...]:
@@ -215,15 +195,14 @@ def _tool_arguments(tool: object) -> dict[str, object]:
     return {"summary": "smoke fixture summary"}
 
 
-async def _drive_custom_runner(runner: _SmokeRunner, config: SimpleNamespace) -> tuple[object, str]:
-    """Run a custom runner against fake turns; return its context and what was shown.
-
-    Raises ``ValueError`` (or the runner's own exception) when the runner breaks
-    the phase contract; the caller records that as advice.
-    """
+async def _exercise_custom_runner(plugin: _SmokePlugin) -> tuple[object, object, bool, str]:
+    """Run a custom runner against fake turns and return context/checkpoint data."""
     from agenthicc.tools.capabilities import ToolCapability, get_tool_capabilities
     from agenthicc.tools.base import tool_name
 
+    config = _fake_config()
+    build_runner = plugin.build_runner
+    runner = build_runner(config, None)
     calls: dict[str, int] = {}
     prompted_phases: list[str] = []
     prompted_phase_indices: list[int] = []
@@ -318,66 +297,24 @@ async def _drive_custom_runner(runner: _SmokeRunner, config: SimpleNamespace) ->
     )
     if transition_index >= checkpoint_index:
         raise ValueError("phase boundary was checkpointed before the transition was recorded")
-    if getattr(getattr(context, "state", None), "is_terminal", False) is not True:
-        raise ValueError("fake phase driver did not reach a terminal state")
+    codec = plugin.checkpoint_context_to_payload
+    payload = codec(context)
+    json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    if not isinstance(payload, dict) or "shared_memory" in payload:
+        raise ValueError("checkpoint payload contains runtime session memory")
+    restored = plugin.checkpoint_context_from_payload(
+        payload,
+        memory=config.session_memory,
+    )
+    if getattr(restored, "shared_memory", None) is not config.session_memory:
+        raise ValueError("checkpoint restore did not reattach supplied session memory")
+    if _run_id(restored) != _run_id(context):
+        raise ValueError("checkpoint restore changed run identity")
     return (
         context,
+        restored,
+        bool(calls),
         "fake provider exercised prose-only turns and summary-only record transitions",
-    )
-
-
-def _codec_round_trip(plugin: _SmokePlugin, context: object, memory: object) -> str:
-    """Encode then decode *context* with the plugin's codec; return why it failed, or ``""``.
-
-    The pair works when the payload is a JSON-safe mapping with no session
-    memory in it, decoding reattaches the supplied memory and keeps the run
-    identity, and encoding the decoded context gives the same payload again.
-    """
-    try:
-        payload = plugin.checkpoint_context_to_payload(context)
-        if not isinstance(payload, dict):
-            return "checkpoint_context_to_payload() did not return a dict"
-        if "shared_memory" in payload:
-            return "checkpoint payload contains runtime session memory"
-        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-        restored = plugin.checkpoint_context_from_payload(payload, memory=memory)
-        if getattr(restored, "shared_memory", None) is not memory:
-            return "checkpoint restore did not reattach supplied session memory"
-        if getattr(restored, "run_id", None) != getattr(context, "run_id", None):
-            return "checkpoint restore changed run identity"
-        again = json.dumps(
-            plugin.checkpoint_context_to_payload(restored), ensure_ascii=False, sort_keys=True
-        )
-    except Exception as exc:  # noqa: BLE001 — generated codec code, any failure
-        return f"the codec raised {type(exc).__name__}: {exc}"
-    if again != encoded:
-        return "decoding then re-encoding the checkpoint payload did not give an equal context"
-    return ""
-
-
-async def _exercise_custom_runner(plugin: _SmokePlugin) -> _CustomRunOutcome:
-    """Build and drive a custom runner, then round-trip the context it produced.
-
-    Building the runner can fail (unloadable, raised as
-    :class:`_RunnerConstructionError`); the phase behaviour is advice; the
-    codec round trip is unloadable. When the run produced no context the codec
-    cannot be exercised and ``codec_checked`` stays False.
-    """
-    config = _fake_config()
-    try:
-        runner = plugin.build_runner(config, None)
-    except Exception as exc:  # noqa: BLE001 — generated code, any failure
-        raise _RunnerConstructionError(
-            f"build_runner() raised {type(exc).__name__}: {exc}"
-        ) from exc
-    try:
-        context, detail = await _drive_custom_runner(runner, config)
-    except Exception as exc:  # noqa: BLE001 — generated code is the smoke subject
-        return _CustomRunOutcome(behaviour_warning=f"{type(exc).__name__}: {exc}")
-    return _CustomRunOutcome(
-        detail=detail,
-        codec_error=_codec_round_trip(plugin, context, config.session_memory),
-        codec_checked=True,
     )
 
 
@@ -454,6 +391,7 @@ def _run_generated_workflow_smoke(
         str(resolved),
         expected_name=expected_name,
         base=workspace,
+        strict_cache_contract=True,
     )
     checks.append(
         SmokeCheck(
@@ -479,7 +417,7 @@ def _run_generated_workflow_smoke(
     checks.append(
         SmokeCheck(
             "run_phase_boundary",
-            "pass" if has_runner or validation.cache_contract == "generic-runner" else "warning",
+            "pass" if has_runner or validation.cache_contract == "generic-runner" else "fail",
             "workflow routes agent turns through the supported helper"
             if has_runner
             else "generic runner owns the supported agent-turn boundary"
@@ -514,7 +452,7 @@ def _run_generated_workflow_smoke(
     checks.append(
         SmokeCheck(
             "checkpoint_payload",
-            "pass" if has_codec or validation.cache_contract == "generic-runner" else "warning",
+            "pass" if has_codec or validation.cache_contract == "generic-runner" else "fail",
             "custom checkpoint codec names are present and runtime objects remain framework-owned"
             if has_codec
             else "generic runner checkpoint codec is framework-owned",
@@ -522,15 +460,10 @@ def _run_generated_workflow_smoke(
     )
     errors = tuple(validation.errors)
     if errors:
-        checks.append(
-            SmokeCheck("static_validation", "fail", f"{len(errors)} unloadable finding(s)")
-        )
+        checks.append(SmokeCheck("static_validation", "fail", f"{len(errors)} validation error(s)"))
     else:
-        checks.append(
-            SmokeCheck("static_validation", "pass", "the validator found nothing unloadable")
-        )
+        checks.append(SmokeCheck("static_validation", "pass", "deterministic validator passed"))
     runtime_errors: list[str] = []
-    warnings: list[str] = []
     if not errors:
         from agenthicc.workflows.loader import load_python_workflows
         from agenthicc.workflows.plugin import WorkflowPlugin
@@ -559,87 +492,55 @@ def _run_generated_workflow_smoke(
                     WorkflowPlugin.build_runner, "__func__", None
                 )
                 if custom:
-                    outcome = asyncio.run(_exercise_custom_runner(cast(_SmokePlugin, plugin)))
-                    if outcome.behaviour_warning:
-                        warnings.append(
-                            f"fake runtime did not complete the phase contract: "
-                            f"{outcome.behaviour_warning}"
-                        )
-                        checks.append(
-                            SmokeCheck("fake_runtime", "warning", outcome.behaviour_warning)
-                        )
-                    else:
-                        checks.append(
-                            SmokeCheck(
-                                "fake_runtime",
-                                "pass",
-                                f"{outcome.detail}; prose-only first turns remained in phase loops",
-                            )
-                        )
-                        checks.append(
-                            SmokeCheck(
-                                "phase_boundary_checkpoint",
-                                "pass",
-                                "fake handle observed at least one post-transition boundary "
-                                "checkpoint",
-                            )
-                        )
-                        checks.append(
-                            SmokeCheck(
-                                "record_only_transition",
-                                "pass",
-                                "summary-only transition returned a fixed outcome and bounded "
-                                "summary acknowledgment before the next-phase checkpoint",
-                            )
-                        )
-                    if outcome.codec_checked and outcome.codec_error:
-                        runtime_errors.append(
-                            "the checkpoint codec does not round-trip a context, so the "
-                            f"workflow cannot resume: {outcome.codec_error}"
-                        )
-                        checks.append(
-                            SmokeCheck("checkpoint_round_trip", "fail", outcome.codec_error)
-                        )
-                    elif outcome.codec_checked:
-                        checks.append(
-                            SmokeCheck(
-                                "checkpoint_round_trip",
-                                "pass",
-                                "the codec pair round-tripped the context from the fake run",
-                            )
-                        )
-                    else:
-                        warnings.append(
-                            "the checkpoint codec could not be round-tripped because the fake "
-                            "run produced no context; resumability is unverified"
-                        )
-                        checks.append(
-                            SmokeCheck(
-                                "checkpoint_round_trip",
-                                "skipped",
-                                "the fake run produced no context to round-trip",
-                            )
-                        )
-                    try:
-                        propagated = bool(
-                            asyncio.run(_exercise_error_propagation(cast(_SmokePlugin, plugin)))
-                        )
-                    except Exception as exc:  # noqa: BLE001 — generated code is the subject
-                        propagated = False
-                        detail = f"error injection raised {type(exc).__name__}: {exc}"
-                    else:
-                        detail = (
-                            "injected provider failure was propagated to the framework boundary"
-                            if propagated
-                            else "injected provider failure was swallowed or treated as success"
-                        )
+                    context, restored, transitions, detail = asyncio.run(
+                        _exercise_custom_runner(cast(_SmokePlugin, plugin))
+                    )
+                    if not transitions:
+                        raise ValueError("fake phase driver observed no transition-tool call")
+                    if (
+                        getattr(context, "state", None) is None
+                        or getattr(getattr(context, "state", None), "is_terminal", False)
+                        is not True
+                    ):
+                        raise ValueError("fake phase driver did not reach a terminal state")
+                    if _run_id(restored) != _run_id(context):
+                        raise ValueError("restored smoke context changed the run identity")
                     checks.append(
                         SmokeCheck(
-                            "failure_finalization", "pass" if propagated else "warning", detail
+                            "fake_runtime",
+                            "pass",
+                            f"{detail}; prose-only first turns remained in phase loops",
+                        )
+                    )
+                    checks.append(
+                        SmokeCheck(
+                            "phase_boundary_checkpoint",
+                            "pass",
+                            "fake handle observed at least one post-transition boundary checkpoint",
+                        )
+                    )
+                    checks.append(
+                        SmokeCheck(
+                            "record_only_transition",
+                            "pass",
+                            "summary-only transition returned a fixed outcome and bounded summary "
+                            "acknowledgment before the next-phase checkpoint",
+                        )
+                    )
+                    propagated = bool(
+                        asyncio.run(_exercise_error_propagation(cast(_SmokePlugin, plugin)))
+                    )
+                    checks.append(
+                        SmokeCheck(
+                            "failure_finalization",
+                            "pass" if propagated else "fail",
+                            "injected provider failure was propagated to the framework boundary"
+                            if propagated
+                            else "injected provider failure was swallowed or treated as success",
                         )
                     )
                     if not propagated:
-                        warnings.append(f"generated runner: {detail}")
+                        runtime_errors.append("generated runner swallowed an injected phase error")
                 else:
                     checks.append(
                         SmokeCheck(
@@ -655,9 +556,6 @@ def _run_generated_workflow_smoke(
                             "generic runner failure handling remains framework-owned",
                         )
                     )
-        except _RunnerConstructionError as exc:
-            runtime_errors.append(f"the runner cannot be constructed: {exc}")
-            checks.append(SmokeCheck("fake_runtime", "fail", runtime_errors[-1]))
         except Exception as exc:  # noqa: BLE001 — generated code is the smoke subject
             runtime_errors.append(f"fake runtime failed: {type(exc).__name__}: {exc}")
             checks.append(SmokeCheck("fake_runtime", "fail", runtime_errors[-1]))
@@ -670,7 +568,6 @@ def _run_generated_workflow_smoke(
         not all_errors and all(check.status != "fail" for check in checks),
         tuple(checks),
         all_errors,
-        tuple(warnings),
     )
 
 
@@ -730,10 +627,4 @@ def run_generated_workflow_smoke(
         for item in payload_mappings(payload.get("checks"))
     )
     errors = tuple(payload_strings(payload.get("errors")))
-    return SmokeReport(
-        str(resolved),
-        payload.get("ok") is True and not errors,
-        checks,
-        errors,
-        tuple(payload_strings(payload.get("warnings"))),
-    )
+    return SmokeReport(str(resolved), payload.get("ok") is True and not errors, checks, errors)

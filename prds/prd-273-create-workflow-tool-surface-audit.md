@@ -1,6 +1,6 @@
 ---
 title: "PRD-273: Bring the create_workflow Tool Surface Up to Date"
-status: Implemented (core)
+status: "Reverted (2026-11-30)"
 version: 0.2.0
 created: 2026-11-29
 scope: "an audit of every tool and prompt create_workflow gives its authoring agent, against the live API, with the fixes each finding needs"
@@ -15,6 +15,8 @@ tags:
   - authoring
   - tools
 ---
+
+> **Reverted on 2026-11-30: the owner reset `src/agenthicc/workflows/create_workflow/` to its state at commit ab27d2d0 (before PRD-271, 272, 273 and 276), so none of the behaviour below is in the tree. Kept as history.**
 
 # PRD-273 — create_workflow tool surface audit
 

@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from agenthicc.runners.session_lease import SessionOwnerLease
     from agenthicc.runners.run_coordinator import ResumePlan
     from agenthicc.runners.usage_ledger import UsageSnapshot
+    from agenthicc.supervised_tasks import SupervisedTasks
     from agenthicc.tui.conversation_store import ConversationEvent, RetryNotice
     from agenthicc.workflows.registry import WorkflowRegistry
 
@@ -1204,6 +1205,9 @@ async def _run_direct_turn(
         mcp_registry=session.mcp_registry,
         subagent_registry=session.subagent_registry,
         instructions=cfg.instructions,
+        # The operator's ``[subagents]`` settings, as in the interactive turn: without
+        # them a worker would spawn with the defaults, whatever ``spawn_mode`` says.
+        agent_config=cfg,
         active_agent=agent.spec.name,
         agent_spec=agent.spec,
         completed_turns=0,
@@ -1913,6 +1917,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
     processor_task: asyncio.Task[object] | None = None
     heartbeat_task: asyncio.Task[None] | None = None
     terminal_token: contextvars.Token[TerminalManager | None] | None = None
+    pool_tasks: SupervisedTasks | None = None
     heartbeat_stop = asyncio.Event()
     input_inbox: object | None = None
     delivered_input_ids: set[str] = set()
@@ -1968,12 +1973,13 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             QueuedMessageSource,
             bind_provider_diagnostic_context,
             bind_queued_message_source,
-            bind_terminal_hold,
+            bind_background_task_owner,
+            bind_idle_hold,
             bind_turn_notices,
             current_provider_diagnostic_context,
         )
         from agenthicc.subagents.delivery import deliver_session_background_notices
-        from agenthicc.background.terminal_hold import (
+        from agenthicc.background.idle_hold import (
             HoldEnd,
             HoldLimits,
             deliver_hold_expiry,
@@ -1981,6 +1987,8 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             stop_held,
             worker_notice_source,
         )
+        from agenthicc.subagents.communication import registry_for_session
+        from agenthicc.supervised_tasks import SupervisedTasks
 
         ctx = CLIContext(
             resume_id=request.session_id,
@@ -2043,13 +2051,16 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
         terminal_manager = getattr(session, "terminal_manager", None)
         if terminal_manager is not None:
             terminal_token = set_current_terminal_manager(terminal_manager)
-        # COMM-06: the notice source this session's turns are bound to, which is also
-        # what lets a receipt promise the agent a notice. ``None`` turns the hold off.
+        # COMM-06 and SUBAGENT-35: the notice source this session's turns are bound to, which
+        # is also what lets a receipt promise the agent a notice. ``None`` turns the hold off,
+        # and with it background pools: a pool the session could not wait for stays a
+        # foreground tool call.
         hold_source = (
-            worker_notice_source(session)
-            if terminal_manager is not None and background_settings.terminal_hold_enabled
-            else None
+            worker_notice_source(session) if background_settings.idle_hold_enabled else None
         )
+        # The owner of the pools the agent starts in the background. It is closed before the
+        # session is, so no pool task outlives the processor that journals its results.
+        pool_tasks = SupervisedTasks(f"background-session-{request.session_id[:12]}")
         # AGI-03: --dangerously-skip-permissions grants capability approvals
         # only; ask_user still reaches the operator through the inbox.
         session.approval_svc = BackgroundApprovalService(
@@ -2736,10 +2747,10 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             except (KeyError, InvalidSessionTransition):
                 pass
 
-        async def _wake_for_terminals(wake_key: str) -> bool:
-            """Run the turn that tells the agent a terminal ended (COMM-06)."""
+        async def _wake_for_idle_work(wake_key: str) -> bool:
+            """Run the turn that tells the agent a terminal or a pool ended (COMM-06, SUBAGENT-35)."""
             if provider_diagnostic_context is not None:
-                provider_diagnostic_context["phase"] = "terminal_wake"
+                provider_diagnostic_context["phase"] = "idle_wake"
             turn = _run_direct_turn(session, request, wake_key=wake_key)
             if wall_deadline is None:
                 ran = await turn
@@ -2760,26 +2771,28 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             await _drain_idle_inputs()
             return True
 
-        async def _hold_for_terminals(outcome: _WorkerOutcome) -> _WorkerOutcome:
-            """Stay alive, idle, while the agent's one-shot terminals run (COMM-06).
+        async def _hold_for_idle_work(outcome: _WorkerOutcome) -> _WorkerOutcome:
+            """Stay alive, idle, while the agent's terminals and pools run (COMM-06, SUBAGENT-35).
 
             The agent's turn is over. Finalizing now would stop its terminals and
-            leave nobody to tell it how they ended, so the worker waits for the
-            terminal manager, wakes the agent when a terminal ends, and finalizes
+            cancel its pools, and leave nobody to tell it how they ended, so the
+            worker waits for them, wakes the agent when one ends, and finalizes
             when nothing is left to wait for or a limit runs out.
             """
-            assert hold_source is not None and terminal_manager is not None
+            assert hold_source is not None
+            registry = registry_for_session(session.session_id, session.app_state.conversation)
             result = await hold_open(
                 terminal_manager,
+                registry,
                 hold_source,
                 limits=HoldLimits(
-                    max_idle_s=background_settings.terminal_hold_max_s,
-                    max_wakes=background_settings.terminal_hold_max_wakes,
+                    max_idle_s=background_settings.idle_hold_max_s,
+                    max_wakes=background_settings.idle_hold_max_wakes,
                     wall_deadline=wall_deadline,
                 ),
                 owned=_owns_session,
                 announce=_announce_hold,
-                wake=_wake_for_terminals,
+                wake=_wake_for_idle_work,
                 serve_inputs=_serve_idle_inputs,
             )
             _announce_hold("")
@@ -2794,15 +2807,17 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
                     exit_code=130,
                 )
             if result.end is HoldEnd.EXPIRED:
-                stopped = await stop_held(terminal_manager)
+                stopped = await stop_held(terminal_manager, registry)
                 deliver_hold_expiry(session, stopped, result.reason)
-                # A terminal that ended without a wake (the wake limit) is told too.
+                # Work that ended without a wake (the wake limit) is told too.
                 deliver_session_background_notices(session)
-                names = ", ".join(record.terminal_id for record in stopped) or "its terminals"
                 return replace(
                     outcome,
-                    activity=f"Turn complete; stopped {names} because {result.reason}"[:240],
-                    exit_reason="terminal_hold_expired",
+                    activity=(
+                        f"Turn complete; stopped {stopped.names or 'its work'} "
+                        f"because {result.reason}"
+                    )[:240],
+                    exit_reason="idle_hold_expired",
                 )
             if result.wakes and outcome.exit_reason in {"turn_complete", "idle_after_thinking"}:
                 return _direct_turn_outcome(session, request)
@@ -2812,7 +2827,12 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             bind_queued_message_source(queued_source),
             bind_provider_diagnostic_context(provider_diagnostic_context),
             bind_turn_notices(hold_source) if hold_source is not None else contextlib.nullcontext(),
-            bind_terminal_hold() if hold_source is not None else contextlib.nullcontext(),
+            bind_idle_hold() if hold_source is not None else contextlib.nullcontext(),
+            (
+                bind_background_task_owner(pool_tasks, interactive=False)
+                if hold_source is not None
+                else contextlib.nullcontext()
+            ),
         ):
             if request.wall_timeout_s > 0:
                 outcome = await asyncio.wait_for(_execute(), request.wall_timeout_s)
@@ -2824,7 +2844,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
                 and workflow_command_failure is None
                 and not session_waiting_for_next_input
             ):
-                outcome = await _hold_for_terminals(outcome)
+                outcome = await _hold_for_idle_work(outcome)
         if outcome.status is SessionStatus.COMPLETED:
             await _drain_idle_inputs()
             if workflow_command_failure is not None:
@@ -2938,6 +2958,10 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
             from agenthicc.background.terminals import reset_current_terminal_manager
 
             reset_current_terminal_manager(terminal_token)
+        if pool_tasks is not None:
+            # A pool never outlives the process that owns it: what is still running is
+            # cancelled before the session, and the processor that journals it, closes.
+            await pool_tasks.aclose(timeout=0.0)
         heartbeat_stop.set()
         if heartbeat_task is not None:
             heartbeat_task.cancel()

@@ -466,7 +466,7 @@ def test_persistent_profile_root_cannot_escape_workspace() -> None:
         )
 
 
-def test_generated_workflow_allows_imports_but_warns_on_unknown_browser_tool(
+def test_generated_workflow_allows_imports_but_rejects_unknown_browser_tool(
     tmp_path: Path,
 ) -> None:
     from agenthicc.workflows.create_workflow.validation import validate_workflow_file
@@ -497,7 +497,5 @@ def test_generated_workflow_allows_imports_but_warns_on_unknown_browser_tool(
         encoding="utf-8",
     )
     report = validate_workflow_file(str(unknown), expected_name="demo", root=tmp_path)
-    # PRD-276: an unknown tool name advises; the package still loads.
-    assert report.ok is True
-    assert not report.errors
-    assert "Unknown browser tool" in " ".join(report.warnings)
+    assert report.ok is False
+    assert "Unknown browser tool" in " ".join(report.errors)

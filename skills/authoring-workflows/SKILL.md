@@ -239,7 +239,7 @@ set `agent_callable=True` and supply `when_to_use` and `returns`. Declare
 methods: `run(intent)` and `resume(context)`. You need a real runner when a bare
 `PhaseSpec` graph cannot express what you want. The authoring tooling states the
 trigger list plainly
-(`src/agenthicc/workflows/create_workflow/inspection_tools.py:399`):
+(`src/agenthicc/workflows/create_workflow/inspection_tools.py:1023`):
 
 - any phase that must retry until a specific tool is called
 - any conditional or looping transition (approve -> next, reject -> back)
@@ -253,15 +253,6 @@ The same source lists required elements: a typed `State(Enum)` with an
 non-terminal state, a `run(intent)` dispatch loop, and a `resume(context)` that
 re-enters that same path. It is explicit that `resume` must never call
 `run(context.intent)` for a recoverable checkpoint.
-
-It also returns the package layout `create_workflow` asks for (`package_layout`
-and `phase_module_interface`): `runner.py` stays the entry point and holds the
-plugin class, the `PhaseSpec`s and the dispatch loop, and each phase lives in
-`phases/<phase>.py`, exporting `PROMPT`, `make_tools(event, data)`,
-`run(runner, ctx, memory)` and an optional `gate(runner, ctx)`. A phase module
-takes the runner as an argument and never imports `runner.py`.
-`show_workflow_template()` returns a working package laid out this way.
-Validation reports a departure from the layout as a warning, never as an error.
 
 ### Checkpoint codecs
 

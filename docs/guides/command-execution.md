@@ -153,7 +153,7 @@ turn there, or a turn of a background session that holds open for its terminals
 (next section). It is false where no notice can arrive:
 
 - A headless run (`--headless`) and a background session whose hold is turned
-  off (`[background] terminal_hold_enabled = false`). The run stops its terminals
+  off (`[background] idle_hold_enabled = false`). The run stops its terminals
   when it ends, so the agent waits with `wait_terminal` when it needs the result.
 - A subagent worker. The worker waits for its own commands.
 - A workflow turn that runs without the phase notice host.
@@ -168,7 +168,8 @@ resume` or `retry`, a schedule, `/loop`) is a worker process that used to finish
 the moment its turn ended, and finishing stops every terminal. A command the agent
 had started with `background: true` was killed, and nobody was left to tell the
 agent. Now the worker **stays alive, idle**, while a one-shot terminal of its
-agent still runs:
+agent still runs (and, since SUBAGENT-35, while a subagent pool of its agent still runs; see
+[Background pools in a background session](subagents.md#background-pools-in-a-background-session)):
 
 1. The agent's turn ends with a one-shot terminal running. The session stays
    `running` and its activity reads `Idle, waiting for terminal term-… (label)`
@@ -189,14 +190,14 @@ The hold is bounded; there is no way to wait forever.
 
 | Bound | Setting | Default | When it runs out |
 |---|---|---|---|
-| Idle wait for the next terminal to end | `[background] terminal_hold_max_s` (1 to 604800) | `3600` | The session stops the terminals that still run, records a note in the conversation, and finishes `completed` with the exit reason `terminal_hold_expired`. |
-| Wake turns for finished terminals | `[background] terminal_hold_max_wakes` (1 to 10000) | `50` | The same. |
+| Idle wait for the next terminal or pool to finish | `[background] idle_hold_max_s` (1 to 604800) | `3600` | The session stops the terminals and cancels the pools that still run, records a note in the conversation, and finishes `completed` with the exit reason `idle_hold_expired`. |
+| Wake turns for finished terminals and pools | `[background] idle_hold_max_wakes` (1 to 10000) | `50` | The same. |
 | The session's wall timeout | `[background] wall_timeout_s`, when set | `0` (none) | The same; the hold never outlasts it. |
 | Cancel, stop or delete | | | Ends the hold within a second; the terminals are stopped as for any cancelled session. |
 
-`[background] terminal_hold_enabled = false` restores the earlier behaviour: the
-session finishes with its turn, stops its terminals, and its receipts tell the
-agent to use `wait_terminal`. A message you send to a held session is answered
+`[background] idle_hold_enabled = false` restores the earlier behaviour: the
+session finishes with its turn, stops its terminals, its receipts tell the
+agent to use `wait_terminal`, and `spawn_subagents` blocks the turn. A message you send to a held session is answered
 while it waits. `--headless` runs are unchanged: they stop their terminals when
 the run ends.
 

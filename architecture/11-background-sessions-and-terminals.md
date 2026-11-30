@@ -111,42 +111,63 @@ It never inspects or attaches to other host processes.
 The manager is bound to a turn through a `ContextVar`, like the workspace
 policy. The exec tools read it from there.
 
-### A worker holds open for its terminals (COMM-06)
+### A worker holds open for its terminals and pools (COMM-06, SUBAGENT-35)
 
 A detached worker used to finalize when its agent's turn ended, and
-`_close_headless_session` stops every terminal. `background/terminal_hold.py` and
+`_close_headless_session` stops every terminal. `background/idle_hold.py` and
 `run_worker` now keep it alive while the agent still has a running one-shot
-terminal:
+terminal or a subagent pool it started in the background. One hold covers both
+kinds of work, with one set of bounds:
 
-- `held_terminals()` is the decision: active, `lifecycle != "service"`, owned by
-  this manager's session.
-- `hold_open()` is the loop. It subscribes once to `TerminalManager.changed` and
-  waits on it; it also looks at the session record and the clock every
-  `HOLD_POLL_S` (1 s), which is how a cancelled session ends the hold, never how a
-  terminal is noticed. A pending terminal notice starts a wake turn.
+- `held_work()` is the decision: `IdleWork(terminals, pools)`. A terminal holds when it
+  is active, `lifecycle != "service"` and owned by this manager's session
+  (`held_terminals()`). A pool holds when it is in the session's
+  `PoolContinuationRegistry`, `backgrounded`, not finished and not owned by a workflow
+  phase (`held_pools()`).
+- `hold_open()` is the loop. It subscribes once to `TerminalManager.changed`, and waits on
+  that signal and on the pools' own tasks (`asyncio.wait`, first completed), so a terminal
+  or a pool that ends wakes it at once. It also looks at the session record, the clock and
+  the notices every `HOLD_POLL_S` (1 s), which is how a cancelled session ends the hold and
+  how a pool's finished worker, a question or a parent message (no signal) is noticed. Any
+  pending notice starts a wake turn.
 - **The wake is the interactive one.** The worker binds the same
-  `JournalNoticeSource` the TUI session builds (`worker_notice_source`), so a
-  terminal is announced at a tool boundary or by a wake turn under the same message
-  id `terminal:<id>:<final state>`. The wake turn is `_run_direct_turn(wake_key=…)`:
-  `deliver_session_background_notices` puts the notices into the journal and memory,
-  then `_run_agent_turn("", subagent_wake_key=wake_turn_key(ids))` runs on them, as
+  `JournalNoticeSource` the TUI session builds (`worker_notice_source`; it no longer needs
+  a terminal manager), so a terminal or a pool is announced at a tool boundary or by a
+  wake turn under the same message ids (`terminal:<id>:<final state>` for a terminal, the
+  journaled worker result's own id for a pool). The wake turn is `_run_direct_turn(wake_key=…)`:
+  `deliver_session_background_notices` puts the notices (messages, questions, terminals,
+  finished pools) into the journal and memory, then
+  `_run_agent_turn("", subagent_wake_key=wake_turn_key(ids))` runs on them, as
   `TUISession` does for a worker wake.
+- **Pools are non-blocking in a worker only because it can wait for them.** The worker
+  binds the notice source, `bind_idle_hold` and a `SupervisedTasks` owner
+  (`bind_background_task_owner(interactive=False)`) together, and only with the hold on.
+  `resolve_spawn_mode` then yields `background` unless the operator set
+  `subagents.spawn_mode = "foreground"`, which the worker now honours because
+  `_run_direct_turn` passes `agent_config`. With `idle_hold_enabled = false` nothing is
+  bound, and `spawn_subagents` blocks the turn as before. `--headless` binds nothing, so
+  its pools stay foreground.
 - **Receipts.** The source being bound makes `turn_announces_terminals` true, and
-  `bind_terminal_hold` makes `turn_holds_for_terminals` true, which changes only a
-  service's wording (it ends with the session). With `terminal_hold_enabled = false`
-  nothing is bound and the receipts keep their older wording.
-- **Record.** The session stays `running`. The activity is `Idle, waiting for
-  terminal …` (`_WorkerReport.holding`, written at once and on every heartbeat).
-  There is no new status. A hold that runs out finalizes `completed` with
-  `worker_exit_reason = terminal_hold_expired`, after `stop_held` and a conversation
-  note (`deliver_hold_expiry`). Cancel and delete end the hold through
-  `_owns_session`; the supervisor's SIGTERM and `stop_persisted_session_terminals`
-  stop the terminals as before.
+  `bind_idle_hold` makes `turn_holds_open` true, which changes only a terminal
+  service's wording (it ends with the session). The spawn tool's description, the
+  `BACKGROUND_PROMPT` and the pool receipt all read `current_spawn_mode`, so they promise a
+  wake only where the hold will deliver it.
+- **Record.** The session stays `running`. The activity is `Idle, waiting for terminal …`,
+  `Idle, waiting for subagent pool …`, or both (`_WorkerReport.holding`, written at once
+  and on every heartbeat). There is no new status. A hold that runs out stops the terminals
+  and cancels the pools (`stop_held`), writes a conversation note for each
+  (`deliver_hold_expiry`), and finalizes `completed` with
+  `worker_exit_reason = idle_hold_expired`. Cancel and delete end the hold through
+  `_owns_session`; finalization closes the pool owner before the session
+  (`SupervisedTasks.aclose`), so no pool task outlives the processor that journals it; the
+  supervisor's SIGTERM and `stop_persisted_session_terminals` stop the terminals as before
+  and the journal recovers a pool the process left (PRD-279).
 - The heartbeat task, the owner lease and the worker slot are unchanged: the process
   is alive, so nothing about it looks dead or complete.
 
-Bounds are `[background] terminal_hold_max_s`, `terminal_hold_max_wakes` and the
-worker's own `wall_timeout_s`; `--headless` runs do not hold.
+Bounds are `[background] idle_hold_max_s`, `idle_hold_max_wakes` and the
+worker's own `wall_timeout_s`; `--headless` runs do not hold (they have no session
+record, heartbeat or operator surface, so a hold there could be neither seen nor ended).
 
 ## Links
 

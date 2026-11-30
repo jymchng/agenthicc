@@ -337,9 +337,11 @@ hooks = true                # run the SUBAGENT_HOOKS that trusted extension file
 # allowed_models = ["model-id"]
 ```
 
-`spawn_mode = "background"` lets a direct terminal turn continue after it
-receives a pool receipt. Foreground mode waits for the aggregate. Workflow
-phases, headless sessions, and service turns resolve to foreground. Remove the
+`spawn_mode = "background"` lets a direct terminal turn, or a turn of a
+[background session](background-sessions.md#a-background-session-waits-for-its-terminals-and-pools)
+that holds open for its pools (`[background] idle_hold_enabled`), continue after
+it receives a pool receipt. Foreground mode waits for the aggregate. Workflow
+phases and `--headless` runs resolve to foreground. Remove the
 superseded Boolean background setting when migrating an older configuration.
 
 A definition's `model`, `effort`, and `context` values take precedence over

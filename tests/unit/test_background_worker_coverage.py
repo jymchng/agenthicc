@@ -463,6 +463,7 @@ def test_background_session_delivers_each_finished_worker_notice_like_the_tui(tm
         ),
         app_state=SimpleNamespace(conversation=ConversationStore()),
         terminal_manager=None,  # a session context always has the field; this one has no terminals
+        session_id="worker-notices",
     )
     try:
         # History that is not provider-ready is left alone, as in the TUI.
