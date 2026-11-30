@@ -37,27 +37,21 @@ Types are declared as `SubagentTypeSpec` instances
 (`src/agenthicc/subagents/types.py:61`) and preloaded into a process-level
 `DEFAULT_REGISTRY` (`subagents/types.py:385`). The registry contains exactly nine types:
 
-| Type | `max_turn_time_s` | Intended work |
-|---|---|---|
-| `explorer` | 3600 | Read-only repository investigation and fact gathering |
-| `planner` | 3600 | Read-only production of a numbered implementation plan |
-| `implementer` | 180 | A single scoped code change |
-| `executor` | 300 | End-to-end build or implementation with commands |
-| `tester` | 180 | Write or run tests for a described component |
-| `reviewer` | 3600 | Review a change for correctness |
-| `documenter` | 150 | Write or update documentation |
-| `verifier` | 150 | Adversarially check a specific requirement or invariant |
-| `researcher` | 3600 | Answer specific technical questions by searching |
+| Type | Intended work |
+|---|---|
+| `explorer` | Read-only repository investigation and fact gathering |
+| `planner` | Read-only production of a numbered implementation plan |
+| `implementer` | A single scoped code change |
+| `executor` | End-to-end build or implementation with commands |
+| `tester` | Write or run tests for a described component |
+| `reviewer` | Review a change for correctness |
+| `documenter` | Write or update documentation |
+| `verifier` | Adversarially check a specific requirement or invariant |
+| `researcher` | Answer specific technical questions by searching |
 
-No type has a turn limit, and a pool has no tool-call, iteration, total-time or
-cost limit: a worker runs until it finishes.
-
-The default per-worker timeout constant is one hour
-(`DEFAULT_SUBAGENT_TIMEOUT_S = 3_600.0`, `subagents/types.py`); it is the
-`max_turn_time_s` of a type that declares none. `spawn_subagents` has no
-`timeout_s` default of its own: omitted, each worker runs under its own type's
-`max_turn_time_s` (180 s for an implementer); an explicit `timeout_s` applies to
-every worker of that call, longer or shorter.
+No type has a turn or time limit, and a pool has no tool-call, iteration,
+wall-clock or cost limit: a worker runs until it finishes, fails, or is stopped
+on purpose. `spawn_subagents` takes no `timeout_s`.
 
 ### Tool ceilings
 
@@ -254,16 +248,15 @@ soon as it is registered.
 | `tasks list is empty` | No work to do | Omit the call instead of sending `[]` |
 | Worker reports it cannot find a file the parent just created | Workers get a fresh memory and no parent transcript | Put the path in `task` or `context` |
 | Worker failed with no useful text | Failure is reported per worker, not raised | Inspect `AggregatedResult.failed` and each result's `error` |
-| Worker timed out | The call's `timeout_s`, or the type's own `max_turn_time_s` when the call gave none, elapsed | Split the work or pass a larger `timeout_s` |
+| A worker has run for hours | Nothing times a worker out | Read its activity in the panel or hub; stop it with `stop_subagents` if it is not making progress |
 | Worker wrote files you did not expect | Children run with an isolated Yolo policy | Read `changed_paths`; do not infer worker permissions from the parent mode |
 
 ---
 
 ## Key points
 
-- Nine built-in types live in `DEFAULT_REGISTRY` (`subagents/types.py:385`); a type
-  without its own timeout gets one hour, write-capable types get far less, and
-  `spawn_subagents` applies each type's own unless the call passes `timeout_s`.
+- Nine built-in types live in `DEFAULT_REGISTRY` (`subagents/types.py:385`); no type has a
+  time limit.
 - `allowed_tools` is a ceiling applied after the parent's phase and mode filters,
   so a worker can never exceed the parent.
 - Each worker's prompt states its depth, the nesting levels it has left and

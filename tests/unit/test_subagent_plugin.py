@@ -353,7 +353,6 @@ security_checker_spec = SubagentTypeSpec(
     name="security_checker",
     allowed_tools=frozenset({"read_file", "grep_files", "read_lines", "file_exists"}),
     system_prompt="Review the code for security issues.",
-    max_turn_time_s=90.0,
 )
 
 

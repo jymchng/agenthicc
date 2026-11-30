@@ -177,7 +177,6 @@ async def test_six_subagents_searching_keep_the_loop_responsive(
         conversation_id="conv",
         parent_run_id="turn-1",
         transcript_root=tmp_path / "subagents",
-        timeout_s=300,
     )
     from agenthicc.tui.loop_lag import LoopLagMonitor
 

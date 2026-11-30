@@ -58,7 +58,6 @@ async def test_a_workers_retry_shows_on_its_row_and_adds_nothing_to_the_parents_
             name="explorer",
             allowed_tools=frozenset(),
             system_prompt="Report what you found.",
-            max_turn_time_s=20.0,
         )
     )
     conversation = ConversationStore()

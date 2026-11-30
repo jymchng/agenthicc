@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,12 +164,11 @@ class TestSubagentTypeSpec:
         assert spec.allowed_tools is None  # SUBAGENT-12: behaves like the main agent
         assert spec.completion_evidence == "mutation"
 
-    def test_executor_inherits_every_parent_tool_and_keeps_its_timeout(self) -> None:
+    def test_executor_inherits_every_parent_tool_and_requires_action_evidence(self) -> None:
         spec = DEFAULT_REGISTRY.get("executor")
         assert spec is not None
         assert spec.allowed_tools is None
         assert spec.completion_evidence == "action"
-        assert spec.max_turn_time_s == 300.0
 
     def test_tester_inherits_every_parent_tool(self) -> None:
         spec = DEFAULT_REGISTRY.get("tester")
@@ -201,10 +202,6 @@ class TestSubagentTypeSpec:
                     "properties": {"access_token": {"type": "string"}},
                 },
             )
-
-    def test_max_turn_time_default(self) -> None:
-        spec = SubagentTypeSpec("t", frozenset(), "")
-        assert spec.max_turn_time_s == 3_600.0
 
 
 # ── SubagentTask ──────────────────────────────────────────────────────────────
@@ -567,36 +564,43 @@ class TestUnknownTypeWorker:
         assert "#?" in w.label
 
 
-class TestSubagentWorkerTimeout:
-    async def test_timeout_is_a_failed_result_with_actionable_duration(
+class TestSubagentWorkerHasNoDeadline:
+    async def test_a_slow_worker_runs_to_completion_and_is_never_timed_out(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from agenthicc.subagents import pool as pool_module
 
-        async def block(_worker: object) -> str:
+        async def slow(_worker: object) -> str:
             await asyncio.sleep(0.05)
-            return "never reached"
+            return "finished its long task"
 
-        monkeypatch.setattr(pool_module.SubagentWorker, "_execute", block)
-        spec = SubagentTypeSpec(
-            name="short",
-            allowed_tools=frozenset(),
-            system_prompt="",
-        )
+        monkeypatch.setattr(pool_module.SubagentWorker, "_execute", slow)
+        spec = SubagentTypeSpec(name="patient", allowed_tools=frozenset(), system_prompt="")
         worker = pool_module.SubagentWorker(
-            task=SubagentTask("t1", "short", "wait"),
+            task=SubagentTask("t1", "patient", "take your time"),
             spec=spec,
             index=1,
             parent_runner=object(),
             parent_model="model",
             tool_surface=ToolSurface(0, tuple([])),
-            timeout_s=0.001,
         )
 
         result = await worker.run()
 
-        assert result.ok is False
-        assert "timed out after" in result.error
+        assert result.ok is True and result.text == "finished its long task"
+        assert result.stop_reason != "timeout" and "timed out" not in result.error
+
+    def test_nothing_in_the_worker_or_the_pool_accepts_a_time_limit(self) -> None:
+        import inspect
+
+        from agenthicc.subagents import pool as pool_module
+
+        for target in (pool_module.SubagentWorker, pool_module.SubagentPool, pool_module.run_pool):
+            assert "timeout_s" not in inspect.signature(target).parameters
+        assert not hasattr(SubagentTypeSpec("t", frozenset(), ""), "max_turn_time_s")
+        assert "timeout_s" not in {
+            field.name for field in dataclasses.fields(pool_module.WorkerState)
+        }
 
 
 class TestSubagentWorkerRouting:
@@ -1215,14 +1219,13 @@ class TestSpawnSubagentsTool:
         assert line in meta.description
         assert line in meta.parameters["description"]
 
-    def test_tool_schema_gives_timeout_no_default_so_each_role_decides(self) -> None:
+    def test_tool_schema_offers_no_time_limit(self) -> None:
         fn = self._make_tool()
         meta = getattr(fn, "__lauren_ai_tool__", None)
         assert meta is not None
-        input_schema = meta.parameters["input_schema"]
-        assert input_schema["properties"]["timeout_s"].get("default") is None
-        assert "timeout_s" not in input_schema.get("required", [])
-        assert "own role's limit" in input_schema["properties"]["timeout_s"]["description"]
+        properties = meta.parameters["input_schema"]["properties"]
+        assert "timeout_s" not in properties
+        assert "timeout" not in meta.description.lower()
 
     def test_routing_changes_invalidate_resume_fingerprint(self) -> None:
         tasks = [SubagentTask("t1", "explorer", "inspect")]
@@ -1366,112 +1369,6 @@ class TestSpawnSubagentsTool:
         assert captured["call_model"] == "routed-model"
         assert captured["call_effort"] == "high"
 
-    async def test_timeout_override_is_forwarded_to_pool(self) -> None:
-        from agenthicc.subagents.pool import SubagentPool
-
-        fn = self._make_tool()
-        captured: dict[str, object] = {}
-        original_init = SubagentPool.__init__
-
-        def capture_init(pool: SubagentPool, *args: object, **kwargs: object) -> None:
-            captured.update(kwargs)
-            original_init(pool, *args, **kwargs)
-
-        fake_result = AggregatedResult(
-            pool_id="pool-timeout",
-            total=1,
-            succeeded=1,
-            failed=0,
-            text="done",
-            values=(),
-        )
-        with (
-            patch.object(SubagentPool, "__init__", new=capture_init),
-            patch.object(SubagentPool, "run", new=AsyncMock(return_value=fake_result)),
-        ):
-            result = await fn(
-                tasks=[{"type": "researcher", "task": "research the chapters"}],
-                timeout_s=7_200,
-            )
-
-        assert result["ok"] is True
-        assert captured["timeout_s"] == 7_200
-
-    async def test_omitted_timeout_reaches_the_pool_as_none_so_roles_keep_their_own(
-        self,
-    ) -> None:
-        from agenthicc.subagents.pool import SubagentPool
-
-        fn = self._make_tool()
-        captured: dict[str, object] = {}
-        original_init = SubagentPool.__init__
-
-        def capture_init(pool: SubagentPool, *args: object, **kwargs: object) -> None:
-            captured.update(kwargs)
-            original_init(pool, *args, **kwargs)
-
-        fake_result = AggregatedResult(
-            pool_id="pool-roles",
-            total=1,
-            succeeded=1,
-            failed=0,
-            text="done",
-            values=(),
-        )
-        with (
-            patch.object(SubagentPool, "__init__", new=capture_init),
-            patch.object(SubagentPool, "run", new=AsyncMock(return_value=fake_result)),
-        ):
-            for omitted in ({}, {"timeout_s": None}):
-                captured.clear()
-                result = await fn(
-                    tasks=[{"type": "researcher", "task": "look it up"}],
-                    **omitted,
-                )
-                assert result["ok"] is True
-                assert captured["timeout_s"] is None
-
-    async def test_a_role_limit_stops_a_worker_spawned_without_timeout(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """SUBAGENT-21: the tool no longer overrides the role's own limit with an hour."""
-        from agenthicc.subagents import pool as pool_module
-
-        async def block(_worker: object) -> str:
-            await asyncio.sleep(30)
-            return "never reached"
-
-        monkeypatch.setattr(pool_module.SubagentWorker, "_execute", block)
-        registry = SubagentTypeRegistry()
-        registry.register(
-            SubagentTypeSpec(
-                name="quick",
-                allowed_tools=frozenset(),
-                system_prompt="",
-                max_turn_time_s=0.05,
-            )
-        )
-        fn = self._make_tool(registry)
-
-        result = await asyncio.wait_for(
-            fn(tasks=[{"type": "quick", "task": "wait"}]),
-            timeout=10,
-        )
-
-        assert result["ok"] is False
-        assert result["failed"] == 1
-        assert "timed out after" in str(result["results"])
-
-    @pytest.mark.parametrize("timeout_s", [0, -1, float("inf"), float("nan"), True])
-    async def test_invalid_timeout_is_rejected(self, timeout_s: object) -> None:
-        fn = self._make_tool()
-        result = await fn(
-            tasks=[{"type": "researcher", "task": "research the chapters"}],
-            timeout_s=timeout_s,
-        )
-        assert result["ok"] is False
-        assert "timeout_s" in result["error"]
-
     def test_tool_schema_uses_dynamic_registry_names(self) -> None:
         from agenthicc.subagents.tool import make_spawn_subagents_tool
         from agenthicc.subagents.types import SubagentTypeRegistry, SubagentTypeSpec
@@ -1547,7 +1444,7 @@ class TestSpawnSubagentsTool:
             total=1,
             succeeded=0,
             failed=1,
-            text="=== executor #1 (✗ timed out after 300s) ===",
+            text="=== executor #1 (✗ failed) ===",
             values=(),
         )
         with patch(
@@ -2120,10 +2017,10 @@ async def test_every_subagent_record_carries_the_contract_envelope(
 
 
 @pytest.mark.asyncio
-async def test_pool_opened_reports_each_workers_own_timeout(
+async def test_pool_opened_carries_no_time_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SUBAGENT-21: with no call value each role's limit is reported, per worker."""
+    """SUBAGENT-31: no worker has a limit, so the opening event reports none."""
     import agenthicc.subagents.pool as pool_module
 
     results = {
@@ -2131,7 +2028,7 @@ async def test_pool_opened_reports_each_workers_own_timeout(
         "r": SubagentResult("r", "explorer", "explorer #1", True, "ok"),
     }
     monkeypatch.setattr(pool_module, "SubagentWorker", _fake_worker_class(results))
-    pool, _kernel_events, scroll_events = _capture_pool(
+    pool, kernel_events, scroll_events = _capture_pool(
         [SubagentTask("w", "implementer", "a"), SubagentTask("r", "explorer", "b")]
     )
 
@@ -2139,33 +2036,10 @@ async def test_pool_opened_reports_each_workers_own_timeout(
 
     started = _scroll(scroll_events, "subagent_pool_started")[0]
     assert "timeout_s" not in started
-    assert {w["worker_id"]: w["timeout_s"] for w in started["workers"]} == {  # type: ignore[attr-defined]
-        "w": 180.0,
-        "r": 3_600.0,
-    }
-    assert {w.worker_id: w.timeout_s for w in pool.state.workers} == {"w": 180.0, "r": 3_600.0}
-
-
-@pytest.mark.asyncio
-async def test_pool_opened_reports_an_explicit_timeout_for_every_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import agenthicc.subagents.pool as pool_module
-
-    results = {
-        "w": SubagentResult("w", "implementer", "implementer #1", True, "ok"),
-        "r": SubagentResult("r", "explorer", "explorer #1", True, "ok"),
-    }
-    monkeypatch.setattr(pool_module, "SubagentWorker", _fake_worker_class(results))
-    pool, _kernel_events, scroll_events = _capture_pool(
-        [SubagentTask("w", "implementer", "a"), SubagentTask("r", "explorer", "b")]
-    )
-    pool._timeout_s = 42.0
-
-    await pool.run()
-
-    started = _scroll(scroll_events, "subagent_pool_started")[0]
-    assert [w["timeout_s"] for w in started["workers"]] == [42.0, 42.0]  # type: ignore[attr-defined]
+    assert all("timeout_s" not in w for w in started["workers"])  # type: ignore[attr-defined]
+    assert all(
+        "timeout_s" not in w for w in _kernel(kernel_events, "SubagentPoolStarted")[0]["workers"]
+    )  # type: ignore[attr-defined]
 
 
 def test_an_event_without_a_version_argument_stays_valid() -> None:
@@ -2247,49 +2121,43 @@ async def test_a_worker_secret_is_masked_in_the_panel_activity_too(tmp_path: Pat
     assert activity == str(_kernel(kernel_events, "SubagentCompleted")[0]["text"]).splitlines()[0]
 
 
-def test_stuck_workers_counts_long_running_workers_but_not_waiting_ones() -> None:
-    """Criterion 11: a derived counter from existing fields, no new meter."""
-    from agenthicc.subagents.pool import STUCK_TIMEOUT_FRACTION, SubagentPoolState, WorkerState
+def test_pool_diagnostics_report_elapsed_time_and_success_rates_with_no_time_limit() -> None:
+    """Criterion 11: derived counters from existing fields, no new meter and no limit."""
+    from agenthicc.subagents.pool import SubagentPoolState, WorkerState
 
     now = 1_000.0
-    late = now - 100 * STUCK_TIMEOUT_FRACTION - 1
     state = SubagentPoolState(
         "pool",
-        4,
+        3,
         workers=(
-            WorkerState("a #1", "explorer", "running", "a", started_at=late, timeout_s=100),
-            WorkerState("b #1", "explorer", "waiting", "b", started_at=late, timeout_s=100),
-            WorkerState("c #1", "explorer", "running", "c", started_at=now - 10, timeout_s=100),
-            WorkerState(
-                "d #1",
-                "tester",
-                "done",
-                "d",
-                started_at=now - 50,
-                finished_at=now - 40,
-                timeout_s=100,
-            ),
+            WorkerState("a #1", "explorer", "running", "a", started_at=now - 5_000),
+            WorkerState("b #1", "explorer", "waiting", "b", started_at=now - 10),
+            WorkerState("d #1", "tester", "done", "d", started_at=now - 50, finished_at=now - 40),
         ),
-        started_at=now - 200,
+        started_at=now - 6_000,
     )
 
-    assert state.stuck_workers(now) == 1
     diagnostics = state.diagnostics(now)
-    assert diagnostics["stuck_workers"] == 1
-    assert diagnostics["wall_clock_s"] == 200.0
+    assert diagnostics["wall_clock_s"] == 6_000.0
     assert diagnostics["success_rate_by_type"] == {"tester": 1.0}
-    assert "budget_ratio" not in diagnostics
+    assert set(diagnostics) == {
+        "wall_clock_s",
+        "success_rate_by_type",
+        "transcript_write_failures",
+        "workers",
+    }
     workers = diagnostics["workers"]
     assert isinstance(workers, dict)
-    assert workers["d"] == {"elapsed_s": 10.0, "timeout_ratio": 0.1}
-    assert WorkerState("e", "explorer").timeout_ratio(now) is None
+    # A worker that has run for 5,000 s is just a worker that is still working.
+    assert workers["a"] == {"elapsed_s": 5_000.0}
+    assert workers["d"] == {"elapsed_s": 10.0}
 
 
 @pytest.mark.asyncio
-async def test_the_pool_snapshot_and_completion_report_stuck_workers(
+async def test_the_pool_snapshot_and_completion_report_diagnostics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Criterion 11: the value appears on the pool's completion record."""
+    """Criterion 11: the counters appear on the pool's completion record."""
     import agenthicc.subagents.pool as pool_module
 
     result = SubagentResult("w", "explorer", "explorer #1", True, "ok")
@@ -2297,6 +2165,6 @@ async def test_the_pool_snapshot_and_completion_report_stuck_workers(
     pool, kernel_events, scroll_events = _capture_pool([SubagentTask("w", "explorer", "a")])
     await pool.run()
 
-    assert _kernel(kernel_events, "SubagentPoolCompleted")[0]["stuck_workers"] == 0
+    assert "stuck_workers" not in _kernel(kernel_events, "SubagentPoolCompleted")[0]
     assert _scroll(scroll_events, "subagent_pool_done")[0]["transcript_write_failures"] == 0
     assert pool.state.started_at is not None

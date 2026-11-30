@@ -116,7 +116,6 @@ async def test_a_worker_never_writes_when_its_approval_gate_fails() -> None:
             name="implementer",
             allowed_tools=frozenset({"write_thing"}),
             system_prompt="Write.",
-            max_turn_time_s=10.0,
             completion_evidence="mutation",
         )
     )
@@ -141,7 +140,7 @@ async def test_a_worker_never_writes_when_its_approval_gate_fails() -> None:
         approval_svc=_BrokenApprovals(),
     )
 
-    result = await spawn(tasks=[{"type": "implementer", "task": "Write a.txt"}], timeout_s=30)  # type: ignore[operator]
+    result = await spawn(tasks=[{"type": "implementer", "task": "Write a.txt"}])  # type: ignore[operator]
 
     assert written == []
     assert result["ok"] is False

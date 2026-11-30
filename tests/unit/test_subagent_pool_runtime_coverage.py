@@ -232,7 +232,6 @@ async def test_every_kind_a_real_pool_emits_is_in_the_lifecycle_table(tmp_path) 
             name="researcher",
             allowed_tools=frozenset({"lookup"}),
             system_prompt="Use lookup.",
-            max_turn_time_s=10.0,
         )
     )
     transport = MockTransport()
@@ -351,7 +350,7 @@ async def _run_pool_both_ways(tmp_path, *, background: bool) -> tuple[str, list[
     tasks = [{"type": "explorer", "task": "alpha"}, {"type": "explorer", "task": "beta"}]
     try:
         with bind_background_task_owner(supervisor, interactive=True):
-            call = asyncio.create_task(spawn(tasks=tasks, max_concurrent=2, timeout_s=30))  # type: ignore[operator]
+            call = asyncio.create_task(spawn(tasks=tasks, max_concurrent=2))  # type: ignore[operator]
             while not any(kind == "subagent_pool_started" for kind in scroll):
                 await asyncio.sleep(0.01)
             if background:

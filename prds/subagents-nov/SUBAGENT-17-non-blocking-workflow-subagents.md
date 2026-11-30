@@ -188,10 +188,10 @@ its result, and phase delivery waits for explicit resume. On process restart,
 reconcile live records using existing interrupted-pool handling, then resume
 the owning phase with its pending notices and collection state. Abandon or
 reset must settle owned pools before releasing the frame. Guard handoff if
-the receiving host cannot honor the phase delivery contract. Preserve both
-worker and workflow timeout enforcement. If the workflow deadline expires
-while parked, use the existing timeout and checkpoint path with the phase
-ownership intact.
+the receiving host cannot honor the phase delivery contract. A worker has no
+time limit (SUBAGENT-31), so there is none to preserve; the workflow's own
+deadline is still enforced. If the workflow deadline expires while parked, use
+the existing timeout and checkpoint path with the phase ownership intact.
 
 ## Acceptance criteria and test plan
 
