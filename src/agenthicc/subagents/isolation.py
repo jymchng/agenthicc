@@ -19,14 +19,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+from agenthicc.subagents.bootstrap import (
+    BootstrapError,
+    BootstrapPlan,
+    IncludeSelection,
+    copy_included,
+    plan_bootstrap,
+    run_worktree_setup,
+)
 from agenthicc.worktrees.manager import RepositoryError, WorktreeError, WorktreeManager
 from agenthicc.worktrees.model import WorktreeRecord
+
+if TYPE_CHECKING:
+    from agenthicc.worktrees.environment import EnvironmentTrustStore
 
 __all__ = [
     "IsolationError",
@@ -62,7 +74,13 @@ class WorkerWorkspace:
     #: The worktree's top-level directory.
     root: Path
     branch: str
+    #: What the worker's changes are measured against: the snapshot of the
+    #: parent's state, or the commit that records the worktree after setup.
     base_commit: str
+    #: Git-ignored files copied in from ``.worktreeinclude`` (SUBAGENT-25).
+    included: tuple[str, ...] = ()
+    #: Whether trusted setup steps ran in this worktree before the worker started.
+    setup_ran: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +121,8 @@ class PoolIsolation:
         session_id: str,
         pool_id: str,
         worktree_root: Path | None = None,
+        bootstrap: bool = True,
+        trust_store: EnvironmentTrustStore | None = None,
     ) -> None:
         self._workspace_root = workspace_root.resolve()
         self._session_id = session_id or "session"
@@ -115,6 +135,9 @@ class PoolIsolation:
             self._subdirectory = self._workspace_root.relative_to(self._manager.repository)
         except ValueError:  # symlinked checkout: fall back to the repository root
             self._subdirectory = Path()
+        self._bootstrap = bootstrap
+        self._trust_store = trust_store
+        self._notes: list[str] = []
         self._records: dict[str, WorktreeRecord] = {}
         self._harvests: dict[str, WorkerHarvest] = {}
         self._preserved: set[str] = set()
@@ -126,22 +149,47 @@ class PoolIsolation:
         """The parent repository's top-level directory."""
         return self._manager.repository
 
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """What the parent should be told about how the worktrees were prepared."""
+        return tuple(self._notes)
+
     async def prepare(self, task_ids: Sequence[str]) -> dict[str, WorkerWorkspace]:
         """Snapshot the parent's working state and create one worktree per task.
 
-        All-or-nothing: when any worktree cannot be created, those this call
-        already created are removed (earlier ones stay) and :class:`IsolationError`
-        names the git error. A pool may call this again for a task that starts
-        later, so a dependent's worktree begins from the work its dependencies
-        already applied (SUBAGENT-29). The snapshot waits for any patch being
-        applied, so it never reads a half-applied workspace.
+        Each worktree is then prepared from the project (SUBAGENT-25): the
+        git-ignored files ``.worktreeinclude`` lists are copied in and the
+        trusted setup steps of ``.agenthicc/environment.toml`` run, before any
+        worker starts. What setup changed is committed as the worktree's base,
+        so it is never mistaken for the worker's own edits.
+
+        All-or-nothing: when any worktree cannot be created or prepared, those
+        this call already created are removed (earlier ones stay) and
+        :class:`IsolationError` names the cause. A pool may call this again for a
+        task that starts later, so a dependent's worktree begins from the work
+        its dependencies already applied (SUBAGENT-29) and is prepared like the
+        first ones; worktrees made by earlier calls are not touched again. The
+        snapshot waits for any patch being applied, so it never reads a
+        half-applied workspace.
         """
+        plan = BootstrapPlan(include=IncludeSelection())
+        if self._bootstrap:
+            try:
+                plan = await asyncio.to_thread(
+                    plan_bootstrap, self._manager, self._environment_trust()
+                )
+            except BootstrapError as exc:
+                raise IsolationError(str(exc)) from exc
         try:
             async with self._apply_lock:
                 base = await asyncio.to_thread(self._manager.snapshot_commit)
         except WorktreeError as exc:
             raise IsolationError(f"could not snapshot the workspace: {exc}") from exc
-        workspaces: dict[str, WorkerWorkspace] = {}
+        created: list[str] = []
+
+        async def _remove_created() -> None:
+            await self.cleanup(frozenset(t for t in self._records if t not in created))
+
         try:
             for task_id in task_ids:
                 record = await asyncio.to_thread(
@@ -152,20 +200,83 @@ class PoolIsolation:
                     require_clean=False,
                 )
                 self._records[task_id] = record
-                root = Path(record.path)
-                workspaces[task_id] = WorkerWorkspace(
-                    task_id=task_id,
-                    path=root / self._subdirectory,
-                    root=root,
-                    branch=record.branch,
-                    base_commit=base,
+                created.append(task_id)
+            included = {
+                task_id: await asyncio.to_thread(
+                    copy_included, self.repository, Path(self._records[task_id].path), plan.include
                 )
+                for task_id in created
+            }
+            if plan.setup is not None:
+                await self._run_setup(plan, created)
+        except BootstrapError as exc:
+            await _remove_created()
+            raise IsolationError(str(exc)) from exc
+        except asyncio.CancelledError:
+            await _remove_created()  # setup can run for minutes; leave nothing behind
+            raise
         except Exception as exc:
-            await self.cleanup(
-                frozenset(task_id for task_id in self._records if task_id not in workspaces)
-            )
+            await _remove_created()
             raise IsolationError(f"could not create a worker worktree: {exc}") from exc
+        if plan.setup_note and plan.setup_note not in self._notes:
+            self._notes.append(plan.setup_note)
+        workspaces: dict[str, WorkerWorkspace] = {}
+        for task_id in task_ids:
+            record = self._records[task_id]
+            root = Path(record.path)
+            workspaces[task_id] = WorkerWorkspace(
+                task_id=task_id,
+                path=root / self._subdirectory,
+                root=root,
+                branch=record.branch,
+                base_commit=record.base_commit,
+                included=included[task_id],
+                setup_ran=plan.setup is not None,
+            )
         return workspaces
+
+    def _environment_trust(self) -> EnvironmentTrustStore:
+        if self._trust_store is None:
+            from agenthicc.worktrees.environment import EnvironmentTrustStore
+
+            self._trust_store = EnvironmentTrustStore()
+        return self._trust_store
+
+    async def _run_setup(self, plan: BootstrapPlan, task_ids: Sequence[str]) -> None:
+        """Run the trusted setup in each of *task_ids*' new worktrees at once, then record the result.
+
+        Cancelling the pool's start stops the commands. The worktree's state
+        after setup becomes its base commit.
+        """
+        manifest = plan.setup
+        assert manifest is not None
+        trust = self._environment_trust()
+        cancel = threading.Event()
+        pending = {
+            task_id: asyncio.create_task(
+                asyncio.to_thread(
+                    run_worktree_setup,
+                    manifest,
+                    Path(record.path),
+                    record.worktree_id,
+                    trust,
+                    cancel,
+                )
+            )
+            for task_id, record in ((t, self._records[t]) for t in task_ids)
+        }
+        try:
+            await asyncio.gather(*pending.values())
+        except BaseException:
+            cancel.set()
+            await asyncio.gather(*pending.values(), return_exceptions=True)
+            raise
+        for task_id in task_ids:
+            record = self._records[task_id]
+            head = await asyncio.to_thread(
+                self._manager.commit_all, Path(record.path), "agenthicc subagent environment setup"
+            )
+            self._records[task_id] = record.evolve(base_commit=head)
 
     async def harvest(self, task_id: str) -> WorkerHarvest:
         """Commit a worker's changes on its branch and list what changed."""

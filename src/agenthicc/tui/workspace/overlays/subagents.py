@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agenthicc.subagents.pool import SubagentPoolState, WorkerState
+from agenthicc.subagents.usage import PoolUsage, pool_usage_breakdown
 from agenthicc.subagents.transcripts import (
     PoolRecord,
     TranscriptEvent,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     from rich.console import RenderableType
 
     from agenthicc.memory.journal import ConversationJournal
+    from agenthicc.runners.usage_ledger import UsageLedger
 
     from agenthicc.tui.conversation_store import AppState
 
@@ -79,6 +81,22 @@ class EarlierPool:
     #: The journal's lifecycle status (``completed``, ``stopped``, ``cancelled``,
     #: ``interrupted``…), or ``""`` for a pool known only from its transcripts.
     status: str = ""
+    #: The pool's completed ledger spend (SUBAGENT-26); empty without a ledger.
+    usage: PoolUsage = field(default_factory=PoolUsage)
+
+    def with_usage(self, ledger: UsageLedger | None) -> EarlierPool:
+        """This pool with its own and its workers' spend read from *ledger*.
+
+        Read on the caller's thread, not in :func:`load_earlier`'s worker thread:
+        the ledger is mutated by the event loop.
+        """
+        breakdown = pool_usage_breakdown(
+            ledger, self.record.pool_id, (worker.worker_id for worker in self.workers)
+        )
+        workers = tuple(
+            replace(worker, usage=breakdown.worker(worker.worker_id)) for worker in self.workers
+        )
+        return replace(self, workers=workers, usage=breakdown.pool)
 
 
 def load_earlier(
@@ -287,7 +305,12 @@ class SubagentsOverlay(Overlay):
         from rich.console import Group
         from rich.text import Text
 
-        from agenthicc.tui.workspace.subagent_panel import summary_line, worker_line
+        from agenthicc.tui.workspace.subagent_panel import (
+            cost,
+            summary_line,
+            tokens,
+            worker_line,
+        )
 
         now = self._clock()
         width = self._width
@@ -310,9 +333,17 @@ class SubagentsOverlay(Overlay):
                 record = pool.record
                 started = datetime.fromtimestamp(record.created_at).strftime("%Y-%m-%d %H:%M")
                 status = f" · {pool.status}" if pool.status else ""
+                spend = "".join(
+                    f" · {text}"
+                    for text in (
+                        tokens(pool.usage.total_tokens) + " tok" if pool.usage.total_tokens else "",
+                        cost(pool.usage),
+                    )
+                    if text
+                )
                 lines.append(
                     f"  [bold]Earlier[/bold] [dim]{started} · {len(record.workers)} workers"
-                    f"{status}[/dim]"
+                    f"{status}{spend}[/dim]"
                 )
             selected = (row.pool_id, row.worker.worker_id) == chosen
             if selected:
@@ -490,11 +521,16 @@ class SubagentTranscriptOverlay(Overlay):
         from rich.markup import escape
         from rich.text import Text
 
-        from agenthicc.tui.workspace.subagent_panel import elapsed, status_glyph, tokens
+        from agenthicc.tui.workspace.subagent_panel import cost, elapsed, status_glyph, tokens
 
         worker = self._worker()
         glyph, style, word = status_glyph(worker.status)
-        facts = [word, elapsed(worker, self._clock()), tokens(worker.tokens)]
+        facts = [
+            word,
+            elapsed(worker, self._clock()),
+            tokens(worker.usage.total_tokens),
+            cost(worker.usage),
+        ]
         position = f"{self._index + 1}/{len(self._workers)}" if len(self._workers) > 1 else ""
         head = (
             f"  [{style}]{glyph}[/] [bold]{escape(worker.label)}[/bold] "

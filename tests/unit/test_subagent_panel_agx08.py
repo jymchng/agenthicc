@@ -13,6 +13,7 @@ from rich.console import Console
 
 from agenthicc.tools.surface import ToolSurface
 from agenthicc.subagents.pool import FINISHED_ROW_S, SubagentPoolState, WorkerState
+from agenthicc.subagents.usage import PoolUsage
 from agenthicc.subagents.transcripts import (
     TranscriptEvent,
     TranscriptTail,
@@ -43,6 +44,7 @@ NOW = 1_800_000_000.0
 
 def _worker(worker_id: str, status: str, **changes: object) -> WorkerState:
     label = str(changes.pop("label", f"explorer #{worker_id[-1]}"))
+    token_count = int(changes.pop("tokens", 0))  # type: ignore[call-overload]
     return WorkerState(
         label,
         "explorer",
@@ -51,7 +53,7 @@ def _worker(worker_id: str, status: str, **changes: object) -> WorkerState:
         activity=str(changes.pop("activity", "")),
         started_at=changes.pop("started_at", NOW - 42),  # type: ignore[arg-type]
         finished_at=changes.pop("finished_at", None),  # type: ignore[arg-type]
-        tokens=int(changes.pop("tokens", 0)),  # type: ignore[call-overload]
+        usage=PoolUsage(input_tokens=token_count, calls=1 if token_count else 0),
         dismissed=bool(changes.pop("dismissed", False)),
     )
 
@@ -637,15 +639,6 @@ def test_the_in_session_hub_lists_the_turns_subagents() -> None:
     rows = running_rows([], subagents=pool)
     assert [row.kind for row in rows] == [RowKind.HEADER, RowKind.SUBAGENT]
     assert rows[0].text == SUBAGENTS_GROUP and rows[1].key == "subagent:pool:task-0"
-
-
-def test_a_pool_summary_shows_no_tokens_or_cost() -> None:
-    workers = (_worker("task-1", "running", tokens=1_200),)
-    plain_state = SubagentPoolState("pool", 1, workers)
-
-    summary = _plain(summary_line(plain_state, 120))
-
-    assert " tok" not in summary and "$" not in summary
 
 
 # ── SUBAGENT-09: correlation, idempotent redaction, replay, degradation ─────

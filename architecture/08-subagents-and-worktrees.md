@@ -19,6 +19,7 @@ judged by what the runtime observed it do, not by what it says.
 | `subagents/providers.py` | `ProviderRouter`: the operator-listed provider profiles a worker may run on |
 | `subagents/dependencies.py` | Validation of a pool's task graph and the context a dependent receives |
 | `subagents/isolation.py` | One git worktree per file-changing worker |
+| `subagents/bootstrap.py` | Preparing each pool worktree: `.worktreeinclude` copies and trusted setup |
 | `subagents/spawn_mode.py` | Foreground or background spawn, and the background receipt |
 | `subagents/transcripts.py`, `subagents/events.py` | Per-worker transcripts and the event contract |
 | `subagents/workflow_worker.py` | Running a delegated workflow in a worker's private conversation |
@@ -125,7 +126,8 @@ the phase alive until its pools are collected.
 
 ## Two worktree systems
 
-They solve different problems and share no code path.
+They solve different problems and share no lifecycle. They do share git
+primitives (`WorktreeManager`) and the trusted environment (below).
 
 | | `subagents/isolation.py` | `worktrees/` |
 |---|---|---|
@@ -138,7 +140,11 @@ They solve different problems and share no code path.
 
 `worktrees/` also owns worktree environments (`worktrees/environment.py`):
 trusted, reproducible setup commands and named actions, with a per-repository
-trust record bound to the manifest's digest.
+trust record bound to the manifest's digest. A pool worktree reuses exactly that
+trust model and sandbox for its `[[setup]]` steps (`subagents/bootstrap.py`,
+SUBAGENT-25), after copying the git-ignored files a project lists in
+`.worktreeinclude`; the pool never runs a command the trust record has not
+covered, and an untrusted manifest only costs the worktree its setup.
 
 ## Links
 

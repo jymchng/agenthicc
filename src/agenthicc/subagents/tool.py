@@ -307,8 +307,9 @@ def make_spawn_subagents_tool(
         Correlation identifiers used for provider conversation continuity and
         usage-ledger records.  They do not merge worker message histories.
     timeout_s (returned tool argument):
-        Wall-clock timeout in seconds for each worker in one invocation.
-        Defaults to one hour and may be overridden by the parent model.
+        Optional wall-clock timeout in seconds for each worker in one
+        invocation. Omitted, each worker runs under its own role's
+        ``max_turn_time_s``; given, it applies to every worker of the call.
     approval_svc:
         The parent session's approval service. Worker approvals use the
         inherited mode and are attributed to the requesting worker.
@@ -329,12 +330,17 @@ def make_spawn_subagents_tool(
         SubagentTask,
         _validate_timeout_s,
         _worker_context_window,
+        _worker_memory_tokens,
         _worker_effort,
         _worker_model,
     )
     from agenthicc.config import SubagentSettings
-    from agenthicc.subagents.governance import resolve_depth_tier, validate_depth_tiers
-    from agenthicc.subagents.types import DEFAULT_REGISTRY, DEFAULT_SUBAGENT_TIMEOUT_S
+    from agenthicc.subagents.governance import (
+        depth_limit_message,
+        resolve_depth_tier,
+        validate_depth_tiers,
+    )
+    from agenthicc.subagents.types import DEFAULT_REGISTRY
     from agenthicc.tools.capabilities import get_tool_capabilities, tool_read
 
     _registry = registry if registry is not None else DEFAULT_REGISTRY
@@ -416,7 +422,7 @@ def make_spawn_subagents_tool(
     async def spawn_subagents(
         tasks: list[_SpawnTaskInput],
         max_concurrent: int = default_max_concurrent,
-        timeout_s: float = DEFAULT_SUBAGENT_TIMEOUT_S,
+        timeout_s: float | None = None,
         model: str | None = None,
         effort: str | None = None,
     ) -> dict[str, object]:
@@ -440,8 +446,9 @@ def make_spawn_subagents_tool(
                    - model (str, optional): Model for this task; operator-enabled only.
                    - effort (str, optional): Reasoning effort for this task; operator-enabled only.
             max_concurrent: Maximum number of subagents running at once; it must not exceed the configured pool limit.
-            timeout_s: Maximum wall-clock seconds for each worker in this call
-                       (default 3600, or one hour).
+            timeout_s: Optional maximum wall-clock seconds for each worker in this
+                       call. Omit it and each worker runs under its own role's
+                       limit (shorter for writers, one hour for the rest).
             model: Optional model override; available only when the operator enables it.
             effort: Optional reasoning-effort override; available only when enabled.
         """
@@ -449,10 +456,7 @@ def make_spawn_subagents_tool(
             return {
                 "ok": False,
                 "status": "refused",
-                "error": (
-                    f"Subagent depth limit exceeded: current depth {pool_depth}, limit "
-                    f"{_settings.max_depth}. Increase subagents.max_depth to allow nested pools."
-                ),
+                "error": depth_limit_message(pool_depth, _settings.max_depth),
                 "depth": pool_depth,
                 "parent_pool_id": parent_pool_id,
             }
@@ -472,7 +476,7 @@ def make_spawn_subagents_tool(
             "max_active_pools": _settings.max_active_pools,
         }
         try:
-            effective_timeout_s = _validate_timeout_s(timeout_s)
+            effective_timeout_s = None if timeout_s is None else _validate_timeout_s(timeout_s)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -763,12 +767,11 @@ def make_spawn_subagents_tool(
                 task_model=None,
             )
             context_window = _worker_context_window(worker_model, execution_settings)
-            requested_context = (
-                spec.context
-                if spec.context is not None
-                else _settings.default_context
-                if _settings.default_context is not None
-                else 8_000
+            memory_tokens = _worker_memory_tokens(
+                spec,
+                default_context=_settings.default_context,
+                context_window=context_window,
+                execution_settings=execution_settings,
             )
             tier = resolve_depth_tier(_settings, pool_depth, agent_type)
             surface = _surface(agent_type, spawn_selection)
@@ -782,7 +785,7 @@ def make_spawn_subagents_tool(
                     task_effort=None,
                     provider_options=provider_options or {},
                 ),
-                "context": min(max(1, requested_context), context_window),
+                "context": memory_tokens,
                 "context_window": context_window,
                 "output_schema": spec.output_schema,
                 "tools": sorted(map(tool_name, tools)),

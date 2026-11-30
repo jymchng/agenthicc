@@ -303,7 +303,7 @@ live under `[subagents]`:
 [subagents]
 default_model = ""          # empty inherits the parent; may name a model or provider profile
 default_effort = ""         # empty inherits the parent's provider effort
-# default_context = 16000   # worker memory budget in tokens; omitted keeps 8000
+# default_context = 16000   # worker memory budget in tokens; omitted uses the model's usable window
 # allowed_models = ["model-id", "openai/other-model"]
 allow_call_overrides = false # expose model/effort tool overrides only when true
 # provider_profiles = ["cheap-openai"] # saved [providers.*] a task may run its worker on
@@ -318,6 +318,8 @@ stop_grace_s = 5.0          # cleanup grace for cancelled workers
 collect_wait_max_s = 60.0   # cap for collect_subagent_results(wait=true), at most 3600
 spawn_mode = "background"   # background | foreground
 isolation = "auto"          # auto | worktree | shared: give each file-changing worker its own git worktree
+worktree_bootstrap = true   # prepare those worktrees from .worktreeinclude and the trusted
+                            # setup steps of .agenthicc/environment.toml; false = bare checkout
 # on_clarification = "queue" # backgrounded worker questions: queue | fail;
                             # unset: queue in the TUI, fail when headless/background
 

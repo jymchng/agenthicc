@@ -260,7 +260,10 @@ def build_commented_config_template() -> str:
     _section(lines, "subagents")
     _field(lines, "default_model", "", "empty inherits the parent model")
     _field(lines, "default_effort", "", "empty inherits provider effort")
-    _comment(lines, "default_context = 16000  # worker memory budget in tokens")
+    _comment(
+        lines,
+        "default_context = 16000  # worker memory in tokens; omitted: the model's usable window",
+    )
     _comment(lines, 'allowed_models = ["model-id", "openai/other-model"]')
     _field(lines, "allow_call_overrides", False)
     _comment(lines, 'provider_profiles = ["cheap-openai"]  # saved [providers.*] a task may name')

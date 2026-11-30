@@ -625,5 +625,27 @@ async def test_the_pool_cuts_worktrees_only_for_independent_tasks_up_front(
 
     assert set(pool._workspaces) == {"impl"}  # the dependent's tree waits for its dependency
     assert pool._deferred_worktrees == {"check"}
+    # A retry of the dependent must be isolated as its first attempt was (SUBAGENT-24).
+    assert pool._isolated_tasks == {"impl", "check"}
     await pool._release_isolation()
     assert pool._deferred_worktrees == set()
+
+
+async def test_a_retry_cuts_a_dependents_worktree_at_once_from_a_fresh_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agenthicc.tools.workspace_access import WorkspaceAccessPolicy, WorkspaceScope
+
+    pool, _, repo = _isolated_pool(tmp_path)
+    pool._isolation = None
+    pool._deferred_worktrees = set()
+    pool._isolated_tasks = {"impl", "check"}
+    pool._workspace_access = WorkspaceAccessPolicy(WorkspaceScope.create(repo))
+    check = next(task for task in pool._tasks if task.task_id == "check")
+    assert check.depends_on  # its dependency finished before the retry
+
+    await pool._prepare_isolation((check,), retry=True)
+
+    assert set(pool._workspaces) == {"check"}
+    assert pool._deferred_worktrees == set()
+    await pool._release_isolation()

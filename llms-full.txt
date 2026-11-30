@@ -56,7 +56,10 @@ role allow-list, the parent's capability gate, and—when supplied—the same
 approval service and workspace policy, further narrowed by type permissions.
 Workers do not share the parent's short-term message memory. The default
 `subagents.max_depth = 1` withholds delegation; a type can delegate only when
-explicitly permitted and below the configured depth limit. Pools have finite
+explicitly permitted and below the configured depth limit. Each worker's system
+prompt states its depth, the nesting levels it has left and whether
+`spawn_subagents` is available to it; a refusal at the limit reports
+`Remaining nesting levels: 0`. Pools have finite
 task, concurrency, process-wide active-pool, and worker-count
 ceilings, but no turn, tool-call, time or cost limit; they carry bounded ancestry for cycle refusal and report depth and
 parent-pool identity. Empty provider finals receive one bounded finalisation
@@ -80,8 +83,10 @@ description while the JSON-schema enum contains the same registered names.
 `DEFAULT_REGISTRY` remains a deprecated compatibility path, and changes made
 after session construction are not visible to that session.
 
-Its `timeout_s` argument is a finite wall-clock deadline in seconds for each
-worker and defaults to `DEFAULT_SUBAGENT_TIMEOUT_S` (`3600`, one hour). A
+Its optional `timeout_s` argument is a finite wall-clock deadline in seconds
+for each worker of the call. Omitted, each worker runs under its role's own
+`SubagentTypeSpec.max_turn_time_s` (`DEFAULT_SUBAGENT_TIMEOUT_S`, `3600`, for a
+role that declares none). A
 timed-out or otherwise failed worker is represented in the aggregate; a pool
 with any failure is not placed in the resume cache. Complete cache keys include
 role, task, context, inherited parent policy, per-type permission and routing
@@ -104,8 +109,8 @@ has its transition tools refused with `subagents_pending` and
 
 ### DEFAULT_SUBAGENT_TIMEOUT_S
 
-`3600.0`, the default finite worker timeout in seconds used by
-`spawn_subagents`.
+`3600.0`, the finite worker timeout in seconds of a role that declares no
+`max_turn_time_s`.
 
 ## Structured result contracts — `agenthicc.result_contracts`
 
@@ -5331,6 +5336,7 @@ class SubagentSettings:
     spawn_mode: SpawnMode = "background"
     on_clarification: Literal["queue", "fail"] | None = None
     isolation: Literal["auto", "worktree", "shared"] = "auto"
+    worktree_bootstrap: bool = True
 
     def on_clarification_for(self, *, interactive: bool) -> Literal["queue", "fail"]: ...
     depth_limits: Mapping[int, SubagentDepthLimit]
@@ -6397,7 +6403,10 @@ cancels a worker immediately and retains completed-turn text as partial output;
 `drain` lets a running worker finish and keeps queued workers from starting.
 `stop_worker` is the user-panel abort shorthand. `retry_worker` starts another
 attempt for one failed or cancelled worker after the pool has finished; it never
-reruns successful siblings and preserves attempt history. `active_pool` returns running pools; `retryable_pool` retains the finished
+reruns successful siblings and preserves attempt history. The attempt is isolated as
+its first attempt was: a worker that ran in a git worktree is retried in a new
+worktree cut from the parent's current state, and a retry that cannot get that
+worktree raises `SubagentAdmissionError` instead of running in the shared workspace. `active_pool` returns running pools; `retryable_pool` retains the finished
 TUI pool while a failed worker can be retried. Worker transcripts are written
 under `transcript_root`, by default `<session dir>/subagents` beside the
 conversation journal.
@@ -6469,7 +6478,7 @@ class WorkerState:  # agenthicc.subagents.pool
     activity: str = ""        # current tool and target, pending approval, latest text, result
     started_at: float | None = None
     finished_at: float | None = None
-    tokens: int = 0
+    usage: PoolUsage = PoolUsage()  # completed ledger spend across attempts (SUBAGENT-26)
     dismissed: bool = False
     depth: int = 1
     parent_pool_id: str = ""
@@ -6485,6 +6494,7 @@ class SubagentPoolState:
     depth: int = 1
     parent_pool_id: str = ""
     lifecycles: tuple[WorkerLifecycle, ...] = ()
+    usage: PoolUsage = PoolUsage()  # completed ledger spend of the pool (SUBAGENT-26)
     done: int                  # property
     active: bool               # property: any worker unfinished
     def shown(self, now: float) -> tuple[WorkerState, ...]: ...
@@ -6559,10 +6569,20 @@ class PoolUsage:
     cost_usd: float = 0.0
     cost_status: Literal["authoritative", "estimated", "unavailable"] = "unavailable"
     total_tokens: int  # property: input + output
+    reported: bool     # property: a completed call is behind these numbers
+
+@dataclass(frozen=True, slots=True)
+class PoolUsageBreakdown:
+    pool: PoolUsage
+    workers: dict[str, PoolUsage]
+    def worker(self, task_id: str) -> PoolUsage: ...
 
 def worker_run_id(parent_run_id: str, pool_id: str, task_id: str) -> str: ...
 def pool_usage(ledger: UsageLedger | None, pool_id: str) -> PoolUsage: ...
 def worker_usage(ledger: UsageLedger | None, pool_id: str, task_id: str) -> PoolUsage: ...
+def pool_usage_breakdown(
+    ledger: UsageLedger | None, pool_id: str, task_ids: Iterable[str]
+) -> PoolUsageBreakdown: ...
 ```
 
 SUBAGENT-06 accounting reads the session usage ledger, never a second meter.
@@ -6577,7 +6597,21 @@ limited: there is no budget module (`BudgetError`, `PoolBudget`,
 
 ### PoolUsage
 
-Completed ledger spend for one pool or worker.
+Completed ledger spend for one pool or worker. `reported` is false when no
+completed call is behind it (no ledger, or nothing finished yet): a surface then
+shows no figure rather than zero.
+
+### PoolUsageBreakdown
+
+A pool's completed spend and each named worker's, from one ledger pass.
+
+### pool_usage_breakdown
+
+`pool_usage_breakdown(ledger, pool_id, task_ids)` returns what `pool_usage` and
+`worker_usage` return for the same ledger, in one pass. The pool publishes it on
+`SubagentPoolState.usage` and `WorkerState.usage` each time a call completes
+(SUBAGENT-26), so the subagent panel shows the pool's and each worker's tokens
+and cost; an unknown cost shows as `cost unknown`, never `$0`.
 
 ### worker_run_id
 
@@ -7223,7 +7257,8 @@ subagent result; `permissions` narrows subagent tool, capability, approval, and
 workspace access. For subagent definitions, blank `model` uses the configured
 `subagents.default_model` or parent model; `model: inherit` selects the parent
 explicitly. `effort` and `context` inherit operator defaults before provider
-effort and the legacy 8,000-token context budget, respectively.
+effort and the model's usable context window (its window less the worker's
+reply allowance and head-room), respectively.
 
 ### DefinitionError
 

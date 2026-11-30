@@ -4619,6 +4619,9 @@ class TUISession:
             self._subagents_root(),
             journal=conversation.journal if conversation is not None else None,
         )
+        # The ledger belongs to the event loop, so its figures are read here, not
+        # in the loading thread.
+        earlier = tuple(pool.with_usage(self._ctx.usage_ledger) for pool in earlier)
         overlays = self._workspace.overlays
         if overlays.active and not isinstance(overlays.widget, SubagentsOverlay):
             return  # an approval or another screen took the terminal meanwhile
@@ -4679,7 +4682,13 @@ class TUISession:
         return True
 
     async def _retry_subagent_async(self, pool: SubagentPool, worker_id: str) -> None:
-        result = await pool.retry_worker(worker_id)
+        from agenthicc.subagents.pool import SubagentAdmissionError
+
+        try:
+            result = await pool.retry_worker(worker_id)
+        except SubagentAdmissionError as exc:
+            self._ctx.app_state.conversation.notify_transient(f"Cannot retry: {exc}")
+            return
         if result is None:
             self._ctx.app_state.conversation.notify_transient(
                 "This subagent worker can no longer be retried"
