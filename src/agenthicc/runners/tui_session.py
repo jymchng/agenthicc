@@ -1222,6 +1222,7 @@ async def _build_session_context_impl(
             staged = ()
         app_state.conversation.staged_authored_sets.set(len(staged))
     app_state.conversation.model_name.set(model_label)
+    app_state.conversation.effort.set(effort_state.resolution().value)
     app_state.conversation.session_id.set(session_id)
     app_state.conversation.current_directory.set(str(Path.cwd()))
     app_state.ui.set(cfg.ui)
@@ -2027,12 +2028,34 @@ class TUISession:
         if handle is not None:
             handle.on_change = self._publish_workflow_progress
 
+    def _announce_unsaved_workflow_state(self, handle: WorkflowRunHandle) -> None:
+        """Say in the transcript that a paused run resumes from an earlier state (PRD-279).
+
+        A checkpoint write failed while the run paused, and the handle went
+        back to the last one saved. The line is durable and written once per
+        failure: the event ID carries the run and its error revision.
+        """
+        diagnostic = handle.checkpoint_diagnostic
+        if not diagnostic or handle.lifecycle != "paused":
+            return
+        self._ctx.app_state.conversation.append_event(
+            "error",
+            {
+                "message": (
+                    f"{handle.workflow_name}: {diagnostic} "
+                    f"/workflow resume {handle.run_id} continues from there."
+                )
+            },
+            event_id=f"workflow-checkpoint-unsaved:{handle.run_id}:{handle.error_revision}",
+        )
+
     def _publish_workflow_progress(self, handle: WorkflowRunHandle) -> None:
         """Mirror *handle*'s workflow, phase and lifecycle into presentation state."""
         import dataclasses as _dc
 
         from agenthicc.workflows.plugin import WorkflowRun
 
+        self._announce_unsaved_workflow_state(handle)
         app_state = self._ctx.app_state
         lifecycle = handle.lifecycle
         status = {
@@ -2824,6 +2847,16 @@ class TUISession:
             checkpoint = handle.finalize_failure(
                 context_error, kind="phase_execution", recoverable=True
             )
+            # PRD-274: a runner that returns FAILED wrote nothing to the transcript.
+            # Say why it stopped, durably, as the raised path does.
+            self._ctx.app_state.conversation.append_event(
+                "error",
+                {"message": self._workflow_stop_message(handle, context_error, checkpoint)},
+                event_id=(
+                    f"workflow-stop:{handle.run_id}:"
+                    f"{checkpoint.revision if checkpoint is not None else 'failed'}"
+                ),
+            )
             if checkpoint is not None:
                 if workflow_run is not None:
                     import dataclasses as _dc
@@ -2865,11 +2898,36 @@ class TUISession:
         self._release_workflow_claim(handle)
 
     @staticmethod
+    def _workflow_stop_message(
+        handle: WorkflowRunHandle, reason: str, checkpoint: object | None
+    ) -> str:
+        """Why a workflow stopped without raising, and how to continue (PRD-274)."""
+        from agenthicc.background.terminals import redact_text
+
+        phase = handle.current_phase or "the current phase"
+        text = redact_text(reason, limit=600) or "the workflow returned unsuccessfully"
+        message = f"{handle.workflow_name} stopped in phase '{phase}': {text.rstrip('.')}."
+        if checkpoint is None:
+            return f"{message} The run could not be saved, so it cannot be resumed."
+        return (
+            f"{message} Run {handle.run_id[:8]} is saved. "
+            f"/workflow resume {handle.run_id} to try again."
+        )
+
+    @staticmethod
     def _workflow_pause_notice(handle: WorkflowRunHandle) -> str:
         """Build a bounded, actionable pause message without secrets."""
         model = _optional_field(handle, "failure_model")
         provider = _optional_field(handle, "failure_provider")
         status_code = _optional_field(handle, "failure_status_code")
+        # PRD-274: only a failure that came from a provider exception is described
+        # as one. A phase that gave up carries no provider, model or status.
+        if not (model or provider or status_code is not None):
+            return (
+                f"⚠ Workflow '{handle.workflow_name}' paused in phase "
+                f"'{handle.current_phase or 'the current phase'}'. Saved run {handle.run_id}; "
+                f"see the transcript for the reason, then use /workflow resume {handle.run_id}."
+            )
         if _optional_field(handle, "failure_retryable") is False:
             subject = "non-retryable provider error"
             details = ""
@@ -3024,9 +3082,10 @@ class TUISession:
             checkpoint = record.checkpoint
             assert checkpoint is not None
             disposition = "interrupted" if record.interrupted else "paused"
+            unsaved = f" {record.checkpoint_diagnostic}" if record.checkpoint_diagnostic else ""
             self._ctx.app_state.conversation.notification.set(
                 f"Workflow '{checkpoint.workflow_name}' is {disposition} at "
-                f"{checkpoint.current_phase or 'its saved state'}. "
+                f"{checkpoint.current_phase or 'its saved state'}.{unsaved} "
                 f"Use /workflow resume {record.run_id} to continue."
             )
         except Exception as exc:  # noqa: BLE001
@@ -4067,6 +4126,7 @@ class TUISession:
         ui = ctx.cfg.ui
         provider = ctx.cfg.execution.provider
         if ui.banner != "off":
+            from agenthicc.effort import effort_indicator
             from agenthicc.tui.welcome import WelcomeInfo, print_welcome
 
             print_welcome(
@@ -4074,6 +4134,7 @@ class TUISession:
                 WelcomeInfo(
                     version=report.version,
                     model=short_model(ctx.model_label, default_provider=provider),
+                    effort=effort_indicator(ctx.effort.resolution().value),
                     provider=provider,
                     mode=ctx.app_state.active_mode().name,
                     directory=Path(os.getcwd()),
@@ -4365,7 +4426,9 @@ class TUISession:
         """
         ctx = self._ctx
         ctx.effort.session = value
-        ctx.cfg.execution = replace(ctx.cfg.execution, effort=ctx.effort.resolution().value)
+        resolved = ctx.effort.resolution().value
+        ctx.cfg.execution = replace(ctx.cfg.execution, effort=resolved)
+        ctx.app_state.conversation.effort.set(resolved)
 
     def _apply_pending_model(self) -> None:
         """A model chosen during the turn applies once the turn has ended."""

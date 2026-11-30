@@ -618,9 +618,12 @@ class TestWorkerNoticeScope:
         try:
             self._pool(journal, 1)
             assert journal.recover_interrupted_subagent_pools() == ["pool-1"]
+            # A pool a restart interrupted is one notice for the pool (PRD-279).
             (interrupted,) = JournalNoticeSource(journal, PoolContinuationRegistry()).claim()
+            assert interrupted.message_id == "subagent-pool-interrupted:pool-1"
             assert "was interrupted when the session stopped" in interrupted.text
-            assert interrupted.summary.startswith("Subagent interrupted")
+            assert "Did not finish: explorer #1." in interrupted.text
+            assert interrupted.summary.startswith("Subagent pool interrupted")
 
             TestBackgroundWorkerDelivery._background_pool(journal, "pool-2", 1)
             journal.subagent_pool_cancelled(pool_id="pool-2")

@@ -81,6 +81,8 @@ class WelcomeInfo:
     directory: Path
     home: Path
     branch: str = ""
+    #: The reasoning effort to show beside the model (PRD-278); empty shows nothing.
+    effort: str = ""
     #: The user upgraded: point at ``/release-notes``.
     whats_new: bool = False
     #: Show the mascot and the tagline (the first run, or ``banner = "full"``).
@@ -130,6 +132,11 @@ def _model_line(info: WelcomeInfo) -> Text:
     sep = f" {glyphs().sep} "
     line = Text()
     line.append(info.model)
+    if info.effort:
+        from agenthicc.effort import effort_is_costly
+
+        line.append(sep, style("muted"))
+        line.append(info.effort, style("warning" if effort_is_costly(info.effort) else "muted"))
     line.append(sep, style("muted"))
     line.append(info.provider, style("muted"))
     line.append(sep, style("muted"))

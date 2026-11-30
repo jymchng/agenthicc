@@ -9,95 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added — editable phase plans (PRD-272)
+### Fixed — resuming a workflow no longer loses or repeats work silently (PRD-279)
 
-- **The design is a phase plan.** The design phase builds it with `add_phase`, `update_phase`,
-  `remove_phase`, `set_transition`, `remove_transition` and `show_phase_plan`, and ends with
-  `finalize_design(summary, workflow_name)` (it was `finalize_design(design, workflow_name)`).
-  Every edit commits a receipt; the plan is on the run's context, so it is checkpointed and an
-  interrupted design resumes with the agreed phases. `finalize_design` is refused, naming each
-  defect, while the plan has an unknown transition target, no start phase, an unreachable phase or
-  no ending phase.
-- **The plan names the files and is checked against the code.** The finished design lists
-  `phases/<name>.py` for each phase. Validation compares the plugin's phases, order,
-  `next`/`on_reject`/`on_error` edges, `agent_type`, `mode_override` and `max_turns` with the plan,
-  and checks that a phase designed with a gate defines `gate(runner, ctx)`, and reports each difference as a warning naming
-  the phase (`plan` category). `validate_workflow_cache_contract()` runs the same comparison. A
-  checkpoint written after the design phase without a plan is refused on restore.
-- **An opt-in editable work plan for generated workflows.** `agenthicc.workflows.phase_plan`
-  offers `WorkPlan` and `make_work_plan_tools` (`append_unit`, `insert_unit`, `postpone_unit`,
-  `bring_forward_unit`, `skip_unit`, `delete_unit`) with stable ids, receipts, logical deletion and
-  bounded sizes. `create_workflow` teaches it through the new `describe_work_plan_helper()` tool.
-  No tool lets a running workflow define a prompt, a tool or a capability. `goal_flow` is unchanged.
-- Not included: opening a published workflow's plan to change one phase.
+- **Every built-in workflow is resumed by the recovery gate.** `nox -s workflow_recovery` now
+  starts each built-in with a scripted model, stops it after its first phase, and resumes it from
+  the checkpoint on disk. A new built-in is picked up from the registry.
+- **`parallel_code_plan` can be resumed.** Its checkpoint was written as a plain `code_plan`
+  context: a resume in the first phase raised `TypeError`, and a later one was refused with
+  `checkpoint_phase_mismatch`. A workflow's own codec now encodes a context that subclasses a
+  framework context, and each boundary checkpoint names the phase a resume enters.
+- **A failed checkpoint write no longer ends the run.** The write is tried once more. If it still
+  fails, the run pauses on the last checkpoint that was saved, and the transcript says which phase
+  and time `/workflow resume` continues from. Only a run with no checkpoint at all fails.
+- **A terminal left running by an earlier process is announced with what became of it.** If its
+  process is still running, the agent is given its pid and may stop it with `stop_terminal`, which
+  signals it only while it is provably the process that terminal started. If it is gone, the agent
+  gets the last recorded output. Nothing is stopped at resume, and an orphan stays news until the
+  agent has been told, however many restarts that takes.
+- **An interrupted subagent pool is announced once, as a pool.** The notice names the workers
+  that finished and those that did not. Nothing is run again; a phase that owned the pool cannot
+  transition until it has collected it, and the refusal says the pool was interrupted.
+- **Counters that must survive a resume.** `WorkflowRunHandle.phase_counter()` and
+  `set_phase_counter()` keep a counter of the current phase in the checkpoint.
+- **The guide says what a resume restores**, restarts and does not restore.
 
-### Changed — create_workflow validation has one mode, and it advises (PRD-276)
+### Added — the reasoning effort beside the model (PRD-278)
 
-- **No strictness switch.** `validate_workflow_file` lost its `strict_cache_contract` parameter.
-  Every check always runs: checkpoint topology, error recovery, phase lifecycle, transition tools,
-  prompt cache, capabilities, optional integrations, question policy, phase metadata and the
-  PRD-271 layout checks.
-- **Findings are warnings.** The report's `result` is `PASS`, `WARNING` or `FAIL`, and a warning no
-  longer blocks `approve_workflow`. The validating agent reads the warnings and decides.
-- **Only an unloadable package fails**, and `errors` holds only those findings: no `runner.py`, a
-  syntax error, a symlink or a path outside the project, an import that raises, no plugin of the
-  approved name, a runner the smoke run cannot construct, or a custom runner whose checkpoint
-  codec does not round-trip its context.
-- **Accepted warnings are recorded.** The publication receipt carries `accepted_warnings`, and the
-  summary phase lists each one for the user.
+- **An effort indicator.** The status line, the welcome banner and the screen-reader status
+  show the session's resolved reasoning effort after the model (`opus-4.8 · high`) when one is
+  in force. It is hidden when the effort is unset or `none`, uses the warning tone for `xhigh`
+  and `max`, and updates as soon as `/effort` changes it.
 
-### Changed — create_workflow authors one module per phase (PRD-271)
+### Fixed — a workflow that gives up now says why (PRD-274)
 
-- **The instructions ask for a package, not one large `runner.py`.** The design and generation
-  prompts state the layout: `runner.py` stays the entry point and holds the plugin class, the
-  `PhaseSpec`s and the runner class with `run()`, `resume()` and the dispatch loop; `state.py`
-  holds the state enum, the context and the checkpoint codec; `contract.py` holds
-  `CACHE_CONTRACT`; and each phase is a module `phases/<phase>.py` exporting `PROMPT`,
-  `make_tools(event, data)`, `run(runner, ctx, memory)` and an optional `gate(runner, ctx)`.
-  They used to say "write the workflow's own runner inside the same file".
-- **Generation writes whole modules.** The prompt no longer prescribes `write_file` for the first
-  `runner.py` chunk and `append_file` for each following chunk of 60 to 80 lines. It asks for one
-  `write_file` call per module, `runner.py` last, so an interrupted generation leaves whole
-  modules on disk.
-- **`show_workflow_template()` returns the package.** Its result has `files` (path to source, seven
-  files) and `write_order` in place of one 623-line `source`. `describe_runner_pattern()` returns
-  the layout as `package_layout` and `phase_module_interface`, and lists `CodePlanRunner` under
-  `api_references` instead of offering two large built-in runners as `reference_implementations`.
-- **Validation checks the layout, and only warns.** Every validation reports a `layout` category
-  that is `pass` or `warning`, never `fail`. The warnings name a declared phase with no module of
-  its own, phase prompts, transition-tool factories and gates left in `runner.py`, `runner.py`
-  over 600 lines, and any file over 800 with its largest definitions. There is one mode and no
-  setting for it. A layout finding cannot fail a report, override an approval or block
-  publication; `runner.py` is still required, and its absence is still an error.
-- **Nothing that already works changes.** The loader, the checkpoint format and the phase
-  lifecycle are untouched. A hand-written or already-published workflow that keeps everything in
-  `runner.py` loads, runs and validates as before, with layout warnings added to its report.
-
-### Changed — create_workflow's prompts and tools agree (PRD-273)
-
-- **One definition of each phase prompt.** `create_workflow/prompts.py` holds every phase prompt.
-  The plugin declares each one as its phase's `system_prompt_override` and the runner sends the
-  same string. The plugin used to carry a second copy that had drifted: it told the author to call
-  `mark_generation_complete(summary, path)`, a signature the tool does not have.
-- **A prompt names the tools its phase carries, and no others.** `create_workflow/toolsets.py`
-  builds each phase's tool list, and a test compares it with the prompt for every phase.
-- **The package self-check is offered where files exist.** `validate_workflow_cache_contract()`
-  moved from the design phase, where no file exists, to the generation phase, which did not have
-  it. It takes no path now: it checks the run's own pending package, with the settings the
-  validation phase uses.
-- **Generation can revise.** New package-scoped tools `list_files()`,
-  `replace_in_file(path, old, new, replace_all=false)` and `delete_file(path)`. A repair changes the
-  part of a file that is wrong instead of rewriting the file, and an obsolete module is deleted
-  rather than published. `runner.py` cannot be deleted. Each tool is refused outside the run's
-  own package and after the run stops owning it.
-- **One runner template.** `show_workflow_template()` returns the custom-runner workflow.
-  `show_example_workflow()` returned the same 27,000 characters by default; it now returns only
-  the declarative fallback and takes no `style` argument.
-- **agenthicc's documentation and source tools can be called while authoring.** The design and
-  generation prompts named `inspect_agenthicc_source()` and its four siblings, but an authoring
-  turn offers only the tools in its list and they were not in it. They are now.
-- **The session tools are selected by name.** `make_session_tools(snapshot)` replaces a
-  `[-2:]` slice of the inspection list; `make_inspection_tools()` takes no argument.
+- **A durable stop message.** When a workflow's runner returns a failed state (for example a
+  phase used all its attempts without its transition tool being called), the transcript now ends
+  with an error row naming the workflow, the phase, the reason and the resume command. It used to
+  end with the agent's own text and a two-second notice.
+- **A truthful pause notice.** It no longer says "non-retryable provider error … fix the
+  provider/model configuration" when no provider error occurred.
+- **Visible retries.** `goal_flow` shows each retried attempt (`⟳ implement: attempt 3 of 5; …`).
 
 ### Removed — code no session could reach (ARCH-01)
 

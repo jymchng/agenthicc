@@ -28,16 +28,21 @@ if TYPE_CHECKING:
 __all__ = [
     "CHECKPOINT_SCHEMA_VERSION",
     "CheckpointValidationError",
+    "MAX_PHASE_COUNTERS",
     "WorkflowCheckpointTopology",
     "WorkflowCheckpoint",
     "context_from_payload",
     "context_to_payload",
     "resolve_workflow_checkpoint_topology",
     "topology_from_phase_specs",
+    "validate_phase_counter",
     "workflow_fingerprint",
 ]
 
 CHECKPOINT_SCHEMA_VERSION = 2
+#: How many in-phase counters one checkpoint may carry (``phase_progress``).
+MAX_PHASE_COUNTERS = 32
+_MAX_PHASE_COUNTER_NAME = 64
 
 
 class CheckpointValidationError(ValueError):
@@ -228,6 +233,16 @@ def _checkpoint_timestamp(value: object, *, field_name: str, default: float) -> 
     return timestamp
 
 
+def validate_phase_counter(name: object, value: object) -> None:
+    """Reject a ``phase_progress`` entry that is not a short name and a count."""
+    if not isinstance(name, str) or not name.strip() or len(name) > _MAX_PHASE_COUNTER_NAME:
+        raise CheckpointValidationError(
+            f"a phase counter name must be 1 to {_MAX_PHASE_COUNTER_NAME} characters"
+        )
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise CheckpointValidationError(f"phase counter {name!r} must be a non-negative integer")
+
+
 def _encode(value: object) -> object:
     """Convert supported context values into JSON-compatible data."""
     from agenthicc.workflows.create_workflow.authoring import AuthoringLease, PackageManifest
@@ -293,19 +308,25 @@ def context_to_payload(
     from agenthicc.workflows.create_workflow.state import CreateWorkflowContext, PhaseArtifact
     from agenthicc.workflows.plugin import WorkflowContext
 
-    if isinstance(context, WorkflowContext):
+    # The framework encodes exactly its own three context types. Any other
+    # type, a subclass of one of them included, belongs to the workflow's
+    # codec first: encoding a subclass as its base would restore the base and
+    # drop the fields the runner resumes from (PRD-279).
+    framework_encoded = type(context) in (WorkflowContext, CodePlanContext, CreateWorkflowContext)
+    custom_fields = (
+        workflow.checkpoint_context_to_payload(context)
+        if workflow is not None and not framework_encoded
+        else None
+    )
+    result: dict[str, object]
+    if isinstance(custom_fields, dict):
+        result = {"kind": "CustomContext", "fields": _encode(custom_fields)}
+    elif isinstance(context, WorkflowContext):
         result = {"kind": "WorkflowContext", "fields": _encode(context)}
     elif isinstance(context, CodePlanContext):
         result = {"kind": "CodePlanContext", "fields": _encode(context)}
     elif isinstance(context, CreateWorkflowContext):
         result = {"kind": "CreateWorkflowContext", "fields": _encode(context)}
-    elif workflow is not None:
-        custom_fields = workflow.checkpoint_context_to_payload(context)
-        result = (
-            {"kind": "CustomContext", "fields": _encode(custom_fields)}
-            if isinstance(custom_fields, dict)
-            else {}
-        )
     else:
         result = {}
     if result:
@@ -692,6 +713,9 @@ class WorkflowCheckpoint:
     topology_fingerprint: str = ""
     topology_profile: str = ""
     topology_phase_names: tuple[str, ...] = ()
+    # Counters of the current phase that a resume must not restart (PRD-279).
+    # They belong to ``current_phase`` only; entering another phase clears them.
+    phase_progress: dict[str, int] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
     # ``updated_at`` is the durable activity clock used when selecting the
     # latest recoverable run.
@@ -750,6 +774,10 @@ class WorkflowCheckpoint:
         }
         if self.phase_invocation:
             payload["phase_invocation"] = self.phase_invocation
+        # Written only when a runner recorded a counter, so a checkpoint
+        # without one keeps the bytes, and the hash, it always had.
+        if self.phase_progress:
+            payload["phase_progress"] = dict(self.phase_progress)
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         payload["content_hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         return payload
@@ -983,6 +1011,15 @@ class WorkflowCheckpoint:
         phase_invocation = raw.get("phase_invocation", "")
         if not isinstance(phase_invocation, str):
             raise CheckpointValidationError("phase_invocation must be a string")
+        phase_progress_raw = raw.get("phase_progress", {})
+        if not isinstance(phase_progress_raw, dict) or len(phase_progress_raw) > MAX_PHASE_COUNTERS:
+            raise CheckpointValidationError(
+                f"phase_progress must be an object of at most {MAX_PHASE_COUNTERS} counters"
+            )
+        phase_progress: dict[str, int] = {}
+        for counter_name, counter_value in phase_progress_raw.items():
+            validate_phase_counter(counter_name, counter_value)
+            phase_progress[counter_name] = counter_value
         created_at = _checkpoint_timestamp(
             raw.get("created_at"), field_name="created_at", default=time.time()
         )
@@ -1037,6 +1074,7 @@ class WorkflowCheckpoint:
             topology_fingerprint=topology_fingerprint,
             topology_profile=topology_profile,
             topology_phase_names=topology_phase_names,
+            phase_progress=phase_progress,
             created_at=created_at,
             updated_at=updated_at,
         )

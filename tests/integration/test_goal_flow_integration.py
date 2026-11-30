@@ -40,6 +40,9 @@ async def test_goal_flow_saves_checkpoint_after_each_verified_goal(tmp_path: Pat
         ctx = SimpleNamespace(
             app_state=AppState.create(),
             processor=SimpleNamespace(),
+            conv_store=None,
+            params=None,
+            approval_svc=None,
             agent_runner=SimpleNamespace(),
             cfg=AgenthiccConfig(),
             workflow_handle=handle,
@@ -128,6 +131,7 @@ async def test_dynamic_goal_mutations_preserve_identity_and_schedule_pending_wor
             session_memory=conversation.memory,
             params=None,
             conv_store=app.conversation,
+            approval_svc=None,
         )
         runner = GoalFlowRunner(ctx, None)
         mutation_results: list[dict[str, object]] = []
@@ -229,6 +233,7 @@ async def test_dynamic_goal_mutation_survives_failure_checkpoint_and_rehydration
             session_memory=conversation.memory,
             params=None,
             conv_store=app.conversation,
+            approval_svc=None,
         )
         runner = GoalFlowRunner(config, None)
         from agenthicc.workflows.goal_flow.runner import GoalContext
@@ -311,6 +316,7 @@ async def test_active_phase_control_rehydrates_and_finalizes_after_provider_fail
             session_memory=conversation.memory,
             params=None,
             conv_store=app.conversation,
+            approval_svc=None,
         )
         runner = GoalFlowRunner(config, None)
         from agenthicc.workflows.goal_flow.runner import GoalContext

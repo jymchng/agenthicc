@@ -30,6 +30,13 @@ from typing import TYPE_CHECKING, Awaitable, Literal, cast
 
 from agenthicc.tools.base import ToolLike
 from agenthicc.workflows.code_plan.runner import CodePlanRunner
+from agenthicc.workflows.phase_attempts import (
+    DEFAULT_PHASE_ATTEMPTS,
+    ExhaustionChoice,
+    PhaseAttempts,
+    ask_before_giving_up,
+    bounded_phase_attempts,
+)
 from agenthicc.workflows.plugin import PhaseSpec, WorkflowParams, WorkflowPlugin
 
 # Cache-contract boundary: the inherited ``run_phase`` calls
@@ -47,7 +54,7 @@ log = logging.getLogger(__name__)
 #: Bounded tool-wait ceiling per phase invocation — never loop forever waiting
 #: for a transition tool call. Goal verification itself retries without a
 #: ceiling across phase invocations, but each invocation is still bounded.
-_MAX_ATTEMPTS = 5
+_MAX_CONTINUES = 3
 
 # Goal text and list limits protect checkpoint size and provider prompt
 # construction.  They are configurable through GoalFlowParams; these defaults
@@ -453,6 +460,15 @@ class GoalContext:
             f"{index + 1}. [phase_id={record.goal_id}] [{record.status.value}] {record.text}"
             for index, record in enumerate(self.goal_records)
         )
+
+    def goal_progress_text(self) -> str:
+        """How far the run got, in one line: ``goals: 3 verified, 1 active, 2 pending``."""
+        if not self.goal_records:
+            return "goals: none decided yet"
+        counts: dict[str, int] = {}
+        for record in self.goal_records:
+            counts[record.status.value] = counts.get(record.status.value, 0) + 1
+        return "goals: " + ", ".join(f"{count} {status}" for status, count in counts.items())
 
     def _sync_legacy_views(self) -> None:
         """Update old index-aligned fields from canonical stable records."""
@@ -959,6 +975,8 @@ class GoalFlowRunner(CodePlanRunner):
         """Initialize the runner and serialize goal-list mutations per owner."""
         super().__init__(config, mode_manager)
         self._goal_mutation_lock = asyncio.Lock()
+        # PRD-275: "keep trying" answers given for one goal and phase in this run.
+        self._continues: dict[str, int] = {}
 
     def _goal_limits(self) -> tuple[int, int]:
         """Return configured ``(max_goals, max_text_chars)`` safety limits."""
@@ -1819,16 +1837,68 @@ class GoalFlowRunner(CodePlanRunner):
                 f"completing goal {index + 1}"
             )
 
+    def _phase_attempts(self, phase: str, expected_tool: str) -> PhaseAttempts:
+        """The attempt budget for one visit to *phase* (PRD-275)."""
+        params = self._cfg.params
+        return PhaseAttempts(
+            phase,
+            expected_tool,
+            self._cfg.conv_store,
+            idle_limit=bounded_phase_attempts(
+                params.max_phase_attempts
+                if isinstance(params, GoalFlowParams)
+                else DEFAULT_PHASE_ATTEMPTS
+            ),
+        )
+
+    async def _give_up(self, ctx: GoalContext, attempts: PhaseAttempts) -> GoalState:
+        """A phase used its attempts: ask the person when one is there, else fail (PRD-275).
+
+        "Keep trying" re-enters the same phase with a fresh budget, at most
+        ``_MAX_CONTINUES`` times for one goal and phase.  "Skip this goal" uses
+        the existing skip control.  Anything else pauses the run with the reason.
+        """
+        reason = attempts.reason()
+        record = ctx.active_record()
+        skippable = record is not None and ctx.state in {
+            GoalState.IMPLEMENT_GOAL,
+            GoalState.VERIFY_GOAL,
+        }
+        key = f"{ctx.state.name}:{record.goal_id if record is not None else ''}"
+        choice: ExhaustionChoice = "stop"
+        if self._continues.get(key, 0) < _MAX_CONTINUES:
+            choice = await ask_before_giving_up(
+                self._cfg.approval_svc,
+                workflow="goal_flow",
+                reason=f"{reason} ({ctx.goal_progress_text()})",
+                can_skip=skippable,
+            )
+        if choice == "continue":
+            self._continues[key] = self._continues.get(key, 0) + 1
+            return ctx.state
+        if choice == "skip" and record is not None:
+            result = await self._control_phase(
+                ctx, "skip", record.goal_id, "Skipped by the user after the phase gave up."
+            )
+            if result.get("ok") is True:
+                next_state = await self._finalize_active_control(ctx)
+                if next_state is not None:
+                    return next_state
+        ctx.fail_reason = f"{reason}; {ctx.goal_progress_text()}"
+        return GoalState.FAILED
+
     # ------------------------------------------------------------- state steps
     async def _clarify(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
         """Loop until complete_clarification fires; return DECIDE_GOALS or FAILED."""
         self._active_phase_name = "clarify"
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        attempts = self._phase_attempts("clarify", "complete_clarification")
+        while attempts.open:
+            first = attempts.begin()
             event: asyncio.Event = asyncio.Event()
             data: dict[str, str] = {}
             await self.run_phase(
                 intent=ctx.intent,
-                text=ctx.intent if attempt == 1 else "Call complete_clarification(notes) now.",
+                text=ctx.intent if first else attempts.reminder("complete_clarification(notes)"),
                 stable_system_prompt=CACHE_CONTRACT,
                 system_prompt=(
                     "You are in the CLARIFY phase of goal_flow. Ask as many focused "
@@ -1847,21 +1917,22 @@ class GoalFlowRunner(CodePlanRunner):
                 ctx.clarification_notes = data["notes"]
                 return GoalState.DECIDE_GOALS
 
-        ctx.fail_reason = "clarify phase never called complete_clarification()"
-        return GoalState.FAILED
+        return await self._give_up(ctx, attempts)
 
     async def _decide_goals(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
         """Loop until finalize_goals fires; return IMPLEMENT_GOAL or FAILED."""
         self._active_phase_name = "decide_goals"
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        attempts = self._phase_attempts("decide-goals", "finalize_goals")
+        while attempts.open:
+            first = attempts.begin()
             event: asyncio.Event = asyncio.Event()
             data: dict[str, list[str]] = {}
             await self.run_phase(
                 intent=ctx.intent,
                 text=(
                     f"Clarification notes:\n{ctx.clarification_notes}"
-                    if attempt == 1
-                    else "Call finalize_goals(goals) now."
+                    if first
+                    else attempts.reminder("finalize_goals(goals)")
                 ),
                 stable_system_prompt=CACHE_CONTRACT,
                 system_prompt=(
@@ -1879,8 +1950,7 @@ class GoalFlowRunner(CodePlanRunner):
                 ctx.initialize_goals(data["goals"])
                 return GoalState.IMPLEMENT_GOAL
 
-        ctx.fail_reason = "decide-goals phase never called finalize_goals()"
-        return GoalState.FAILED
+        return await self._give_up(ctx, attempts)
 
     async def _implement_goal(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
         """Loop until goal_implemented fires; return VERIFY_GOAL or FAILED."""
@@ -1895,7 +1965,9 @@ class GoalFlowRunner(CodePlanRunner):
         record.status = GoalStatus.ACTIVE
         ctx._sync_legacy_views()
         idx = ctx.goal_records.index(record)
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        attempts = self._phase_attempts("implement", "goal_implemented")
+        while attempts.open:
+            first = attempts.begin()
             event: asyncio.Event = asyncio.Event()
             data: dict[str, object] = {}
             current_goal = record.text
@@ -1920,8 +1992,8 @@ class GoalFlowRunner(CodePlanRunner):
                     f"Goal #{idx + 1} of {len(ctx.goals)}:\n{current_goal}\n\n"
                     f"Prior attempts for this goal: {record.attempts}\n\n"
                     f"Current ordered goal list:\n{ctx.goal_list_text()}"
-                    if attempt == 1
-                    else "Call goal_implemented(summary, files) now."
+                    if first
+                    else attempts.reminder("goal_implemented(summary, files)")
                 ),
                 stable_system_prompt=CACHE_CONTRACT,
                 system_prompt=(
@@ -1962,8 +2034,7 @@ class GoalFlowRunner(CodePlanRunner):
                 ctx._sync_legacy_views()
                 return GoalState.VERIFY_GOAL
 
-        ctx.fail_reason = "implement phase never called goal_implemented()"
-        return GoalState.FAILED
+        return await self._give_up(ctx, attempts)
 
     async def _verify_goal(self, ctx: GoalContext, memory: "ShortTermMemory") -> GoalState:
         """Loop until verify_goal fires; branch to next goal, retry, or FAILED."""
@@ -1976,7 +2047,9 @@ class GoalFlowRunner(CodePlanRunner):
             ctx.fail_reason = "verify phase has no active goal"
             return GoalState.FAILED
         idx = ctx.goal_records.index(record)
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        attempts = self._phase_attempts("verify", "verify_goal")
+        while attempts.open:
+            first = attempts.begin()
             event: asyncio.Event = asyncio.Event()
             data: dict[str, object] = {}
             current_goal = record.text
@@ -2001,8 +2074,8 @@ class GoalFlowRunner(CodePlanRunner):
                     f"Goal #{idx + 1} of {len(ctx.goals)}:\n{current_goal}\n\n"
                     f"Implementation summary:\n{record.implementation_summary}\n\n"
                     f"Current ordered goal list:\n{ctx.goal_list_text()}"
-                    if attempt == 1
-                    else "Call verify_goal(satisfied, evidence) now."
+                    if first
+                    else attempts.reminder("verify_goal(satisfied, evidence)")
                 ),
                 stable_system_prompt=CACHE_CONTRACT,
                 system_prompt=(
@@ -2050,8 +2123,7 @@ class GoalFlowRunner(CodePlanRunner):
                 self._checkpoint_completed_goal(ctx, record.goal_id, next_state)
                 return next_state
 
-        ctx.fail_reason = "verify phase never called verify_goal()"
-        return GoalState.FAILED
+        return await self._give_up(ctx, attempts)
 
     async def _summarize(
         self,
@@ -2063,7 +2135,9 @@ class GoalFlowRunner(CodePlanRunner):
         if any(record.status.is_unresolved for record in ctx.goal_records):
             ctx.fail_reason = "summarize phase reached with pending, postponed, or active goals"
             return GoalState.FAILED
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        attempts = self._phase_attempts("summarize", "complete_workflow")
+        while attempts.open:
+            first = attempts.begin()
             event: asyncio.Event = asyncio.Event()
             data: dict[str, object] = {}
             goals_block = "\n".join(
@@ -2076,8 +2150,8 @@ class GoalFlowRunner(CodePlanRunner):
                 text=(
                     f"All planned phases have terminal dispositions:\n{goals_block}\n\n"
                     f"Files affected so far: {ctx.files_affected}"
-                    if attempt == 1
-                    else "Call complete_workflow(summary, files) now."
+                    if first
+                    else attempts.reminder("complete_workflow(summary, files)")
                 ),
                 stable_system_prompt=CACHE_CONTRACT,
                 system_prompt=(
@@ -2105,8 +2179,7 @@ class GoalFlowRunner(CodePlanRunner):
                     ctx.files_affected = [str(f) for f in files]
                 return GoalState.COMPLETE
 
-        ctx.fail_reason = "summarize phase never called complete_workflow()"
-        return GoalState.FAILED
+        return await self._give_up(ctx, attempts)
 
 
 @dataclasses.dataclass
@@ -2122,6 +2195,7 @@ class GoalFlowParams(WorkflowParams):
     max_goal_text_chars: int = _DEFAULT_MAX_GOAL_TEXT_CHARS
     max_phase_control_reason_chars: int = _DEFAULT_MAX_PHASE_CONTROL_REASON_CHARS
     max_phase_mutation_receipts: int = _MAX_MUTATION_RECEIPTS
+    max_phase_attempts: int = DEFAULT_PHASE_ATTEMPTS
 
     def get_phase_models(self) -> dict[str, str]:
         """Map phase name to configured model override."""
@@ -2679,4 +2753,5 @@ class GoalFlowWorkflow(WorkflowPlugin):
                 source.get("max_phase_mutation_receipts"),
                 _MAX_MUTATION_RECEIPTS,
             ),
+            max_phase_attempts=bounded_phase_attempts(source.get("max_phase_attempts")),
         )

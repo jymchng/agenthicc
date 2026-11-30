@@ -24,12 +24,16 @@ from .phase_tools import (
     make_task_graph_tools,
 )
 from agenthicc.workflows.code_plan.runner import CodePlanRunner
-from agenthicc.workflows.code_plan.state import CodePlanContext
+from agenthicc.workflows.code_plan.state import CodePlanContext, CodePlanState
 from agenthicc.workflows.base_runner import BaseWorkflowRunner
 
 if TYPE_CHECKING:
     from agenthicc.tui.runtime.mode_manager import ModeManager
     from agenthicc.workflows.config import WorkflowConfig
+
+
+#: The phases in the order the runner enters them.
+PHASE_ORDER = ("plan", "decompose", "dispatch", "collect", "integrate", "verify", "summarize")
 
 
 @dataclasses.dataclass
@@ -38,6 +42,16 @@ class ParallelCodePlanContext(CodePlanContext):
     orchestration_id: str = ""
     phase: str = "plan"
     summary: str = ""
+
+    @property
+    def current_phase(self) -> str | None:
+        """The phase a resume enters, which recovery checks against the checkpoint.
+
+        The inherited ``state`` names ``code_plan``'s phases, not this
+        workflow's, so ``phase`` is the cursor. ``None`` once the run is
+        complete: ``state`` then says so.
+        """
+        return self.phase if self.phase in PHASE_ORDER else None
 
 
 class ParallelCodePlanRunner(BaseWorkflowRunner):
@@ -330,8 +344,15 @@ class ParallelCodePlanRunner(BaseWorkflowRunner):
         self._checkpoint(ctx, "complete")
 
     def _checkpoint(self, ctx: ParallelCodePlanContext, next_phase: str) -> None:
+        """Save the boundary after a phase; the checkpoint names the phase a resume enters."""
         ctx.phase = next_phase
+        if next_phase == "complete":
+            ctx.state = CodePlanState.COMPLETE
         handle = self._cfg.workflow_handle
         if handle is not None:
             handle.attach_context(ctx)
+            if next_phase in PHASE_ORDER:
+                handle.update_phase(
+                    next_phase, PHASE_ORDER.index(next_phase), ctx.phase_iteration, persist=False
+                )
             handle.persist_checkpoint(reason=f"parallel_phase:{ctx.phase}")

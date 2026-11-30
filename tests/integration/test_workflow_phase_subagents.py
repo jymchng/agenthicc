@@ -1015,13 +1015,26 @@ os._exit(0)
                 handle.phase_invocation == identity.invocation
                 and handle.frame_id == identity.frame_id
             )
-            assert repr(request.messages).count("of pool restart-pool") == 1
+            # One notice, whichever seam: a worker's, or for a pool the restart
+            # interrupted, the pool's (PRD-279).
+            assert repr(request.messages).count("of pool restart-pool") == (
+                0 if seam == "live" else 1
+            )
+            assert repr(request.messages).count("pool restart-pool was interrupted") == (
+                1 if seam == "live" else 0
+            )
+            if sequence == 1 and seam == "live":
+                # The phase is told before it can do anything else.
+                assert request.contains("Did not finish: explorer #1.")
+                assert request.contains("Nothing was run again.")
             if sequence == 1 and seam in {"before-commit", "collected"}:
                 assert request.contains("terminal evidence")
             if sequence == 1 and seam != "collected":
                 return tool_call("mark_execute_complete", {"summary": "Too early"}, use_id="early")
             if sequence == 2 and seam != "collected":
                 assert request.contains("subagents_pending")
+                # The refusal says the pool was interrupted, not merely late.
+                assert request.contains("A restart interrupted restart-pool") is (seam == "live")
                 return tool_call("collect_subagent_results", {"pool_id": "restart-pool"})
             if sequence == (1 if seam == "collected" else 3):
                 if seam == "live":

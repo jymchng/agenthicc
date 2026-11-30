@@ -49,10 +49,10 @@ sequenceDiagram
 
 Rules the pool enforces:
 
-- **Roles.** Built-in roles are `explorer`, `planner`, `implementer`,
-  `executor`, `tester`, `reviewer`, `documenter`, `verifier`, `researcher` and
-  `security_reviewer`. A role supplies a prompt, a turn limit, a timeout and a
-  tool allow-list. Registering a role grants nothing: the pool intersects the
+- **Roles.** The nine built-in roles are `explorer`, `planner`, `implementer`,
+  `executor`, `tester`, `reviewer`, `documenter`, `verifier` and `researcher`.
+  A role supplies a prompt, a timeout and a tool allow-list; a worker's turns
+  are not limited. Registering a role grants nothing: the pool intersects the
   allow-list with the parent's visible tools and capability policy.
 - **Isolation of memory.** A worker owns a fresh short-term memory. Its provider
   messages are never appended to the parent's. Its final response is the result
@@ -86,6 +86,13 @@ yields `PendingNotice`s; `JournalNoticeSource` combines four kinds:
 
 A notice has a stable `message_id`, so delivery is idempotent across restarts.
 Worker and process text inside a notice is labelled untrusted.
+
+A pool that a restart interrupted is one `worker` notice for the whole pool
+(`subagent-pool-interrupted:<pool id>`). It names the workers that finished and
+those that did not, and acknowledges every worker of the pool when it is
+delivered. Nothing is run again. An orphaned terminal's notice says whether its
+process is still running and whether `stop_terminal` may stop it
+([11](11-background-sessions-and-terminals.md)).
 
 Delivery happens at a turn's tool boundary ([05](05-agent-turn.md)). When no
 turn is running, `TUISession` schedules a wake turn, unless a wake is paused,

@@ -257,7 +257,9 @@ async def test_a_terminal_from_an_earlier_run_is_history_but_an_orphan_is_news(
     try:
         notice = _only(_source(conversation, manager).claim())
         assert notice.message_id == "terminal:term-lost:orphaned"
-        assert "orphaned" in notice.text and "may still be running" in notice.text
+        assert "was orphaned: the session restarted before it finished" in notice.text
+        # The record has no pid, so there is no process to be still running.
+        assert "Its process is no longer running." in notice.text
     finally:
         conversation.close()
         await manager.close()

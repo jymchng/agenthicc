@@ -99,18 +99,23 @@ class ParallelCodePlan(WorkflowPlugin):
         payload: dict[str, object],
         memory: object | None = None,
     ) -> object | None:
+        from agenthicc.workflows.code_plan.state import CodePlanState
+
         from .runner import ParallelCodePlanContext
 
         raw_iteration = payload.get("phase_iteration", 0)
         iteration = raw_iteration if isinstance(raw_iteration, int) else 0
+        phase = str(payload.get("phase", "plan"))
         return ParallelCodePlanContext(
             intent=str(payload.get("intent", "")),
             run_id=str(payload.get("run_id", "")),
             plan=str(payload.get("plan", "")),
             orchestration_id=str(payload.get("orchestration_id", "")),
-            phase=str(payload.get("phase", "plan")),
+            phase=phase,
             summary=str(payload.get("summary", "")),
             fail_reason=str(payload.get("fail_reason", "")),
             phase_iteration=iteration,
             shared_memory=cast("ShortTermMemory | None", memory),
+            # ``phase`` is the cursor; the inherited state only records the end.
+            state=CodePlanState.COMPLETE if phase == "complete" else CodePlanState.PLAN,
         )

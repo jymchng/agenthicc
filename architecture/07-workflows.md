@@ -113,7 +113,29 @@ recovery coordinator decides whether a checkpoint is recoverable (the same
 topology, a provider profile that still exists, a workspace that matches) and
 turns it into one session-bound handle. A run's `.claim` file stops two
 processes resuming the same run. `nox -s workflow_recovery` is the CI gate for
-checkpoint compatibility.
+checkpoint compatibility, and it resumes every built-in workflow from a
+checkpoint that run wrote.
+
+What a resume brings back:
+
+| | What |
+|---|---|
+| Restored | The typed context, the phase cursor, the conversation (from the journal), results of completed tool calls, and the counters a phase recorded in `phase_progress` |
+| Restarted | The current phase's turn, and any counter a runner keeps in a local variable |
+| Not restored | Background terminals, subagent pools that were running, live browser pages, and a turn a runtime notice started |
+
+Work in the last row is never silently dropped or silently repeated. An
+orphaned terminal and an interrupted pool are each announced once to the
+resumed turn through the notice path ([08](08-subagents-and-worktrees.md),
+[11](11-background-sessions-and-terminals.md)); the agent may stop
+a live orphan whose process identity still matches, and decides whether to
+spawn a pool's unfinished tasks again. A phase that owned an interrupted pool
+cannot transition until it has collected it.
+
+A checkpoint write that fails while a run pauses is retried once. If it still
+fails, the handle goes back to the newest checkpoint on disk and the run stays
+`paused`, with a diagnostic naming the phase and time a resume continues from.
+Only a run with no checkpoint at all becomes `failed`.
 
 ## Links
 

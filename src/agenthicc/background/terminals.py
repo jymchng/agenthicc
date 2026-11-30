@@ -23,14 +23,16 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Mapping
+from typing import Literal, Mapping
 
 from agenthicc.reactive import Signal
-from agenthicc.runners.process_lease import InterProcessLock
+from agenthicc.runners.process_lease import InterProcessLock, process_identity
 from agenthicc.tools.exec.outcome import bash_executable, resolve_deadline, validate_timeout
 
 __all__ = [
     "ForegroundCommand",
+    "OrphanLiveness",
+    "OrphanStop",
     "TerminalManager",
     "TerminalRecord",
     "TerminalState",
@@ -39,6 +41,7 @@ __all__ = [
     "completion_guidance",
     "foreground_commands_offered",
     "get_current_terminal_manager",
+    "orphan_liveness",
     "reset_current_terminal_manager",
     "set_current_terminal_manager",
     "get_current_terminal_wait_policy",
@@ -233,6 +236,9 @@ class TerminalRecord:
     cancelled: bool = False
     spawn_failure: str | None = None
     command_digest: str = ""
+    #: The process's start identity when it was launched, where the platform
+    #: exposes one.  A later process that reuses the pid has a different token.
+    process_start_token: str = ""
 
     @property
     def elapsed_s(self) -> float:
@@ -283,6 +289,7 @@ class TerminalRecord:
             "cleanup_result": self.cleanup_result,
             "cancelled": self.cancelled,
             "spawn_failure": self.spawn_failure,
+            "process_start_token": self.process_start_token,
         }
 
     def result(self) -> dict[str, object]:
@@ -401,6 +408,7 @@ class TerminalRecord:
             cleanup_result=text("cleanup_result", "not_required"),
             cancelled=bool(raw.get("cancelled", False)),
             spawn_failure=spawn_raw if isinstance(spawn_raw, str) else None,
+            process_start_token=text("process_start_token"),
         )
 
 
@@ -632,9 +640,10 @@ class TerminalManager:
     def _recover_stale_records(self) -> None:
         """Mark active records from a previous manager as orphaned.
 
-        We intentionally do not signal a PID read from disk.  Only a live
-        ``_RuntimeEntry`` created by this manager is eligible for termination;
-        this prevents PID reuse from becoming an arbitrary kill primitive.
+        Nothing is signalled here, and the process is never reattached: a pid
+        read from disk may belong to another process by now.  An orphan is
+        announced to the agent, which may ask for it to be stopped; see
+        :meth:`stop_orphan` for the identity check that request must pass.
         """
 
         for record in self._records.values():
@@ -664,6 +673,10 @@ class TerminalManager:
         because the tool call that asked for it was handed that outcome directly.
         A terminal an agent is blocked on with ``wait_terminal`` is excluded too:
         the wait is about to return its result.
+
+        An orphaned terminal is listed whenever it was orphaned, until the agent
+        has been told: a session that restarted twice before a turn ran must
+        still hear about the process the first restart left behind.
         """
         waiting = set(self._wait_ids)
         return sorted(
@@ -673,7 +686,9 @@ class TerminalManager:
                 if not record.active
                 and record.state not in _NOT_ANNOUNCED_STATES
                 and record.finished_at is not None
-                and record.finished_at >= self.started_at
+                and (
+                    record.finished_at >= self.started_at or record.state is TerminalState.ORPHANED
+                )
                 and record.terminal_id not in self._observed
                 and record.terminal_id not in waiting
             ),
@@ -921,6 +936,8 @@ class TerminalManager:
         record.state = TerminalState.RUNNING
         record.started_at = time.time() if started_at is None else started_at
         record.pid = process.pid
+        identity = process_identity(process.pid)
+        record.process_start_token = identity[1] if identity is not None else ""
         try:
             record.pgid = os.getpgid(process.pid)
         except (OSError, ProcessLookupError):
@@ -1404,6 +1421,44 @@ class TerminalManager:
             return False
         return True
 
+    async def stop_orphan(self, terminal_id: str, *, force: bool = False) -> OrphanStop:
+        """Stop the process an orphaned terminal left running, if it is provably that one.
+
+        An orphan's process was started by an earlier manager of this session,
+        so no runtime entry owns it.  It is signalled only while a process with
+        the recorded pid also has the recorded start identity; a reused pid, or
+        a platform that cannot tell, is never signalled.  The result is
+        ``"stopped"``, ``"gone"`` (nothing was running), ``"unverified"``
+        (nothing was signalled), ``"still_running"`` or ``"not_orphaned"``.
+        """
+
+        record = self._records.get(terminal_id)
+        if (
+            record is None
+            or record.session_id != self.session_id
+            or record.state is not TerminalState.ORPHANED
+        ):
+            return "not_orphaned"
+        liveness = orphan_liveness(record)
+        if liveness != "alive":
+            return liveness
+        _signal_orphan(record, force=force)
+        if not await _orphan_exited(record, self.cancel_grace_s) and not force:
+            _signal_orphan(record, force=True)
+        if not await _orphan_exited(record, max(1.0, self.cancel_grace_s)):
+            record.cleanup_result = "cleanup_unproven"
+            self.store.upsert(record)
+            self._notify()
+            return "still_running"
+        record.state = TerminalState.STOPPED
+        record.finished_at = time.time()
+        record.stop_reason = "stopped after the session restarted"
+        record.termination_reason = record.stop_reason
+        record.cleanup_result = "orphan_stopped"
+        self.store.upsert(record)
+        self._notify()
+        return "stopped"
+
     def request_stop(self, terminal_id: str | None = None, *, force: bool = False) -> bool:
         """Schedule a stop from synchronous command handlers."""
 
@@ -1510,4 +1565,65 @@ def _pid_alive(pid: int | None) -> bool:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError, OSError):
         return False
+    return True
+
+
+#: Whether an orphaned terminal's process still runs: ``alive`` is the recorded
+#: process, ``unverified`` is some process with its pid, ``gone`` is neither.
+OrphanLiveness = Literal["gone", "alive", "unverified"]
+#: What :meth:`TerminalManager.stop_orphan` did.
+OrphanStop = Literal["stopped", "gone", "unverified", "still_running", "not_orphaned"]
+
+
+def orphan_liveness(record: TerminalRecord) -> OrphanLiveness:
+    """Say whether the process *record* started is still running.
+
+    ``alive`` needs proof: a process with the recorded pid whose start identity
+    equals the one recorded at launch.  A pid that is in use without that proof
+    (no identity was recorded, or the platform exposes none) is ``unverified``,
+    because the pid may have been reused by an unrelated process.
+    """
+
+    pid = record.pid
+    if pid is None or not _pid_alive(pid):
+        return "gone"
+    identity = process_identity(pid)
+    if identity is None or not record.process_start_token:
+        return "unverified"
+    state, start_token = identity
+    if state == "Z" or start_token != record.process_start_token:
+        return "gone"
+    return "alive"
+
+
+def _signal_orphan(record: TerminalRecord, *, force: bool) -> None:
+    """Signal a verified orphan; the caller has checked the identity of its pid.
+
+    The whole process group is signalled only when the verified process leads
+    it, which is how a terminal starts its command. Otherwise only the verified
+    process is.
+    """
+
+    pid = record.pid
+    if pid is None:
+        return
+    try:
+        if os.name == "nt":
+            os.kill(pid, signal.SIGTERM)
+        elif record.pgid == pid:
+            os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
+        else:
+            os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        return
+
+
+async def _orphan_exited(record: TerminalRecord, within_s: float) -> bool:
+    """Wait up to *within_s* for a verified orphan's process to be gone."""
+
+    deadline = time.monotonic() + max(0.0, within_s)
+    while orphan_liveness(record) == "alive":
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.05)
     return True
