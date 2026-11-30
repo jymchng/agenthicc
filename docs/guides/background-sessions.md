@@ -442,6 +442,10 @@ cost from 120) and a shown column is never narrower than its minimum, so
 statuses stay readable at any width. The report line is the first sentence of
 the agent's latest message, redacted, which the worker records as it works; a
 completed agent keeps it as its summary, and a failed one shows its error.
+While the agent's provider request is being retried, the column shows where
+that stands instead (`Rate limited by openai (HTTP 429) · attempt 2 of 5`),
+and returns to the report line when the provider answers
+([Retries](tui.md#retries)).
 One vocabulary is used by the hub, `agenthicc agents list` and these docs.
 `attached` is a hosted session whose terminal is open: it is working, or idle
 while its subagents run, and the terminal holds its controller.
@@ -489,7 +493,9 @@ confirmation first.
 ### Peek, detail and input
 
 Space opens a peek panel under the selected agent: the exact pending request,
-or its latest report line and current tool, with the keys that answer it. Enter
+or its latest report line and current tool, with the keys that answer it; a
+`retry` line follows while a retry episode is the newest thing in the
+transcript. Enter
 opens the detail view (a right-hand pane at 140 columns and wider). Its
 sections answer four questions:
 
@@ -497,7 +503,7 @@ sections answer four questions:
 |---|---|---|
 | Needs you | The agent waits or its worker was lost | The inbox request's canonical target — tool, input, workspace paths, mode — redacted; `y`/`n` resolve that exact item |
 | Now | The agent is active | Phase progress, queue position, the latest activity |
-| Transcript | Always | The last 50 journal events, redacted with the export redactor, each wrapped under its role: a reply keeps its paragraphs (up to 8,000 characters), a tool call its summary and first output line; an entry longer than 40 lines ends in `… N more lines`; `f` toggles following new events, `t` the whole transcript. A session's subagents appear under the role `subagents`: the pool starting with its workers, each worker finishing as `[done/total] label · first line of its result` (`✓`) or with its error (`✗`), a stop request with who asked and why, the pool's `N/M done`, and `parent notified · …` for each worker-finished, question or message notice the parent agent received. A background command that ended appears under the role `terminals` as `agent notified · Terminal <how it ended> — <label> · <terminal id>`, marked `✓` when it exited cleanly, `✗` when it failed, timed out or was orphaned, and `●` when it was stopped or cancelled; the process's output tail goes to the agent, not into this row. A command moved to the background with Ctrl+B shows as its tool call with `moved to the background · <terminal id> · running` and what it had printed, not as raw JSON. A message another session sent appears under the role `sessions` as `from <session id> (<label>) · <how it begins>`, not as your own message. In a subagent worker's own transcript, mail it was handed reads `mail from <sender>: <how the message begins>`, followed by `mail acknowledged · <id>` when the run that carried it succeeded |
+| Transcript | Always | The last 50 journal events, redacted with the export redactor, each wrapped under its role: a reply keeps its paragraphs (up to 8,000 characters), a tool call its summary and first output line; an entry longer than 40 lines ends in `… N more lines`; `f` toggles following new events, `t` the whole transcript. A session's subagents appear under the role `subagents`: the pool starting with its workers, each worker finishing as `[done/total] label · first line of its result` (`✓`) or with its error (`✗`), a stop request with who asked and why, the pool's `N/M done`, and `parent notified · …` for each worker-finished, question or message notice the parent agent received. A background command that ended appears under the role `terminals` as `agent notified · Terminal <how it ended> — <label> · <terminal id>`, marked `✓` when it exited cleanly, `✗` when it failed, timed out or was orphaned, and `●` when it was stopped or cancelled; the process's output tail goes to the agent, not into this row. A command moved to the background with Ctrl+B shows as its tool call with `moved to the background · <terminal id> · running` and what it had printed, not as raw JSON. A message another session sent appears under the role `sessions` as `from <session id> (<label>) · <how it begins>`, not as your own message. In a subagent worker's own transcript, mail it was handed reads `mail from <sender>: <how the message begins>`, followed by `mail acknowledged · <id>` when the run that carried it succeeded. The retries of one provider request are one `system` row marked `⟳` (`Rate limited by openai · gave up after 10 attempts (17m 15s, 121 requests)`), or where a running one stands |
 | Changes | A worktree agent | `git diff --stat` from its base commit including uncommitted work; `d` shows the full diff |
 | Attempts | More than one attempt | Each attempt's outcome and error |
 | Details | Always | Only fields that have a value |

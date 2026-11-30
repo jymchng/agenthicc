@@ -253,9 +253,14 @@ def test_the_copy_is_agenthicc_text_with_values_substituted(tmp_path: object) ->
     assert rejected.message == "anthropic rejected the API key (profile work)."
 
     limited = failure_copy(
-        FailureKind.RATE_LIMITED, provider="anthropic", retries=3, retry_after_s=40
+        FailureKind.RATE_LIMITED,
+        provider="anthropic",
+        gave_up="gave up after 3 attempts over 2m 5s (34 requests)",
+        retry_after_s=40,
     )
-    assert limited.message == "Rate limited by anthropic; retried 3 times."
+    assert limited.message == (
+        "Rate limited by anthropic; gave up after 3 attempts over 2m 5s (34 requests)."
+    )
     assert limited.action.hint == "Wait 40 s, then send the message again."
 
     long = failure_copy(FailureKind.CONTEXT_TOO_LONG, provider="anthropic", model="opus-4.8")

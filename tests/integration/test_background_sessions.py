@@ -82,7 +82,12 @@ class _Processor:
 
 class _Conversation:
     def __init__(self) -> None:
+        from agenthicc.reactive import Signal
+        from agenthicc.tui.conversation_store import RetryNotice
+
         self.cli_flags = None
+        #: The live retry episode the worker follows (PRD-277): none is running.
+        self.retry: Signal[RetryNotice | None] = Signal(None, name="retry")
         self.events: list[tuple[str, dict[str, object], str | None]] = []
         self.subscribers: list[Callable[[ConversationEvent], None]] = []
 

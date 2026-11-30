@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from rich.text import Text
 
     from agenthicc.tui.conversation_store import AppState
+    from agenthicc.tui.retry_episode import RetryFolder
     from agenthicc.tui.workspace.notice import Severity
 
 
@@ -361,6 +362,13 @@ _MIN_DETAIL_CELLS: Final = 16
 _SELF_SPACED_KINDS: Final = _TOOL_KINDS | {"mention_chips", "turn_start", "compaction_status"}
 #: Presentation-only kinds whose timestamp is "now", not the conversation's.
 _UNTIMED_KINDS: Final = frozenset({"announcement", "replay_separator"})
+#: The kinds a retry episode is made of, and the one that settles it (PRD-277).
+#: No other kind reaches the fold before one of these has, and the first of
+#: them loads :mod:`agenthicc.tui.retry_episode`: the first frame does not.
+_RETRY_SETTLED: Final = "retry_settled"
+_RETRY_FOLD_KINDS: Final = frozenset(
+    {"network_retry", "provider_recovery_retry", "system", _RETRY_SETTLED}
+)
 
 
 def _linked(base: str, link: Style | None) -> str | Style:
@@ -400,6 +408,9 @@ class ScrollBufferAppender:
         #: wraps (TUX-09).
         self._wrap = wrap
         self._unsub: Callable[[], None] | None = None
+        self._unsub_retry: Callable[[], None] | None = None
+        #: Folds the retry events of an episode into its one row (PRD-277).
+        self._retries: RetryFolder | None = None
         self._max_tool_calls: int = max_live_tool_calls
         self._group_exploratory_calls: bool = group_exploratory_calls
         # Small batch buffer to coalesce rapid events (e.g. many tool completions)
@@ -439,27 +450,73 @@ class ScrollBufferAppender:
             set_session_tool_detail(None)
 
     def mount(self) -> None:
-        self._unsub = self._state.conversation.on_event(self._queue_event)
+        conversation = self._state.conversation
+        self._unsub = conversation.on_event(self._queue_event)
+        self._unsub_retry = conversation.retry.subscribe(self._on_retry_changed)
 
     def unmount(self) -> None:
         # Shutdown can race the final cancellation/turn event.  Drain queued
         # events and close both kinds of tool group so the live overflow row
         # cannot be left behind as the terminal is torn down.
         self.flush()
+        self._close_retry_episode()
         if self._unsub:
             self._unsub()
             self._unsub = None
+        if self._unsub_retry:
+            self._unsub_retry()
+            self._unsub_retry = None
+
+    def _on_retry_changed(self) -> None:
+        """The live retry line went: settle the episode, in order with the events.
+
+        The provider answering leaves no event of its own until the reply is
+        whole, so the row would otherwise wait for it. A turn that failed or
+        was stopped queued its ``error`` or ``turn_complete`` first, and that
+        event has closed the episode by the time this one arrives.
+        """
+        if self._state.conversation.retry() is None:
+            self._queue_event(ConversationEvent(event_id="", kind=_RETRY_SETTLED, payload={}))
+
+    @property
+    def retry_episode_open(self) -> bool:
+        """Whether a retry episode is collecting, its row not printed yet."""
+        return self._retries is not None and self._retries.open
+
+    def _retry_provider(self) -> str:
+        notice = self._state.conversation.retry()
+        return notice.provider if notice is not None else ""
+
+    def _close_retry_episode(self) -> None:
+        """Print an episode nothing closed (the session is ending, or the events ran out)."""
+        if self._retries is None or self._held:
+            return
+        with self._console:
+            for shown in self._retries.close():
+                self._render_event(shown)
 
     def hold(self) -> None:
         """Stop printing: new events wait until :meth:`release` (TUX-09)."""
         self._held = True
 
     def release(self, *, discard: bool = False) -> None:
-        """Print what waited while held; with *discard* drop it (it was shown elsewhere)."""
+        """Print what waited while held; with *discard* drop it (it was shown elsewhere).
+
+        Dropped events still pass through the retry fold, which prints nothing
+        for them: an episode that ran on while the pane had the screen keeps
+        every retry, and one that ended there is not printed again later.
+        """
         self._held = False
         if discard:
-            self._pending = []
+            dropped, self._pending = self._pending, []
             self._flush_scheduled = False
+            for ev in dropped:
+                # The pane folds from the log, which holds no settle signal: an
+                # episode it had not shown as ended stays open here, and its row
+                # is printed when the reply's first event arrives.
+                if not ev.rendered and ev.kind != _RETRY_SETTLED:
+                    ev.rendered = True
+                    self._folded(ev)
             return
         if self._pending:
             self._flush_batch()
@@ -523,6 +580,7 @@ class ScrollBufferAppender:
             event.rendered = False
             self._pending.append(event)
         self.flush()
+        self._close_retry_episode()
 
     def announce(self, text: str) -> None:
         """Print a plain sentence in order with the transcript (AGX-13).
@@ -566,6 +624,31 @@ class ScrollBufferAppender:
     # ── rendering ─────────────────────────────────────────────────────────────
 
     def _render_one(self, ev: ConversationEvent) -> None:
+        """Render *ev*, with the retry events of an episode folded into one row (PRD-277).
+
+        A retry event prints nothing: the live region shows the episode while
+        it lasts. The event that closes it is preceded by its summary row.
+        """
+        for shown in self._folded(ev):
+            self._render_event(shown)
+
+    def _folded(self, ev: ConversationEvent) -> tuple[ConversationEvent, ...]:
+        """The events to show in place of *ev* once retry episodes are folded."""
+        if ev.kind == "replay_separator" and self._retries is not None:
+            # A replay feeds the log again, the open episode's events included
+            # (attaching to a session that is retrying): count them once.
+            self._retries.reset()
+        if self._retries is None:
+            if ev.kind not in _RETRY_FOLD_KINDS:
+                return (ev,)
+            if ev.kind == _RETRY_SETTLED:
+                return ()
+            from agenthicc.tui.retry_episode import RetryFolder
+
+            self._retries = RetryFolder(provider=self._retry_provider)
+        return self._retries.feed(ev)
+
+    def _render_event(self, ev: ConversationEvent) -> None:
         """Dispatch to the registered renderer for ev.kind; silently ignore unknown kinds."""
         renderer = _RENDERERS.get(ev.kind)
         if renderer is None:
@@ -1565,50 +1648,42 @@ def _render_mcp_server_failure(self: ScrollBufferAppender, ev: ConversationEvent
     self._blank()
 
 
-def _retry_heading(payload: Mapping[str, object], label: str) -> str:
-    attempt = max(1, int(_number(payload, "attempt", 1)))
-    max_retries = max(attempt, int(_number(payload, "max_retries", attempt)))
-    delay = max(0.0, _number(payload, "delay_s"))
-    return f"{label} · retry {attempt}/{max_retries} in {delay:.1f}s"
+@register_renderer("retry_episode")
+def _render_retry_episode(self: ScrollBufferAppender, ev: ConversationEvent) -> None:
+    """The one row a retry episode leaves, however many retries it took (PRD-277)::
 
+     ⟳ Rate limited by openai · recovered after 3 retries (2m 41s)
+     ⟳ Rate limited by openai · gave up after 10 attempts (17m 15s, 121 requests)
+     ⟳ Rate limited by openai · stopped by you after 4 retries
 
-def _http_status(payload: Mapping[str, object]) -> str:
-    status_code = payload.get("status_code")
-    if isinstance(status_code, int) and not isinstance(status_code, bool):
-        return f"HTTP {status_code}"
-    return ""
-
-
-@register_renderer("network_retry")
-def _render_network_retry(self: ScrollBufferAppender, ev: ConversationEvent) -> None:
-    """Render a compact, readable provider retry notice.
-
-    Transport exceptions often contain nested SDK dictionaries, provider
-    names, status codes, and chained exception reprs.  That representation is
-    useful in debug logs but makes the scroll buffer noisy and hard to scan.
-    The retry producer supplies already-bounded, user-facing fields instead.
+    The event is presentation only: :class:`agenthicc.tui.retry_episode.RetryFolder`
+    builds it from the durable retry events, which print nothing themselves.
+    At the ``verbose`` level, and for an expanded item of the transcript view,
+    each attempt follows with its time, status and wait.
     """
-    reason = _text(ev.payload, "reason", "Temporary network problem")
-    detail = _text(ev.payload, "detail")
-    metadata = " · ".join(part for part in (reason, _http_status(ev.payload)) if part)
-    body = [metadata or "Retrying…"]
-    if detail and detail.casefold() != reason.casefold():
-        body.append(detail)
-    heading = _retry_heading(ev.payload, "Network issue")
-    _print_notice(self, "warning", heading, "\n".join(body))
-    self._blank()
+    from rich.text import Text
 
+    from agenthicc.tui.preferences import ui_settings
+    from agenthicc.tui.retry_episode import RetryEpisode, attempt_lines, summary_text
 
-@register_renderer("provider_recovery_retry")
-def _render_provider_recovery_retry(self: ScrollBufferAppender, ev: ConversationEvent) -> None:
-    """Render a compact retry notice for a provider-rejected request."""
-    detail = _text(ev.payload, "detail")
-    body = [_http_status(ev.payload) or "provider rejected request"]
-    if detail:
-        body.append(detail)
-    heading = _retry_heading(ev.payload, "Provider request rejected")
-    _print_notice(self, "warning", heading, "\n".join(body))
-    self._blank()
+    episode = ev.payload.get("episode")
+    if not isinstance(episode, RetryEpisode):
+        return
+    p, g = palette(), glyphs()
+    title = summary_text(episode, sep=g.sep)
+    ui = ui_settings(self._state)
+    row = Text.assemble((f" {g.retry} ", f"bold {p.warning}"), (title, p.muted))
+    if ui is not None and ui.screen_reader:
+        _print_notice(self, "info", title)
+    elif self._wrap:
+        self._print(row, highlight=False)
+    else:
+        row.truncate(max(20, self._console.width), overflow="ellipsis")
+        self._print(row, highlight=False, no_wrap=True, overflow="ellipsis")
+    if self._tool_detail() == "verbose":
+        for line in attempt_lines(episode, sep=g.sep):
+            self._child(g.elbow, line, p.muted)
+    self._gap_pending = True
 
 
 @register_renderer("goal_list_mutated")

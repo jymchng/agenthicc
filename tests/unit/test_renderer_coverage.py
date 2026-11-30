@@ -21,6 +21,7 @@ import pytest
 from rich.console import Console
 
 from agenthicc.tui.conversation_store import AppState, ConversationEvent
+from agenthicc.tui.retry_episode import RetryAttempt, RetryCause, RetryEpisode, RetryOutcome
 from agenthicc.tui.workspace.appender import (
     _RENDERERS,
     TOOL_DETAIL_LEVELS,
@@ -49,6 +50,37 @@ _TOOL = {
     "exit_code": 0,
     "error_code": None,
 }
+
+
+def _episode(
+    outcome: RetryOutcome, *, attempts: int, provider: str = "", trailing: int = 0
+) -> RetryEpisode:
+    """An episode of *attempts* rate-limited tries, 40 s apart, each after two quick retries."""
+    tries = tuple(
+        RetryAttempt(
+            number=number,
+            limit=5,
+            delay_s=38.4,
+            cause=RetryCause.RATE_LIMITED,
+            status_code=429,
+            reason="Rate limit reached",
+            detail="You've exceeded your current quota, please check your plan.",
+            at=_T0 + 40 * number,
+            quick_retries=2,
+        )
+        for number in range(1, attempts + 1)
+    )
+    return RetryEpisode(
+        attempts=tries,
+        trailing_quick_retries=trailing,
+        outcome=outcome,
+        cause=RetryCause.RATE_LIMITED,
+        provider=provider,
+        status_code=429,
+        started_at=_T0,
+        ended_at=_T0 + 40 * attempts + 38.4,
+    )
+
 
 #: One or more payloads per kind: the second form exercises another branch.
 CASES: dict[str, list[dict[str, object]]] = {
@@ -131,11 +163,12 @@ CASES: dict[str, list[dict[str, object]]] = {
     "announcement": [{"text": "Agent finished."}],
     "tool_recovery": [{"text": "Tool execution was interrupted."}],
     "mcp_server_failure": [{"text": "MCP server github is unavailable.", "required": False}],
-    "network_retry": [
-        {"attempt": 2, "max_retries": 5, "delay_s": 1.0, "reason": "Timeout", "status_code": 503}
-    ],
-    "provider_recovery_retry": [
-        {"attempt": 1, "max_retries": 3, "delay_s": 2.0, "status_code": 400}
+    # Presentation only: the retry events of one episode, folded (PRD-277).
+    "retry_episode": [
+        {"episode": _episode("recovered", attempts=3)},
+        {"episode": _episode("gave_up", attempts=2, provider="openai", trailing=4)},
+        {"episode": _episode("cancelled", attempts=1)},
+        {"episode": _episode("open", attempts=2, trailing=1)},
     ],
     "goal_list_mutated": [{"operation": "append", "index": 2, "goal_count": 3}],
     "phase_control_requested": [

@@ -35,6 +35,7 @@ __all__ = [
     "failure_payload",
     "failure_reason",
     "reported_failure",
+    "status_failure_kind",
 ]
 
 #: The attribute a failed agent turn sets on its exception: the ``kind``,
@@ -222,7 +223,13 @@ def _prefix_kind(exc: BaseException) -> FailureKind | None:
     return None
 
 
-def _status_kind(status: int, exc: BaseException) -> FailureKind | None:
+def status_failure_kind(status: int) -> FailureKind | None:
+    """The kind an HTTP status identifies on its own, or ``None``.
+
+    A 400 identifies nothing without the provider's message, and neither does
+    an unlisted status. A retry notice, which stores a status and no exception,
+    is classified with the same table as the final failure (PRD-277).
+    """
     if status in (401, 403):
         return FailureKind.REJECTED_CREDENTIALS
     if status == 402:
@@ -237,9 +244,13 @@ def _status_kind(status: int, exc: BaseException) -> FailureKind | None:
         return FailureKind.RATE_LIMITED
     if status >= 500:
         return FailureKind.OVERLOADED
+    return None
+
+
+def _status_kind(status: int, exc: BaseException) -> FailureKind | None:
     if status == 400:
         return _prefix_kind(exc)
-    return None
+    return status_failure_kind(status)
 
 
 def _type_kind(exc: BaseException) -> FailureKind | None:
@@ -322,13 +333,46 @@ def failure_copy(
     model: str = "",
     profile: str = "",
     exception_type: str = "",
-    retries: int = 0,
+    gave_up: str = "",
     retry_after_s: float | None = None,
     timeout_s: float | None = None,
     host: str = "",
     log_path: Path | None = None,
 ) -> FailureCopy:
-    """The message and action for *kind*, with every value substituted."""
+    """The message and action for *kind*, with every value substituted.
+
+    *gave_up* is the clause of a failure that was retried first (``gave up
+    after 10 attempts over 17m 15s (121 requests)``, PRD-277): it joins the
+    message of any kind but an interruption, and the action stays as it is.
+    """
+    copy = _copy_for(
+        kind,
+        provider=provider,
+        model=model,
+        profile=profile,
+        exception_type=exception_type,
+        retry_after_s=retry_after_s,
+        timeout_s=timeout_s,
+        host=host,
+        log_path=log_path,
+    )
+    if not gave_up or kind is FailureKind.CANCELLED:
+        return copy
+    return FailureCopy(kind, f"{copy.message.removesuffix('.')}; {gave_up}.", copy.action)
+
+
+def _copy_for(
+    kind: FailureKind,
+    *,
+    provider: str,
+    model: str,
+    profile: str,
+    exception_type: str,
+    retry_after_s: float | None,
+    timeout_s: float | None,
+    host: str,
+    log_path: Path | None,
+) -> FailureCopy:
     from agenthicc.config import PROVIDER_API_KEY_ENVVAR
 
     name = provider or "the provider"
@@ -349,11 +393,10 @@ def failure_copy(
             FailureAction("Check the key, or run /model to switch provider.", ("/model",)),
         )
     if kind is FailureKind.RATE_LIMITED:
-        retried = f"; retried {retries} time{'s' if retries != 1 else ''}" if retries else ""
         wait = f"Wait {_seconds(retry_after_s)}" if retry_after_s else "Wait a moment"
         return FailureCopy(
             kind,
-            f"Rate limited by {name}{retried}.",
+            f"Rate limited by {name}.",
             FailureAction(f"{wait}, then send the message again."),
         )
     if kind is FailureKind.OVERLOADED:

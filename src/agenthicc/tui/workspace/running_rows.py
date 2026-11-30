@@ -1,4 +1,4 @@
-"""Live rows for work that is still running: compaction, tool calls, terminals.
+"""Live rows for work that is still running: compaction, retries, tool calls, terminals.
 
 Each running call shows under the transcript, the way Claude Code shows its
 in-progress tool, with a blinking ``●`` and how long it has run::
@@ -28,6 +28,13 @@ spinner alone, and nothing is ever estimated::
 
     ◜ Refreshing context · 2s
     ━━━━━━━━━━━━━━━━━━━━╸─────────
+
+While a provider request is retried, one row says so and updates in place: the
+transcript does not grow (PRD-277). The wait counts down, and a ring turns while
+the request is out::
+
+    ⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s
+    ◜ Rate limited by openai (HTTP 429) · attempt 7 of 10 · trying now
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agenthicc.tui.conversation_store import AppState, RunningTool
+    from agenthicc.tui.conversation_store import AppState, RetryNotice, RunningTool
 
 __all__ = [
     "BAR_WIDTH",
@@ -46,6 +53,7 @@ __all__ = [
     "compaction_bar",
     "compaction_row",
     "handoff_row",
+    "retry_row",
     "running_rows",
 ]
 
@@ -104,6 +112,41 @@ def handoff_row(state: AppState) -> str:
     return f"[{dot}]{g.bullet}[/] Backgrounding after tool call ends{g.ellipsis}"
 
 
+def retry_row(state: AppState, notice: RetryNotice, cols: int) -> str:
+    """``⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s``.
+
+    The one line of a retry episode. While the wait runs the mark is still and
+    the seconds count down; while the request is out a ring turns on the frame
+    clock. A narrower terminal drops the provider's name first, then the HTTP
+    status, the quick retries and the attempt; the wait stays. ``reduced_motion``
+    and the screen reader show neither a ring nor a countdown: the wait is the
+    time of the next try, so the line changes only when the attempt does.
+    """
+    from rich.cells import cell_len
+    from rich.markup import escape
+
+    from agenthicc.tui.preferences import ui_settings
+    from agenthicc.tui.retry_episode import live_forms
+    from agenthicc.tui.theme import glyphs, palette
+
+    p, g = palette(), glyphs()
+    ui = ui_settings(state)
+    animated = ui is None or ui.animated
+    if animated and notice.seconds_left == 0:
+        mark = g.ring[(state.conversation.frame() % RING_FRAMES) * len(g.ring) // RING_FRAMES]
+    else:
+        mark = g.retry
+    room = max(1, cols - cell_len(mark) - 1)
+    forms = live_forms(notice, sep=g.sep, ticking=animated)
+    text = next((form for form in forms if cell_len(form) <= room), forms[-1])
+    if cell_len(text) > room:
+        keep = max(0, room - cell_len(g.ellipsis))
+        text = text[:keep].rstrip() + g.ellipsis if keep else ""
+    head, separator, wait = text.rpartition(f" {g.sep} ")
+    body = f"{escape(head)}[{p.muted}]{escape(separator + wait)}[/]" if head else escape(wait)
+    return f"[bold {p.warning}]{escape(mark)}[/] {body}"
+
+
 def compaction_bar(state: AppState, cols: int) -> str | None:
     """The thin bar under the compaction row, or ``None`` when nothing is measured.
 
@@ -153,7 +196,7 @@ def _row(item: RunningTool, cols: int, now: float, dot_on: bool) -> str:
 
 
 def running_rows(state: AppState, cols: int, *, now: float | None = None) -> list[str]:
-    """Markup rows for the running calls, framed by blank rows; ``[]`` when none."""
+    """Markup rows for the running work, framed by blank rows; ``[]`` when none."""
     from agenthicc.tui.preferences import ui_settings
     from agenthicc.tui.theme import palette
 
@@ -161,7 +204,8 @@ def running_rows(state: AppState, cols: int, *, now: float | None = None) -> lis
     items = (*conv.running_tools(), *conv.background_tools())
     compacting = conv.compaction_active()
     handing_off = conv.handoff_pending()
-    if not items and not compacting and not handing_off:
+    retrying = conv.retry()
+    if not items and not compacting and not handing_off and retrying is None:
         return []
     ui = ui_settings(state)
     animated = ui is None or ui.animated
@@ -173,6 +217,8 @@ def running_rows(state: AppState, cols: int, *, now: float | None = None) -> lis
         bar = compaction_bar(state, cols)
         if bar is not None:
             rows.append(bar)
+    if retrying is not None:
+        rows.append(retry_row(state, retrying, cols))
     rows.extend(_row(item, cols, moment, dot_on) for item in items[:MAX_ROWS])
     hidden = len(items) - MAX_ROWS
     if hidden > 0:

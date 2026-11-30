@@ -35,6 +35,7 @@ def _state() -> MagicMock:
     conv.workflow_stack.return_value = ()
     conv.compaction_active.return_value = False
     conv.handoff_pending.return_value = False  # no /background waiting on a tool call
+    conv.retry.return_value = None  # PRD-277: no provider retry episode is running
     conv.subagent_pool_state.return_value = None
     conv.queue.items.return_value = ()  # TUX-04: nothing queued
     state.overlay.return_value = None

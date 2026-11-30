@@ -574,9 +574,9 @@ class StatusLine:
         name = str(getattr(agent_state, "name", "IDLE")).lower()
         if name in ("running", "thinking"):
             extras = _extras(conv, elapsed, reader)
-            retry = _retrying(conv)
-            if retry:
-                return forms("warning", spinner, (retry, "Retrying"))
+            if _signal(conv, "retry") is not None:
+                # The live retry line says what, which try and how long (PRD-277).
+                return forms("warning", spinner, ("Retrying",))
             agents = _working_agents(conv)
             if agents:
                 text = f"Working with {agents} agent{'s' if agents != 1 else ''}"
@@ -797,17 +797,6 @@ def _waiting_reason(pending: object) -> str:
     return waiting_reason(
         pending.kind, pending.tool_name, workspace_access=bool(pending.workspace_access)
     )
-
-
-def _retrying(conv: object) -> str:
-    """``Retrying (2/5) in 8s`` while a provider retry is scheduled, else ``""``."""
-    from agenthicc.tui.activity import retry_text
-    from agenthicc.tui.conversation_store import RetryNotice
-
-    retry = _signal(conv, "retry")
-    if not isinstance(retry, RetryNotice):
-        return ""
-    return retry_text(retry.attempt, retry.max_retries, retry.seconds_left)
 
 
 def _working_agents(conv: object) -> int:

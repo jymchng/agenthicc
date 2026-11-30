@@ -75,6 +75,33 @@ def plain_text(kind: str, payload: Mapping[str, object]) -> str:
             elapsed = payload.get("elapsed_s")
             took = f" {elapsed:.0f}s" if isinstance(elapsed, (int, float)) and elapsed >= 1 else ""
             return f"Context refresh{took}\n{_field(payload, 'label')}".strip()
+        case "retry_episode":
+            from agenthicc.tui.retry_episode import RetryEpisode, attempt_lines, summary_text
+
+            episode = payload.get("episode")
+            if not isinstance(episode, RetryEpisode):
+                return ""
+            return "\n".join([summary_text(episode), *attempt_lines(episode)])
+        case "network_retry" | "provider_recovery_retry":
+            # One retry of an episode (PRD-277): what failed, as its row heads it.
+            from agenthicc.tui.retry_episode import provider_message, retry_cause, retry_heading
+
+            status = payload.get("status_code")
+            reason = _field(payload, "reason")
+            return "\n".join(
+                part
+                for part in (
+                    retry_heading(
+                        retry_cause(kind, payload),
+                        status_code=status
+                        if isinstance(status, int) and not isinstance(status, bool)
+                        else None,
+                    ),
+                    reason,
+                    provider_message(_field(payload, "detail"), reason),
+                )
+                if part
+            )
         case "turn_start" | "turn_complete" | "activity_complete" | "replay_separator":
             return ""
         case _:

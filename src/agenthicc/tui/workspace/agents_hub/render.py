@@ -24,6 +24,7 @@ from agenthicc.tui.keymap import HelpEntry, Hint
 from agenthicc.tui.workspace.agents_hub.detail import (
     ChangeSummary,
     DetailData,
+    RETRY_STATUS,
     SESSION_ROLE,
     SUBAGENT_ROLE,
     TERMINAL_ROLE,
@@ -527,6 +528,11 @@ def peek_lines(
                     max_lines=_PEEK_VALUE_LINES,
                 )
             )
+        if data is not None and data.transcript:
+            last = data.transcript[-1]
+            if last.status == RETRY_STATUS:
+                # The newest thing is a retry episode: its row, or where it stands.
+                lines.extend(_labelled("retry", last.text, width, max_lines=_PEEK_TOOL_LINES))
         if data is not None:
             tool = next(
                 (line for line in reversed(data.transcript) if line.role not in _TEXT_ROLES),

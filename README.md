@@ -228,7 +228,7 @@ uses zero-based insertion indices; opaque goal IDs and full goal text are not
 printed in the notice, and replaying a saved event does not mutate the plan
 again.
 
-Transient provider failures are rendered as compact retry notices showing the attempt, backoff delay, human-readable cause, and a bounded provider message; the raw nested SDK exception is kept out of the scroll buffer and retained only in debug logs.
+A provider request that is being retried shows as one live line under the transcript (`⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s`) and leaves one row when it ends, however many retries it took; `/details verbose` and the transcript view list each attempt. The raw nested SDK exception is kept out of the scroll buffer and retained only in debug logs.
 
 ### Built-in slash commands
 
