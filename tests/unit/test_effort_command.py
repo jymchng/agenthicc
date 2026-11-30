@@ -15,6 +15,7 @@ from agenthicc.commands.command import BusyPolicy, CommandContext
 from agenthicc.config import AgenthiccConfig
 from agenthicc.effort import LADDER, EffortState
 from agenthicc.runners.tui_session import TUISession
+from agenthicc.tui.conversation_store import AppState
 from agenthicc.tui.trigger import TriggerContext
 from agenthicc.tui.triggers.slash_command import SlashCommandTrigger
 
@@ -31,7 +32,9 @@ class _Harness:
         self.console = Console(record=True, width=110)
         self.notes: list[tuple[str, str]] = []
         self.interactive = interactive
-        fake_session = SimpleNamespace(_ctx=SimpleNamespace(effort=self.state, cfg=self.cfg))
+        fake_session = SimpleNamespace(
+            _ctx=SimpleNamespace(effort=self.state, cfg=self.cfg, app_state=AppState())
+        )
         self._set = lambda value: TUISession.set_effort(fake_session, value)  # type: ignore[arg-type]
 
     def run(self, args: str = "") -> str:

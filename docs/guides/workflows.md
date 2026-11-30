@@ -244,6 +244,33 @@ with the same gate used by `confirm_chapter_complete`; a valid artifact gets
 one idempotent receipt, while an invalid/missing artifact retries only that
 chapter. Earlier chapter receipts and artifacts remain untouched.
 
+### A phase that gives up says why
+
+A phase is retried when its turn ends without its transition tool being called.
+From the second attempt on, the transcript shows a line such as
+`⟳ implement: attempt 3 of 5; goal_implemented() was not called`, so the budget
+being spent is visible.
+
+When the attempts are used up the run pauses, and the transcript ends with an
+error row that names the workflow, the phase and the reason, for example:
+
+```text
+✗ goal_flow stopped in phase 'implement_goal': implement phase never called
+  goal_implemented() in 5 attempts. Run 5943da87 is saved.
+  /workflow resume 5943da8732234ebca825d5e97570910b to try again.
+```
+
+The row is a conversation event, so it also appears in `/replay`, the session
+export and the agents hub detail page. The short pause notice mentions a
+provider only when a provider error caused the pause.
+
+A runner reports this with two helpers from `agenthicc.workflows.phase_lifecycle`:
+`announce_phase_retry(conversation, phase=, attempt=, max_attempts=,
+expected_tool=)` at the top of each attempt, and
+`phase_exhausted_reason(phase, expected_tool, attempts)` for the context's
+`fail_reason`. A runner that sets any other `fail_reason` text still gets the
+error row, with that text.
+
 ### Workflow errors are saved before the TUI returns to idle
 
 All workflow setup, phase, provider, tool, timeout, cancellation, and other

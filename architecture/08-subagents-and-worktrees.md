@@ -49,10 +49,10 @@ sequenceDiagram
 
 Rules the pool enforces:
 
-- **Roles.** Built-in roles are `explorer`, `planner`, `implementer`,
-  `executor`, `tester`, `reviewer`, `documenter`, `verifier`, `researcher` and
-  `security_reviewer`. A role supplies a prompt, a turn limit, a timeout and a
-  tool allow-list. Registering a role grants nothing: the pool intersects the
+- **Roles.** The nine built-in roles are `explorer`, `planner`, `implementer`,
+  `executor`, `tester`, `reviewer`, `documenter`, `verifier` and `researcher`.
+  A role supplies a prompt, a timeout and a tool allow-list; a worker's turns
+  are not limited. Registering a role grants nothing: the pool intersects the
   allow-list with the parent's visible tools and capability policy.
 - **Isolation of memory.** A worker owns a fresh short-term memory. Its provider
   messages are never appended to the parent's. Its final response is the result

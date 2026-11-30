@@ -187,6 +187,23 @@ subagents"); only you push and open the pull request. Read-only work (answering
 questions, investigating, reviewing) needs no branch. Only an explicit
 instruction from the user to merge overrides step 5.
 
+## Optional workflow: proposals as issues
+
+Not the default. When a study or review yields several independent proposals
+for the owner to choose among, an agent may publish each as a GitHub issue
+instead of building anything:
+
+- One issue per proposal, titled `[<PRD id> <proposal id>] <what it does>`,
+  with the gap, the evidence, the proposed change, size and risks, and a link to
+  the PRD at a commit. The PRD lists the issue numbers.
+- The owner decides by label: `should-implement` (green) or
+  `should-NOT-implement` (red). Agents never apply either label.
+- Only an issue labelled `should-implement` is built, starting with its own PRD
+  and then the delivery workflow above. One labelled `should-NOT-implement` is
+  closed business.
+- Open issues only when the user asked for them. The steps are in
+  [AGENTS.md](AGENTS.md#proposing-work-as-issues-for-the-owner-to-decide-optional).
+
 ## Commits, hooks and pushing
 
 - `uvx pre-commit install` wires two stages. **Commit** runs file hygiene,

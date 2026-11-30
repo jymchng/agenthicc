@@ -1,7 +1,7 @@
 ---
 title: "PRD-278: Show the Reasoning Effort in the Status Line When One Is in Force"
-status: Proposed
-version: 0.1.0
+status: Implemented
+version: 1.0.0
 created: 2026-11-29
 scope: "a visible indicator of the session's resolved reasoning effort on the TUI surfaces that already show the model, shown only when an effort other than none is in force"
 related_prds:
@@ -150,3 +150,26 @@ shows which model is running.
   today; the launch form stores one, the session record was not checked.
 - No mock-up was rendered; the example lines are written by hand from the
   current status line format.
+
+## 9. Implementation record
+
+Shipped as 1.0.0 on the status line, the welcome banner and the screen-reader
+status. The owner accepted the recommendations of section 6 (2026-11-29).
+
+| Piece | Where |
+|---|---|
+| `effort_indicator`, `effort_is_costly` | `effort.py` |
+| The reactive `effort` signal | `tui/conversation_store.py` |
+| Set at session start and by `set_effort` | `runners/tui_session.py` |
+| The status segment (priority 4, after the model) and the spoken sentence | `tui/workspace/components.py` |
+| The banner field | `tui/welcome.py` |
+
+Tests: `tests/unit/test_effort_indicator.py` covers criteria 1 to 7.
+
+Not shipped, with the reason:
+
+| Criterion | State |
+|---|---|
+| 8, a subagent worker's own effort on its panel row | Not done. A worker's row state carries no effort today; adding it changes the subagent event contract and belongs with the subagent work (SUBAGENT-20) |
+| Agents hub row and detail (section 3.1) | Not done. A background session record stores only the `--effort` flag it was launched with, not its resolved effort, so the hub cannot show a truthful value yet |
+| The turn's effective effort when an agent definition or phase overrides it (section 8) | Still not verified. The indicator shows the session's resolved effort |

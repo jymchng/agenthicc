@@ -33,6 +33,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_phase_counter()` keep a counter of the current phase in the checkpoint.
 - **The guide says what a resume restores**, restarts and does not restore.
 
+### Added — the reasoning effort beside the model (PRD-278)
+
+- **An effort indicator.** The status line, the welcome banner and the screen-reader status
+  show the session's resolved reasoning effort after the model (`opus-4.8 · high`) when one is
+  in force. It is hidden when the effort is unset or `none`, uses the warning tone for `xhigh`
+  and `max`, and updates as soon as `/effort` changes it.
+
+### Fixed — a workflow that gives up now says why (PRD-274)
+
+- **A durable stop message.** When a workflow's runner returns a failed state (for example a
+  phase used all its attempts without its transition tool being called), the transcript now ends
+  with an error row naming the workflow, the phase, the reason and the resume command. It used to
+  end with the agent's own text and a two-second notice.
+- **A truthful pause notice.** It no longer says "non-retryable provider error … fix the
+  provider/model configuration" when no provider error occurred.
+- **Visible retries.** `goal_flow` shows each retried attempt (`⟳ implement: attempt 3 of 5; …`).
+
 ### Removed — code no session could reach (ARCH-01)
 
 - **Unreachable modules.** `tools/tui_screenshot.py` (a tool no tool list offered), the S3 and

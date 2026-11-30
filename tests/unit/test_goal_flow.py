@@ -245,6 +245,7 @@ def _runner_without_handle() -> GoalFlowRunner:
             session_memory=object(),
             cfg=AgenthiccConfig(),
             agent_runner=SimpleNamespace(),
+            conv_store=None,
         ),
         None,
     )
