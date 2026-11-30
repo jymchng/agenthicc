@@ -9,6 +9,152 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — editable phase plans (PRD-272)
+
+- **The design is a phase plan.** The design phase builds it with `add_phase`, `update_phase`,
+  `remove_phase`, `set_transition`, `remove_transition` and `show_phase_plan`, and ends with
+  `finalize_design(summary, workflow_name)` (it was `finalize_design(design, workflow_name)`).
+  Every edit commits a receipt; the plan is on the run's context, so it is checkpointed and an
+  interrupted design resumes with the agreed phases. `finalize_design` is refused, naming each
+  defect, while the plan has an unknown transition target, no start phase, an unreachable phase or
+  no ending phase.
+- **The plan names the files and is checked against the code.** The finished design lists
+  `phases/<name>.py` for each phase. Validation compares the plugin's phases, order,
+  `next`/`on_reject`/`on_error` edges, `agent_type`, `mode_override` and `max_turns` with the plan,
+  and checks that a phase designed with a gate defines `gate(runner, ctx)`, and reports each difference as a warning naming
+  the phase (`plan` category). `validate_workflow_cache_contract()` runs the same comparison. A
+  checkpoint written after the design phase without a plan is refused on restore.
+- **An opt-in editable work plan for generated workflows.** `agenthicc.workflows.phase_plan`
+  offers `WorkPlan` and `make_work_plan_tools` (`append_unit`, `insert_unit`, `postpone_unit`,
+  `bring_forward_unit`, `skip_unit`, `delete_unit`) with stable ids, receipts, logical deletion and
+  bounded sizes. `create_workflow` teaches it through the new `describe_work_plan_helper()` tool.
+  No tool lets a running workflow define a prompt, a tool or a capability. `goal_flow` is unchanged.
+- Not included: opening a published workflow's plan to change one phase.
+
+### Changed — create_workflow validation has one mode, and it advises (PRD-276)
+
+- **No strictness switch.** `validate_workflow_file` lost its `strict_cache_contract` parameter.
+  Every check always runs: checkpoint topology, error recovery, phase lifecycle, transition tools,
+  prompt cache, capabilities, optional integrations, question policy, phase metadata and the
+  PRD-271 layout checks.
+- **Findings are warnings.** The report's `result` is `PASS`, `WARNING` or `FAIL`, and a warning no
+  longer blocks `approve_workflow`. The validating agent reads the warnings and decides.
+- **Only an unloadable package fails**, and `errors` holds only those findings: no `runner.py`, a
+  syntax error, a symlink or a path outside the project, an import that raises, no plugin of the
+  approved name, a runner the smoke run cannot construct, or a custom runner whose checkpoint
+  codec does not round-trip its context.
+- **Accepted warnings are recorded.** The publication receipt carries `accepted_warnings`, and the
+  summary phase lists each one for the user.
+
+### Changed — create_workflow authors one module per phase (PRD-271)
+
+- **The instructions ask for a package, not one large `runner.py`.** The design and generation
+  prompts state the layout: `runner.py` stays the entry point and holds the plugin class, the
+  `PhaseSpec`s and the runner class with `run()`, `resume()` and the dispatch loop; `state.py`
+  holds the state enum, the context and the checkpoint codec; `contract.py` holds
+  `CACHE_CONTRACT`; and each phase is a module `phases/<phase>.py` exporting `PROMPT`,
+  `make_tools(event, data)`, `run(runner, ctx, memory)` and an optional `gate(runner, ctx)`.
+  They used to say "write the workflow's own runner inside the same file".
+- **Generation writes whole modules.** The prompt no longer prescribes `write_file` for the first
+  `runner.py` chunk and `append_file` for each following chunk of 60 to 80 lines. It asks for one
+  `write_file` call per module, `runner.py` last, so an interrupted generation leaves whole
+  modules on disk.
+- **`show_workflow_template()` returns the package.** Its result has `files` (path to source, seven
+  files) and `write_order` in place of one 623-line `source`. `describe_runner_pattern()` returns
+  the layout as `package_layout` and `phase_module_interface`, and lists `CodePlanRunner` under
+  `api_references` instead of offering two large built-in runners as `reference_implementations`.
+- **Validation checks the layout, and only warns.** Every validation reports a `layout` category
+  that is `pass` or `warning`, never `fail`. The warnings name a declared phase with no module of
+  its own, phase prompts, transition-tool factories and gates left in `runner.py`, `runner.py`
+  over 600 lines, and any file over 800 with its largest definitions. There is one mode and no
+  setting for it. A layout finding cannot fail a report, override an approval or block
+  publication; `runner.py` is still required, and its absence is still an error.
+- **Nothing that already works changes.** The loader, the checkpoint format and the phase
+  lifecycle are untouched. A hand-written or already-published workflow that keeps everything in
+  `runner.py` loads, runs and validates as before, with layout warnings added to its report.
+
+### Changed — create_workflow's prompts and tools agree (PRD-273)
+
+- **One definition of each phase prompt.** `create_workflow/prompts.py` holds every phase prompt.
+  The plugin declares each one as its phase's `system_prompt_override` and the runner sends the
+  same string. The plugin used to carry a second copy that had drifted: it told the author to call
+  `mark_generation_complete(summary, path)`, a signature the tool does not have.
+- **A prompt names the tools its phase carries, and no others.** `create_workflow/toolsets.py`
+  builds each phase's tool list, and a test compares it with the prompt for every phase.
+- **The package self-check is offered where files exist.** `validate_workflow_cache_contract()`
+  moved from the design phase, where no file exists, to the generation phase, which did not have
+  it. It takes no path now: it checks the run's own pending package, with the settings the
+  validation phase uses.
+- **Generation can revise.** New package-scoped tools `list_files()`,
+  `replace_in_file(path, old, new, replace_all=false)` and `delete_file(path)`. A repair changes the
+  part of a file that is wrong instead of rewriting the file, and an obsolete module is deleted
+  rather than published. `runner.py` cannot be deleted. Each tool is refused outside the run's
+  own package and after the run stops owning it.
+- **One runner template.** `show_workflow_template()` returns the custom-runner workflow.
+  `show_example_workflow()` returned the same 27,000 characters by default; it now returns only
+  the declarative fallback and takes no `style` argument.
+- **agenthicc's documentation and source tools can be called while authoring.** The design and
+  generation prompts named `inspect_agenthicc_source()` and its four siblings, but an authoring
+  turn offers only the tools in its list and they were not in it. They are now.
+- **The session tools are selected by name.** `make_session_tools(snapshot)` replaces a
+  `[-2:]` slice of the inspection list; `make_inspection_tools()` takes no argument.
+
+### Changed — the retries of a provider request are one live line and one row (PRD-277)
+
+- **One line while it lasts.** A turn that hit a rate limit used to print a three-line
+  `Network issue · retry 7/10` notice for each transport retry and a `Provider step failed;
+  retrying (k/N)` row for each provider-step retry inside it: about 240 lines for ten attempts.
+  The episode is now one row under the transcript that updates in place,
+  `⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s`. The wait counts
+  down, a ring turns while the request is out, and `4 quick retries` counts the provider-step
+  retries of the attempt. The status line's state segment reads `Retrying`; it no longer carries
+  `Retrying (2/5) in 8s`.
+- **One row after.** `⟳ Rate limited by openai · recovered after 3 retries (2m 41s)`,
+  `· gave up after 10 attempts (17m 15s, 121 requests)` or `· stopped by you after 4 retries`.
+  One retry that worked in under five seconds leaves no row. `/details verbose`, and Enter on the
+  episode in the transcript view, list each attempt with its time, HTTP status, wait and quick
+  retries, and the provider's message once.
+- **It says what it is.** The heading comes from the HTTP status and the failure kinds: a 429 is
+  `Rate limited`, a 5xx `overloaded`, a timeout `did not answer in time`. `Network issue` heads a
+  connection error and nothing else.
+- **The final count is the episode's.** `Rate limited by openai; retried 10 times.` counted only
+  the transport retries. A failure that was retried first now reads `Rate limited by openai; gave
+  up after 10 attempts over 17m 15s (121 requests).`, for any failure kind, counted from the same
+  events as the row above it. The action line is unchanged.
+- **No fragment of the provider's message.** The message stored on a retry event was cut at the
+  first quote character, so `"You've exceeded your quota"` was stored as `You`. It is now taken
+  whole (240 characters, then an ellipsis), and a one-word message is never shown.
+- **Every transcript folds the same way.** A resumed session's replay, the transcript view, the
+  fullscreen pane and the agents hub's transcript show the episode's row; the hub's peek panel
+  adds a `retry` line and its Activity column shows where a running session's episode stands. A
+  subagent worker's retry shows on its own panel row. A log written by an older release folds
+  too, because folding happens when a transcript is drawn; its stored failure message keeps the
+  old count, and the row above it states the attempts and requests.
+- **Without animation.** With `reduced_motion` or `screen_reader` the line has no ring, no
+  countdown and no quick-retry count. It ends in `next try at 10:21:13 AM` and changes only when
+  the attempt does; a screen reader hears each attempt once.
+- **The events are unchanged.** `network_retry`, `provider_recovery_retry` and the provider-step
+  `system` text are still written one per retry, with the payloads they had, and the kernel still
+  receives `TransportRetryScheduled` and `ProviderRecoveryRetryScheduled`. Headless and background
+  output emit what they emitted; the failure message they carry is the corrected one.
+- **For extension authors.** `ConversationStore.begin_retry` now takes `cause=` (a
+  `tui.retry_episode.RetryCause`), `provider=` and `status_code=`, `RetryNotice` carries them with
+  `quick_retries` and `next_try_at`, and the notice lasts until `end_retry()` instead of ending
+  with its countdown. `tui.activity.retry_text` is removed. `failure_copy(retries=)` is replaced
+  by `failure_copy(gave_up=)`. `network_retry` and `provider_recovery_retry` no longer have
+  scrollback renderers; `retry_episode` does.
+
+### Changed — `goal_flow` no longer gives up on an agent that is working (PRD-275)
+
+- **Working attempts have their own budget.** A phase attempt in which the agent ran a tool or
+  changed a file, and then ended without the phase's transition tool, is continued with "Continue
+  the work…" and no longer uses one of the five attempts. It has a separate budget of fifteen. An
+  attempt in which the agent only talked still counts against the five.
+- **`max_phase_attempts`** in `[workflows.goal_flow]` sets the budget (default 5, at most 20).
+- **A question before giving up.** In an interactive session `goal_flow` asks whether to keep
+  trying, skip the goal, or stop. Unattended sessions and unanswered questions pause as before.
+- **The stop reason says how far the run got** (`…; goals: 3 verified, 1 active, 2 pending`).
+
 ### Fixed — resuming a workflow no longer loses or repeats work silently (PRD-279)
 
 - **Every built-in workflow is resumed by the recovery gate.** `nox -s workflow_recovery` now
