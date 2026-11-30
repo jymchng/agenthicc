@@ -229,8 +229,17 @@ async def test_design_tools_edit_the_context_plan_in_place_and_report_open_defec
 
 def test_a_matching_plugin_has_no_conformance_findings() -> None:
     plan = _plan()
-    edges = {"plan": {"next": "verify"}, "verify": {"next": "report", "on_reject": "plan"}}
-    assert conformance_findings(plan, ["plan", "verify", "report"], edges) == []
+    specs = {
+        "plan": {"next": "verify", "agent_type": "planner", "max_turns": 20},
+        "verify": {
+            "next": "report",
+            "on_reject": "plan",
+            "agent_type": "verifier",
+            "max_turns": 20,
+        },
+        "report": {"agent_type": "auto", "max_turns": 20},
+    }
+    assert conformance_findings(plan, ["plan", "verify", "report"], specs) == []
 
 
 def test_conformance_names_the_phase_that_differs() -> None:
@@ -238,7 +247,7 @@ def test_conformance_names_the_phase_that_differs() -> None:
     findings = conformance_findings(
         plan,
         ["plan", "check", "report"],
-        {"plan": {"next": "report"}},
+        {"plan": {"next": "report", "agent_type": "planner", "max_turns": 20}},
     )
     text = "\n".join(findings)
     assert "phase 'verify' is in the design but the plugin declares no PhaseSpec" in text
@@ -259,16 +268,26 @@ def test_validation_compares_a_real_package_with_the_plan(tmp_path: Path) -> Non
     names = plain.phase_names
     assert names, plain.render()
 
+    specs = plain.evidence["phase_specs"]
+    assert isinstance(specs, dict)
     matching = PhasePlan()
     for name in names:
-        matching.add_phase(name, "x")
+        spec = specs[name]
+        matching.add_phase(
+            name,
+            "x",
+            role=str(spec["agent_type"]),
+            mode=str(spec["mode_override"] or ""),
+            max_turns=int(spec["max_turns"]),
+        )
     for source, target in zip(names, names[1:], strict=False):
         matching.set_transition(source, "done", target)
+        matching.set_transition(source, "rejected", names[0])
     report = validate_workflow_file(
         str(package), expected_name="release_check", root=tmp_path, phase_plan=matching
     )
     assert report.ok
-    assert report.categories["plan"] == "pass"
+    assert report.categories["plan"] == "pass", report.render()
     assert not [w for w in report.warnings if w.startswith("plan:")], report.render()
 
     different = PhasePlan()
@@ -280,3 +299,68 @@ def test_validation_compares_a_real_package_with_the_plan(tmp_path: Path) -> Non
     assert report.categories["result"] == "warning"
     assert any("phase 'invented' is in the design" in w for w in report.warnings)
     assert any(f"declares phase {names[0]!r}" in w for w in report.warnings)
+
+
+def test_conformance_compares_role_mode_and_turn_limit() -> None:
+    plan = PhasePlan()
+    plan.add_phase("a", "x", role="reviewer", mode="Plan", max_turns=7)
+    spec = {"a": {"agent_type": "executor", "mode_override": None, "max_turns": 20}}
+    text = "\n".join(conformance_findings(plan, ["a"], spec))
+    assert "agent_type='executor', the design says role 'reviewer'" in text
+    assert "mode_override=None, the design says mode 'Plan'" in text
+    assert "max_turns=20, the design says 7" in text
+
+
+def test_auto_role_and_empty_mode_leave_the_plugin_free() -> None:
+    plan = PhasePlan()
+    plan.add_phase("a", "x")
+    spec = {"a": {"agent_type": "executor", "mode_override": "Yolo", "max_turns": 20}}
+    assert conformance_findings(plan, ["a"], spec) == []
+
+
+def test_a_designed_gate_must_exist_in_the_phase_module(tmp_path: Path) -> None:
+    package = write_template_package(tmp_path / "workflows" / "release_check")
+    report = validate_workflow_file(str(package), expected_name="release_check", root=tmp_path)
+    names = report.phase_names
+    assert names
+    plan = PhasePlan()
+    for name in names:
+        plan.add_phase(name, "x", gate=True)
+    module = package / "phases" / f"{names[0]}.py"
+    assert module.is_file()
+    module.write_text(
+        module.read_text(encoding="utf-8") + "\n\ndef gate(runner, ctx):\n    return True\n"
+    )
+    gated = validate_workflow_file(
+        str(package), expected_name="release_check", root=tmp_path, phase_plan=plan
+    )
+    gate_warnings = [w for w in gated.warnings if "runner-owned gate" in w]
+    assert not any(f"phase {names[0]!r}" in w for w in gate_warnings)
+    for name in names[1:]:
+        text = (package / "phases" / f"{name}.py").read_text(encoding="utf-8")
+        if "def gate(" not in text:
+            assert any(f"phase {name!r}" in w for w in gate_warnings), gated.render()
+
+
+def test_an_unloadable_package_is_not_compared_with_the_plan(tmp_path: Path) -> None:
+    path = tmp_path / "broken.py"
+    path.write_text("def broken(:\n", encoding="utf-8")
+    plan = PhasePlan()
+    plan.add_phase("a", "x")
+    report = validate_workflow_file(
+        str(path), expected_name="broken", root=tmp_path, phase_plan=plan
+    )
+    assert not report.ok
+    assert "plan" not in report.categories
+    assert not [w for w in report.warnings if w.startswith("plan:")]
+
+
+def test_a_malformed_plan_in_a_checkpoint_is_refused() -> None:
+    from agenthicc.workflows.create_workflow.state import CreateWorkflowState
+
+    ctx = CreateWorkflowContext(intent="build it", run_id="r")
+    ctx.state = CreateWorkflowState.GENERATE
+    payload = json.loads(json.dumps(context_to_payload(ctx)))
+    payload["fields"]["phase_plan"] = {"phases": "not a list"}
+    with pytest.raises(CheckpointValidationError, match="phase plan is invalid"):
+        context_from_payload(payload)

@@ -2653,6 +2653,20 @@ async def test_validate_approves_over_warnings_and_records_them(tmp_path: Path) 
     assert ctx.validation_evidence["errors"] == []
     assert ctx.artifacts["validate"].metadata["ok"] is True
     assert "result: WARNING" in ctx.validation_report
+    # The receipt records what was accepted, and the summary phase is told to list it.
+    assert ctx.publication["accepted_warnings"] == warnings
+    ctx.generation_summary = "wrote demo"
+    seen: dict[str, str] = {}
+
+    async def summarize_turn(text: str, **_kwargs: object) -> None:
+        seen["text"] = text
+
+    runner._run_turn = summarize_turn  # type: ignore[method-assign]
+    assert await runner._summarize(ctx) is CreateWorkflowState.COMPLETE
+    assert f"Warnings accepted at publication ({len(warnings)})" in seen["text"]
+    assert all(str(warning) in seen["text"] for warning in warnings)
+    ctx.state = CreateWorkflowState.COMPLETE
+    assert f"Accepted warnings ({len(warnings)})" in ctx.summary
 
 
 async def test_work_plan_helper_tool_describes_only_queue_operations() -> None:

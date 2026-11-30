@@ -351,10 +351,12 @@ def make_validation_tools(
     async def approve_workflow(summary: str) -> dict[str, object]:
         """Signal that the generated workflow is correct and ready to finish.
 
-        Call this only when the deterministic validation report shows no errors
-        and the workflow's phases and prompts match the approved design.
+        Call this when the deterministic validation report lists nothing unloadable
+        and the workflow's phases and prompts match the approved design. Warnings are
+        advice: you may approve over them, and the runner records the ones you accepted.
 
-        Do NOT call this if the report shows any error — call reject_workflow instead.
+        Do NOT call this if the report lists an unloadable finding or a warning you
+        judge serious enough to fix now — call reject_workflow instead.
 
         Args:
             summary: One or two sentences describing what you verified.

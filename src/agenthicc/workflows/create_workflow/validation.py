@@ -1629,7 +1629,7 @@ def _validate_imported_workflow(
             ],
             "optional_integrations": integration_evidence,
             "layout": [finding.to_evidence() for finding in layout_findings],
-            "phase_edges": _declared_edges(target),
+            "phase_specs": _declared_specs(target),
         },
         skipped_checks=(
             ("optional browser/MCP runtime health is not probed by static validation",)
@@ -1639,21 +1639,24 @@ def _validate_imported_workflow(
     )
 
 
-def _declared_edges(plugin: type[WorkflowPlugin]) -> dict[str, dict[str, str]]:
-    """Each declared phase's ``next``, ``on_reject`` and ``on_error`` targets, by phase name."""
+def _declared_specs(plugin: type[WorkflowPlugin]) -> dict[str, dict[str, str | int | None]]:
+    """Each declared phase's edges, role, mode and turn limit, by phase name (PRD-272)."""
     from agenthicc.workflows.plugin import PhaseSpec
 
-    edges: dict[str, dict[str, str]] = {}
+    specs: dict[str, dict[str, str | int | None]] = {}
     phases = plugin.phases if isinstance(plugin.phases, list) else []
     for phase in phases:
         if not isinstance(phase, PhaseSpec):
             continue
-        edges[phase.name] = {
-            field_name: target
-            for field_name in ("next", "on_reject", "on_error")
-            if isinstance(target := getattr(phase, field_name), str)
+        specs[phase.name] = {
+            "next": phase.next,
+            "on_reject": phase.on_reject,
+            "on_error": phase.on_error,
+            "agent_type": phase.agent_type,
+            "mode_override": phase.mode_override,
+            "max_turns": phase.max_turns,
         }
-    return edges
+    return specs
 
 
 def _with_plan(report: ValidationReport, plan: PhasePlan | None) -> ValidationReport:
@@ -1663,15 +1666,20 @@ def _with_plan(report: ValidationReport, plan: PhasePlan | None) -> ValidationRe
     """
     if plan is None or not report.ok:
         return report
-    raw_edges = report.evidence.get("phase_edges")
-    edges: dict[str, dict[str, str]] | None = None
-    if isinstance(raw_edges, dict):
-        edges = {
-            str(name): {str(k): str(v) for k, v in value.items()}
-            for name, value in raw_edges.items()
+    raw_specs = report.evidence.get("phase_specs")
+    specs: dict[str, dict[str, str | int | None]] | None = None
+    if isinstance(raw_specs, dict):
+        specs = {
+            str(name): {
+                str(key): item
+                for key, item in value.items()
+                if item is None or isinstance(item, str | int)
+            }
+            for name, value in raw_specs.items()
             if isinstance(value, dict)
         }
-    findings = conformance_findings(plan, report.phase_names, edges)
+    findings = conformance_findings(plan, report.phase_names, specs)
+    findings.extend(_gate_findings(plan, Path(report.path)))
     categories = {**report.categories, "plan": "warning" if findings else "pass"}
     warnings = (*report.warnings, *findings)
     categories["result"] = "warning" if warnings else "pass"
@@ -1681,6 +1689,35 @@ def _with_plan(report: ValidationReport, plan: PhasePlan | None) -> ValidationRe
         categories=categories,
         evidence={**report.evidence, "plan_revision": plan.revision},
     )
+
+
+def _gate_findings(plan: PhasePlan, package: Path) -> list[str]:
+    """Warn for a phase designed with a runner-owned gate whose module defines no ``gate``."""
+    if not package.is_dir():
+        return []
+    found: list[str] = []
+    for phase in plan.phases:
+        if not phase.gate:
+            continue
+        module = package / "phases" / f"{phase.name}.py"
+        try:
+            source = module.read_text(encoding="utf-8")
+        except OSError:
+            source = ""
+        defines_gate = False
+        try:
+            defines_gate = any(
+                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "gate"
+                for node in ast.parse(source).body
+            )
+        except SyntaxError:
+            pass
+        if not defines_gate:
+            found.append(
+                f"plan: phase {phase.name!r} is designed with a runner-owned gate, but "
+                f"phases/{phase.name}.py defines no gate(runner, ctx)."
+            )
+    return found
 
 
 def _static_workflow_report(

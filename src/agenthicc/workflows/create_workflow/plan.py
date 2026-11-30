@@ -480,16 +480,18 @@ def _phase_from(raw: Mapping[str, object]) -> PlanPhase:
 def conformance_findings(
     plan: PhasePlan,
     phase_names: Sequence[str],
-    phase_edges: Mapping[str, Mapping[str, str]] | None,
+    phase_specs: Mapping[str, Mapping[str, str | int | None]] | None,
 ) -> list[str]:
-    """Compare a generated plugin's phases and edges with the plan.
+    """Compare a generated plugin's phases with the plan.
 
-    ``phase_edges`` maps a plugin phase to its declared ``next``, ``on_reject``
-    and ``on_error`` targets; ``None`` when the report could not read them (a
-    static-only validation), which skips the edge comparison. A ``PhaseSpec``
-    edge must be an outcome the plan gave that phase; the plan may name more
-    outcomes than the plugin declares edges, because a custom runner routes
-    tool outcomes in code. Every finding names the phase it concerns.
+    ``phase_specs`` maps a plugin phase to its declared ``next``, ``on_reject``,
+    ``on_error``, ``agent_type``, ``mode_override`` and ``max_turns``; ``None``
+    when the report could not read them (a static-only validation), which skips
+    everything but the names and their order. A ``PhaseSpec`` edge must be an
+    outcome the plan gave that phase; the plan may name more outcomes than the
+    plugin declares edges, because a custom runner routes tool outcomes in code.
+    A plan role of ``auto`` and an empty plan mode leave the plugin free. Every
+    finding names the phase it concerns.
     """
     found: list[str] = []
     planned = list(plan.names)
@@ -512,16 +514,36 @@ def conformance_findings(
             f"plan: the plugin orders its phases {common_actual}, the design orders them "
             f"{common_plan}; the first phase is the start phase."
         )
-    if phase_edges is not None:
-        for name in common_plan:
-            phase = plan.get(name)
-            if phase is None:
-                continue
-            allowed = {t.target for t in phase.transitions}
-            for field_name, target in sorted(phase_edges.get(name, {}).items()):
-                if target not in allowed:
-                    found.append(
-                        f"plan: phase {name!r} sets {field_name}={target!r}, but the design gives "
-                        f"it no transition to {target!r} (design targets: {sorted(allowed)})."
-                    )
+    if phase_specs is None:
+        return found
+    for name in common_plan:
+        phase = plan.get(name)
+        spec = phase_specs.get(name)
+        if phase is None or spec is None:
+            continue
+        allowed = {t.target for t in phase.transitions}
+        for field_name in ("next", "on_reject", "on_error"):
+            target = spec.get(field_name)
+            if isinstance(target, str) and target not in allowed:
+                found.append(
+                    f"plan: phase {name!r} sets {field_name}={target!r}, but the design gives "
+                    f"it no transition to {target!r} (design targets: {sorted(allowed)})."
+                )
+        agent_type = spec.get("agent_type")
+        if phase.role != "auto" and agent_type != phase.role:
+            found.append(
+                f"plan: phase {name!r} has agent_type={agent_type!r}, the design says "
+                f"role {phase.role!r}."
+            )
+        mode = spec.get("mode_override")
+        if phase.mode and mode != phase.mode:
+            found.append(
+                f"plan: phase {name!r} has mode_override={mode!r}, the design says "
+                f"mode {phase.mode!r}."
+            )
+        turns = spec.get("max_turns")
+        if turns != phase.max_turns:
+            found.append(
+                f"plan: phase {name!r} has max_turns={turns!r}, the design says {phase.max_turns}."
+            )
     return found

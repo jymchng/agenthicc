@@ -346,7 +346,7 @@ If a generated plugin uses an optional service, declare its dependency on the
 plugin rather than relying on a prompt convention:
 
 ```python
-required_integrations = ("playwright",)       # validation fails if unavailable
+required_integrations = ("playwright",)       # validation warns if unavailable
 optional_integrations = ("mcp",)             # unavailable is reported as degraded
 integration_fallbacks = {"playwright": "text-only report"}
 ```

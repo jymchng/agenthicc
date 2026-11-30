@@ -244,7 +244,7 @@ Implemented as version 0.2.0, after PRD-273, PRD-271 and PRD-276.
 | Part A: `PhasePlan` with add, update, remove, transitions, defects, finalize, receipts, payload codec | `create_workflow/plan.py` |
 | Part A: the seven design tools; `finalize_design(summary, workflow_name)` | `create_workflow/phase_tools.py`, `toolsets.py` |
 | Part A: the plan on the context and in the checkpoint; a post-design checkpoint without one is refused | `create_workflow/state.py`, `workflows/checkpoint.py` |
-| Part A: conformance of phases, order and edges, as warnings naming the phase (PRD-276 makes every contract finding advisory, so criterion 4's "fails" is "warns") | `create_workflow/validation.py`, `plan.py` |
+| Part A: conformance of phases, order, edges, role, mode, turn limit and gate, as warnings naming the phase (PRD-276 makes every contract finding advisory, so criterion 4's "fails" is "warns") | `create_workflow/validation.py`, `plan.py` |
 | Part B: `WorkPlan` and the six tools; `describe_work_plan_helper()` teaches it | `workflows/phase_plan.py`, `create_workflow/inspection_tools.py` |
 
 Not done: criterion 5, opening a published workflow's plan and regenerating one

@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defect, while the plan has an unknown transition target, no start phase, an unreachable phase or
   no ending phase.
 - **The plan names the files and is checked against the code.** The finished design lists
-  `phases/<name>.py` for each phase. Validation compares the plugin's phases, order and
-  `next`/`on_reject`/`on_error` edges with the plan and reports each difference as a warning naming
+  `phases/<name>.py` for each phase. Validation compares the plugin's phases, order,
+  `next`/`on_reject`/`on_error` edges, `agent_type`, `mode_override` and `max_turns` with the plan,
+  and checks that a phase designed with a gate defines `gate(runner, ctx)`, and reports each difference as a warning naming
   the phase (`plan` category). `validate_workflow_cache_contract()` runs the same comparison. A
   checkpoint written after the design phase without a plan is refused on restore.
 - **An opt-in editable work plan for generated workflows.** `agenthicc.workflows.phase_plan`

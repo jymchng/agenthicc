@@ -4396,7 +4396,8 @@ and only they stop publication. Layout findings (`check_layout`, PRD-271) are
 warnings prefixed `layout:`; the report's `layout` category is `pass` or
 `warning`. With `phase_plan`, the plugin's phases and edges are compared with the
 approved design and each difference is a `plan:` warning naming its phase (category
-`plan`). The warnings an approved package carried are recorded as
+`plan`): phases, order, `next`/`on_reject`/`on_error` edges, `agent_type`, `mode_override`,
+`max_turns`, and a designed gate with no `gate(runner, ctx)` in `phases/<name>.py`. The warnings an approved package carried are recorded as
 `accepted_warnings` in the publication receipt and listed in the summary.
 
 ### ValidationReport
@@ -4469,9 +4470,9 @@ def conformance_findings(
 ) -> list[str]
 ```
 
-Compares a generated plugin's phases and `next`/`on_reject`/`on_error` edges with the
-plan; every finding names its phase. `None` edges (a static-only validation) skip the
-edge comparison.
+Compares a generated plugin's phases, order, `next`/`on_reject`/`on_error` edges,
+`agent_type`, `mode_override` and `max_turns` with the plan; every finding names its
+phase. `None` specs (a static-only validation) skip everything but names and order.
 
 ### WorkPlan
 

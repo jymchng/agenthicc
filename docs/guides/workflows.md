@@ -702,8 +702,11 @@ validation prompts carry, with the file each phase will live in,
 After generation, validation compares the plugin's phases with the plan and
 reports each difference as a warning that names the phase, in the `plan`
 category: a planned phase with no `PhaseSpec`, a `PhaseSpec` that is not in the
-plan, a different order, and a `next`, `on_reject` or `on_error` edge the plan
-gives that phase no transition for. The plan may name more outcomes than the
+plan, a different order, a `next`, `on_reject` or `on_error` edge the plan gives that
+phase no transition for, a role (`agent_type`), mode (`mode_override`) or
+`max_turns` that differs from the plan (a plan role of `auto` and an empty mode
+leave the plugin free), and a phase designed with a runner-owned gate whose
+`phases/<name>.py` defines no `gate`. The plan may name more outcomes than the
 plugin declares edges, because a custom runner routes tool outcomes in code. A
 checkpoint written after the design phase without a plan is refused when it is
 restored: start a new run.

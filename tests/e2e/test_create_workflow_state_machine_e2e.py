@@ -325,6 +325,12 @@ async def test_e2e_authored_workflow_ships_and_runs_its_own_state_machine(
             ("plan", "verify", "report"),
             "release_check",
             "plan → verify → report, with a runner",
+            # The fields the template's PhaseSpecs declare, so the plan matches the code.
+            {
+                "plan": {"max_turns": 10},
+                "verify": {"mode": "Yolo"},
+                "report": {"max_turns": 4},
+            },
         ),
         "Design finalized.",
         [("write_file", {"path": path, "content": source}) for path, source in files.items()],

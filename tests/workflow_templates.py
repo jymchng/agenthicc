@@ -83,15 +83,23 @@ def load_runner_module(package: Path) -> ModuleType:
 
 
 def design_plan_calls(
-    phases: Sequence[str], workflow_name: str, summary: str
+    phases: Sequence[str],
+    workflow_name: str,
+    summary: str,
+    fields: Mapping[str, Mapping[str, object]] | None = None,
 ) -> list[tuple[str, dict[str, object]]]:
     """The design-phase tool calls that build a linear plan and finalize it (PRD-272).
 
     Each phase leads to the next through its ``done`` outcome, and the last phase
     ends the workflow, so the plan passes the checks ``finalize_design`` applies.
+    *fields* adds ``add_phase`` arguments (``max_turns``, ``mode``, ...) per phase.
     """
     calls: list[tuple[str, dict[str, object]]] = [
-        ("add_phase", {"name": name, "objective": f"Do the {name} work."}) for name in phases
+        (
+            "add_phase",
+            {"name": name, "objective": f"Do the {name} work.", **(fields or {}).get(name, {})},
+        )
+        for name in phases
     ]
     calls.extend(
         ("set_transition", {"phase": source, "outcome": "done", "target": target})
@@ -107,6 +115,7 @@ async def finalize_sample_design(
     phases: Sequence[str] = ("one", "two"),
     workflow_name: str = "demo",
     summary: str = "the design",
+    fields: Mapping[str, Mapping[str, object]] | None = None,
 ) -> object:
     """Build a linear phase plan with the design tools in *tools*, then finalize it.
 
@@ -116,7 +125,7 @@ async def finalize_sample_design(
 
     by_name = {tool_name(tool): tool for tool in tools}
     result: object = None
-    for name, arguments in design_plan_calls(phases, workflow_name, summary):
+    for name, arguments in design_plan_calls(phases, workflow_name, summary, fields):
         function = by_name[name]
         assert callable(function)
         result = await function(**arguments)
