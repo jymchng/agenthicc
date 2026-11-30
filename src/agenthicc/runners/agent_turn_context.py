@@ -177,7 +177,13 @@ if TYPE_CHECKING:
     from agenthicc.agents.definitions import AgentSpec
     from agenthicc.agents.registry import AgentsRegistry
     from agenthicc.subagents.types import SubagentTypeRegistry
-    from agenthicc.config import AgenthiccConfig
+    from agenthicc.config import AgenthiccConfig, InstructionSettings
+
+
+def _default_instruction_settings() -> "InstructionSettings":
+    from agenthicc.config import InstructionSettings
+
+    return InstructionSettings()
 
 
 def _new_subagent_registry() -> "SubagentTypeRegistry":
@@ -222,6 +228,7 @@ class AgentTurnOptions(TypedDict):
     agents_registry: NotRequired["AgentsRegistry | None"]
     subagent_registry: NotRequired["SubagentTypeRegistry"]
     agent_config: NotRequired["AgenthiccConfig | None"]
+    instructions: NotRequired["InstructionSettings"]
 
 
 @dataclass(frozen=True)
@@ -267,6 +274,10 @@ class AgentTurnContext:
     #: Session-owned base registry for spawn_subagents, before agent definitions project in.
     subagent_registry: "SubagentTypeRegistry" = field(default_factory=_new_subagent_registry)
     agent_config: "AgenthiccConfig | None" = None
+    #: ``[instructions]``: whether and how much of the project instruction files
+    #: this turn's system prompt carries (SUBAGENT-32). Every caller passes the
+    #: session's own, so the off switch holds for every kind of turn.
+    instructions: "InstructionSettings" = field(default_factory=_default_instruction_settings)
     completed_turns: int = 0
 
     # ── approval / hooks ──────────────────────────────────────────────────────

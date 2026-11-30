@@ -148,6 +148,7 @@ async def run_authoring_phase(
         conv_store=config.conv_store,
         app_state=config.app_state,
         exec_cfg=execution,
+        instructions=config.cfg.instructions,
         extra_tools=list(tools),
         allowed_tool_names=frozenset(map(tool_name, tools)),
         approval_svc=config.approval_svc,

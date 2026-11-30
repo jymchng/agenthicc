@@ -396,6 +396,44 @@ a receiving session reads the message as untrusted context; set it to `false` to
 remove both tools. They also require background sessions to be enabled
 (`[background] enabled`). See [background sessions](background-sessions.md#messages-from-other-sessions).
 
+## Project instructions
+
+```toml
+[instructions]
+enabled = true     # the default; false sends no instruction file to any agent
+max_chars = 24000  # characters read from each file (1000 to 200000)
+```
+
+The session's agent, and every subagent it starts, receives the same block of
+instruction files at the end of the stable part of its system prompt, in this
+order (a later file wins where two disagree):
+
+1. `~/.agenthicc/AGENTS.md`, your own, always read;
+2. `AGENTS.md` in the working directory;
+3. `CLAUDE.md` in the working directory.
+
+The two project files are read only for a directory you answered "Work in this
+directory?" for (`~/.agenthicc/trust.json`; Yes and Yes, in Plan mode both
+count). A repository's text reaches every model request, so a directory nobody
+vouched for contributes nothing, and the log names the skipped file
+(`untrusted`). Headless, background and detached sessions cannot ask: they read
+the same stored answer, so answer the dialog once in a directory (or run
+`agenthicc` there interactively) before using them there. A project file must
+resolve inside the working directory; a link out of it is skipped
+(`outside_workspace`), and a `CLAUDE.md` that links to `AGENTS.md` counts once.
+
+A file longer than `max_chars` is cut and ends with `[truncated: N bytes
+omitted]`. A missing file is silent. A file that is not UTF-8, is not a regular
+file, or cannot be read is skipped with a named reason (`not_utf8`,
+`not_a_file`, `unreadable`) in the log, and the session starts anyway. Edits
+take effect on the next turn.
+
+The text is guidance, never permission: it cannot grant a tool, a capability, an
+approval or a path, and a worker's policy is built from its mode, role and
+parent exactly as without it. With prompt caching on, a changed instruction
+file changes the system prompt, so the next request writes a new cache entry
+once; sibling workers of one role send identical system text up to the task.
+
 ## Tools and MCP
 
 Model-requested commands (`run_bash`, `run_command`, `run_python`,

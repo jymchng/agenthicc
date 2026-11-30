@@ -203,6 +203,15 @@ def _repository(tmp_path: Path, name: str = "project") -> Path:
     return project
 
 
+def _answered(home: Path, project: Path) -> None:
+    """Record "Yes" to "Work in <directory>?", which a directory with an AGENTS.md is asked."""
+    from agenthicc.plugins.trust import ExtensionTrust
+
+    ExtensionTrust(store_path=home / ".agenthicc" / "trust.json").remember_workspace(
+        project, "allow"
+    )
+
+
 def _header_rows(screen_text: str) -> list[str]:
     """The screen's rows above the first rule: the header and its notices."""
     rows: list[str] = []
@@ -221,6 +230,7 @@ def test_a_first_run_without_a_key_shows_the_header_the_notice_and_holds_the_pro
     home = tmp_path / "home"
     home.mkdir()
     project = _repository(tmp_path)
+    _answered(home, project)
     terminal = _Terminal(project, home, {})
     try:
         terminal.wait_for(lambda text: _MISSING_KEY in text, "the missing-key notice")
@@ -269,6 +279,7 @@ def test_a_later_start_is_three_rows_and_whats_new_appears_only_after_an_upgrade
         encoding="utf-8",
     )
     project = _repository(tmp_path)
+    _answered(home, project)
     key = {"ANTHROPIC_API_KEY": "sk-test-not-sent"}
 
     upgraded = _Terminal(project, home, key)
@@ -305,6 +316,7 @@ def test_banner_off_prints_nothing_before_the_composer(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     project = _repository(tmp_path)
+    _answered(home, project)
     terminal = _Terminal(
         project,
         home,
@@ -355,3 +367,26 @@ def test_an_unknown_directory_asks_once_and_remembers_the_answer(tmp_path: Path)
         assert "Work in" not in second.text()
     finally:
         second.close()
+
+
+@_posix_only
+@cli_test_timeout(2)
+def test_a_repository_with_an_instruction_file_asks_and_names_the_file(tmp_path: Path) -> None:
+    """SUBAGENT-32: the answer is what lets AGENTS.md reach the model."""
+    home = tmp_path / "home"
+    home.mkdir()
+    project = _repository(tmp_path)
+    terminal = _Terminal(project, home, {"ANTHROPIC_API_KEY": "sk-test-not-sent"})
+    try:
+        terminal.wait_for(lambda text: "Work in" in text, "the directory dialog")
+        terminal.pump(1.0)
+        assert "AGENTS.md will be sent to the model with every request." in terminal.text()
+        terminal.send("1")
+        terminal.wait_for(lambda text: "Work in" not in text, "the dialog closing")
+    finally:
+        terminal.close()
+
+    trust = json.loads((home / ".agenthicc" / "trust.json").read_text(encoding="utf-8"))
+    assert [(entry["path"], entry["decision"]) for entry in trust["workspaces"]] == [
+        (str(project.resolve()), "allow")
+    ]

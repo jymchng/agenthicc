@@ -67,6 +67,11 @@ updates only the section between these markers:
 You can freely edit the rest of `AGENTS.md`; a later bootstrap refresh replaces
 only the managed section.
 
+`AGENTS.md` (and `CLAUDE.md`) is also what agenthicc sends to the model: the
+session's agent and every subagent receive these files in their system prompt,
+for a directory you have answered "Work in this directory?" for. See
+[project instructions](configuration.md#project-instructions).
+
 ## Generated guidance
 
 The managed section records:
@@ -114,6 +119,7 @@ Configuration is valid: legacy execution settings (anthropic/deepseek-v4.1-flash
 | The project tool or command directory is ignored | The files are not trusted yet, or discovery has not run (it runs after the first TUI frame) | Run `agenthicc trust list`, trust the reviewed files with `agenthicc trust add`, then reload in-session |
 | A generated config is not picked up | A different config path is being resolved | Check the `path` field from `agenthicc mcp list --json` and compare it with where you wrote the file |
 | Scaffolded instructions are not respected | They are project instructions, not policy | Instructions can be ignored by a model; capability metadata and mode filters are the enforcement layer |
+| `AGENTS.md` is ignored by a headless or background session | The directory has no "Work in this directory?" answer, so the project's files are skipped (`untrusted` in the log) | Answer the dialog once by running `agenthicc` in the directory, or see [project instructions](configuration.md#project-instructions) |
 | Committing the bootstrap is tempting but risky | It may include machine-specific paths | Review `.agenthicc/` before committing and never commit secrets; trust records live in `~/.agenthicc/trust.json`, so each user trusts the committed extensions themselves |
 | The project has no memory after a fresh clone | Project memory lives in the project directory and is not versioned | Recreate it, or keep only intentional, non-sensitive entries under version control |
 | A bootstrap skill is missing | Bootstrap skills are installed from the skill bootstrap table | Check whether `[skills] install_default_skills` was set to `false` |

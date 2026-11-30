@@ -2312,6 +2312,14 @@ class SubagentWorker:
                 "schema. Do not substitute final-response prose for the submission. If validation "
                 "returns an error, correct the value and submit it again."
             )
+        # The parent turn's project instruction block (SUBAGENT-32): the same bytes
+        # for every worker of a role, and before anything task-specific, so sibling
+        # workers share a provider prompt-cache prefix up to the task text.
+        from agenthicc.project_instructions import current_project_instructions
+
+        project_instructions = current_project_instructions()
+        if project_instructions is not None and project_instructions.text:
+            system += "\n\n" + project_instructions.text
         if self._task.context:
             system = f"{system}\n\n[ADDITIONAL CONTEXT]\n{self._task.context}"
         if workflow_tools is not None and workflow_tools.catalog is not None:

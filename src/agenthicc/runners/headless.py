@@ -636,6 +636,7 @@ async def _run_headless_agent_turn(
                     approval_svc=session.approval_svc,
                     agent_spec=agent.spec,
                     agent_config=session.cfg,
+                    instructions=session.cfg.instructions,
                     workspace_access=session.workspace_access,
                     memory_router=session.memory_router,
                     semantic_index=session.semantic_index,

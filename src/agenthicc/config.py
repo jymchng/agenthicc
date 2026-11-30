@@ -53,6 +53,7 @@ __all__ = [
     "CloakBrowserSettings",
     "ConfigExtendsCycleError",
     "ExecutionSettings",
+    "InstructionSettings",
     "LoopSettings",
     "PlaywrightSettings",
     "PluginSettings",
@@ -2030,6 +2031,30 @@ class SessionSettings:
     agent_messaging: bool = True
 
 
+#: Bounds for ``[instructions] max_chars`` (SUBAGENT-32).
+MIN_INSTRUCTION_CHARS = 1_000
+MAX_INSTRUCTION_CHARS = 200_000
+DEFAULT_INSTRUCTION_CHARS = 24_000
+
+
+@dataclass(frozen=True, slots=True)
+class InstructionSettings:
+    """``[instructions]`` — project instruction files sent to every agent (SUBAGENT-32).
+
+    The session's agent and every subagent it starts receive ``~/.agenthicc/AGENTS.md``,
+    then the working directory's ``AGENTS.md``, then its ``CLAUDE.md``, in the system
+    prompt. The project's files are read only for a directory the user answered the
+    "Work in this directory?" question for. The text is guidance: it never changes
+    tools, capabilities, approvals or the workspace.
+    """
+
+    #: ``false`` sends no instruction file to any agent.
+    enabled: bool = True
+    #: Characters read from each file; the rest is replaced by a visible
+    #: ``[truncated: N bytes omitted]`` marker.
+    max_chars: int = DEFAULT_INSTRUCTION_CHARS
+
+
 @dataclass
 class AgenthiccConfig:
     execution: ExecutionSettings = field(default_factory=ExecutionSettings)
@@ -2050,6 +2075,7 @@ class AgenthiccConfig:
     subagents: SubagentSettings = field(default_factory=SubagentSettings)
     sessions: SessionSettings = field(default_factory=SessionSettings)
     workflow_stack_max_depth: int = 4
+    instructions: InstructionSettings = field(default_factory=InstructionSettings)
 
     def to_system_settings(self) -> SystemSettings:
         """Reflect execution settings into the kernel ``SystemSettings``."""
@@ -2930,6 +2956,22 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         agent_messaging=_as_bool(_section(data.get("sessions")).get("agent_messaging"), True),
     )
 
+    instruction_data = _section(data.get("instructions"))
+    max_chars = instruction_data.get("max_chars", DEFAULT_INSTRUCTION_CHARS)
+    if (
+        isinstance(max_chars, bool)
+        or not isinstance(max_chars, int)
+        or not MIN_INSTRUCTION_CHARS <= max_chars <= MAX_INSTRUCTION_CHARS
+    ):
+        raise ValueError(
+            "instructions.max_chars must be an integer between "
+            f"{MIN_INSTRUCTION_CHARS} and {MAX_INSTRUCTION_CHARS}"
+        )
+    instructions = InstructionSettings(
+        enabled=_as_bool(instruction_data.get("enabled"), True),
+        max_chars=max_chars,
+    )
+
     agents = AgentsSettings.from_dict(_section(data.get("agents")))
 
     ui_data = _section(data.get("ui"))
@@ -3154,6 +3196,7 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         ui=ui,
         subagents=subagents,
         sessions=sessions,
+        instructions=instructions,
     )
 
 

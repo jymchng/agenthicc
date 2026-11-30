@@ -278,6 +278,11 @@ and has no earlier session, or the home directory, asks once, in a dialog:
 ╰─ ↑↓ choose · Enter confirm · Esc not now ─────────────────────╯
 ```
 
+A directory holding an `AGENTS.md` or `CLAUDE.md` asks too, whatever it is, and
+the dialog says so ("AGENTS.md will be sent to the model with every request."):
+the answer is what lets the project's instruction files reach the model (see
+[project instructions](configuration.md#project-instructions)).
+
 The answer is stored per directory in `~/.agenthicc/trust.json`, beside the
 extension trust records (`ExtensionTrust.workspace_decision`). "Yes, in Plan
 mode" also starts every later session there in Plan mode. "Choose another

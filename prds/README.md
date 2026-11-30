@@ -77,7 +77,7 @@ Order: TUX-01 first (tokens), then TUX-04 and TUX-02, then TUX-08 with TUX-06, t
 The SUBAGENT documents (prefix `SUBAGENT-`, separate from the numbered sequence)
 come from a cross-harness study of how coding agents define, run and govern
 subagents. SUBAGENT-01 to SUBAGENT-21, the research report and the series
-audits are no longer kept here; SUBAGENT-22 to SUBAGENT-31 (in `subagents-nov/`)
+audits are no longer kept here; SUBAGENT-22 to SUBAGENT-32 (in `subagents-nov/`)
 remain. Each document carries an implementation-status section with per-goal
 evidence.
 
@@ -91,6 +91,8 @@ evidence.
 - [SUBAGENT-29 — Task dependencies inside one pool (issue #62)](subagents-nov/SUBAGENT-29-task-dependencies-in-a-pool.md)
 - [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)
 - [SUBAGENT-31 — No subagent time cap (implemented; supersedes SUBAGENT-21)](subagents-nov/SUBAGENT-31-no-subagent-time-cap.md)
+- [SUBAGENT-32 — Project instruction files for the agent and every worker (implemented; issue #60 part 1)](subagents-nov/SUBAGENT-32-worker-project-instructions.md)
+- SUBAGENT-33 — Fork a worker from the parent's conversation (issue #60 part 2; planned, no PRD yet)
 
 ### COMM series — agent communication across boundaries
 

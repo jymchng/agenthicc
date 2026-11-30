@@ -708,6 +708,7 @@ class WorkflowRunner(BaseWorkflowRunner):
             "browser_manager": self._cfg.browser_manager,
             "subagent_registry": self._cfg.subagent_registry,
             "agent_config": self._cfg.cfg,
+            "instructions": self._cfg.cfg.instructions,
             "agents_registry": self._cfg.agents_registry,
             "system_prompt_suffix": role_prompt,
             "prompt_contract": prompt_contract,

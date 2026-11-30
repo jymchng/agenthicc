@@ -1179,6 +1179,7 @@ async def _run_direct_turn(
         tool_surface=session.reload.tools,
         mcp_registry=session.mcp_registry,
         subagent_registry=session.subagent_registry,
+        instructions=cfg.instructions,
         active_agent=agent.spec.name,
         agent_spec=agent.spec,
         completed_turns=0,

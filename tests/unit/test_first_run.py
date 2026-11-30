@@ -167,6 +167,20 @@ def test_a_repository_is_known_by_being_one(machine: Path, project: Path) -> Non
     assert not _needs(project, machine)
 
 
+def test_a_repository_with_an_instruction_file_is_asked_about_until_answered(
+    machine: Path, project: Path
+) -> None:
+    """SUBAGENT-32: the answer is what lets AGENTS.md and CLAUDE.md reach the model."""
+    (project / "CLAUDE.md").write_text("# Rules\n", encoding="utf-8")
+    assert _needs(project, machine)
+
+    ExtensionTrust(store_path=machine / ".agenthicc" / "trust.json").remember_workspace(
+        project, "allow"
+    )
+
+    assert not _needs(project, machine)
+
+
 def test_the_home_directory_is_always_asked_about_once(machine: Path) -> None:
     assert _needs(machine, machine)
     ExtensionTrust(store_path=machine / ".agenthicc" / "trust.json").remember_workspace(

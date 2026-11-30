@@ -292,6 +292,37 @@ def downloads(machine: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     return path
 
 
+async def test_a_repository_with_an_instruction_file_opens_the_dialog_naming_it(
+    machine: Path,
+) -> None:
+    session, _ctx = _session()
+    await session._show_welcome()
+
+    overlay = session._workspace.overlays.widget
+    assert isinstance(overlay, WorkspaceTrustOverlay)
+    text = " ".join(str(row) for row in overlay._body())
+    assert "AGENTS.md will be sent to the model with every request." in text
+
+    session._workspace.overlays.handle_key(Key.CHAR, "1")  # Yes
+    decision = current_extension_trust().workspace_decision(machine)
+    assert decision is not None and decision.decision == "allow"
+
+    later, _later_ctx = _session()
+    await later._show_welcome()
+    assert later._workspace.overlays.widget is None
+
+
+async def test_esc_on_the_dialog_remembers_nothing_so_the_project_files_stay_out(
+    machine: Path,
+) -> None:
+    session, _ctx = _session()
+    await session._show_welcome()
+
+    session._workspace.overlays.handle_key(Key.ESC, "")
+
+    assert current_extension_trust().workspace_decision(machine) is None
+
+
 async def test_an_unknown_directory_opens_the_dialog_once(downloads: Path) -> None:
     session, ctx = _session()
     await session._show_welcome()

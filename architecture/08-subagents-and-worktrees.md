@@ -61,6 +61,11 @@ Rules the pool enforces:
 - **Isolation of memory.** A worker owns a fresh short-term memory. Its provider
   messages are never appended to the parent's. Its final response is the result
   boundary.
+- **Project instructions.** A worker's system prompt carries the parent turn's
+  `## PROJECT INSTRUCTIONS` block (SUBAGENT-32), read from the context variable
+  the parent's turn bound, after the role, policy and communication sections and
+  before the task's own `[ADDITIONAL CONTEXT]`. Siblings of a role therefore send
+  identical system text up to the task. The block is guidance and grants nothing.
 - **Evidence.** Success is runtime-observed (`completion_evidence`). A worker
   that only narrates fails at once with a named reason (`missing_mutation`,
   `missing_action`). There is no hidden corrective turn.

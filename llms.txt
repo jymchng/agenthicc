@@ -143,6 +143,9 @@ workflow phase allows it. It accepts task objects with required `type` and
 `max_concurrent` semaphore, and returns one complete labelled text digest.
 Workers receive the parent tool ceiling and capability/approval/workspace
 policy; they do not share parent message memory and cannot spawn recursively.
+They do receive the project instruction files their parent received
+(`~/.agenthicc/AGENTS.md`, then the trusted directory's `AGENTS.md` and
+`CLAUDE.md`, `[instructions]`) as one fixed system-prompt block before the task.
 Empty provider finals receive one bounded finalisation turn. Complete worker
 and pool results are fsync'd to the session conversation journal; only
 TUI/kernel previews are bounded. Complete aggregates can be reused on resume
