@@ -69,6 +69,7 @@ PROJECTION_EVENT_TYPES: frozenset[str] = frozenset(
         "SkillUsed",
         "SubagentCompleted",
         "SubagentFailed",
+        "SubagentHookDecided",
         "SubagentPoolCompleted",
         "SubagentPoolStarted",
         "SubagentStarted",
@@ -87,6 +88,7 @@ PROJECTION_EVENT_TYPES: frozenset[str] = frozenset(
 EVENT_SCHEMA_VERSIONS: Mapping[str, int] = {
     "SubagentCompleted": 1,
     "SubagentFailed": 1,
+    "SubagentHookDecided": 1,
     "SubagentPoolCompleted": 1,
     "SubagentPoolStarted": 1,
     "SubagentStarted": 1,

@@ -91,7 +91,7 @@ evidence.
 - [SUBAGENT-29 — Task dependencies inside one pool (issue #62)](subagents-nov/SUBAGENT-29-task-dependencies-in-a-pool.md)
 - [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)
 - [SUBAGENT-31 — No subagent time cap (implemented; supersedes SUBAGENT-21)](subagents-nov/SUBAGENT-31-no-subagent-time-cap.md)
-- [SUBAGENT-34 — Subagent start and stop hooks (issue #63)](subagents-nov/SUBAGENT-34-subagent-start-and-stop-hooks.md)
+- [SUBAGENT-34 — Subagent start and stop hooks (implemented; issue #63)](subagents-nov/SUBAGENT-34-subagent-start-and-stop-hooks.md)
 
 ### COMM series — agent communication across boundaries
 

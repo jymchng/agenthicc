@@ -722,6 +722,8 @@ def _discover_extensions_sync(
                 aggregator = cached.subagent_registry.get_aggregator(subagent_spec.name)
                 if aggregator is not None:
                     subagent_registry.register_aggregator(aggregator)
+            for subagent_hook in plugin_result.subagent_hooks:
+                subagent_registry.register_hook(subagent_hook)
         return replace(cached, subagent_registry=subagent_registry)
     skill_discovery = discover_skills_with_diagnostics(
         project_dir=Path(".agenthicc"),

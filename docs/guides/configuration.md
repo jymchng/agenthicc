@@ -321,6 +321,8 @@ spawn_mode = "background"   # background | foreground
 isolation = "auto"          # auto | worktree | shared: give each file-changing worker its own git worktree
 worktree_bootstrap = true   # prepare those worktrees from .worktreeinclude and the trusted
                             # setup steps of .agenthicc/environment.toml; false = bare checkout
+hooks = true                # run the SUBAGENT_HOOKS that trusted extension files register
+                            # (start/stop hooks for every worker); false removes them all
 # on_clarification = "queue" # backgrounded worker questions: queue | fail;
                             # unset: queue in the TUI, fail when headless/background
 

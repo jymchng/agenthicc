@@ -1364,6 +1364,9 @@ class SubagentSettings:
     #: steps of ``.agenthicc/environment.toml``. ``False`` leaves a worktree as
     #: a bare checkout, the SUBAGENT-15 behaviour.
     worktree_bootstrap: bool = True
+    #: Run the ``SUBAGENT_HOOKS`` that trusted extension files register
+    #: (SUBAGENT-34). ``False`` removes every subagent start/stop hook.
+    hooks: bool = True
     depth_limits: Mapping[int, SubagentDepthLimit] = field(default_factory=dict)
     depth_tiers: Mapping[int, Mapping[str, SubagentDepthTier]] = field(default_factory=dict)
 
@@ -1434,6 +1437,8 @@ class SubagentSettings:
             raise ValueError("subagents.isolation must be 'auto', 'worktree' or 'shared'")
         if not isinstance(self.worktree_bootstrap, bool):
             raise ValueError("subagents.worktree_bootstrap must be a boolean")
+        if not isinstance(self.hooks, bool):
+            raise ValueError("subagents.hooks must be a boolean")
         if (
             isinstance(self.stop_grace_s, bool)
             or not isinstance(self.stop_grace_s, (int, float))
@@ -2253,6 +2258,7 @@ class AgenthiccConfig:
                 "on_clarification": self.subagents.on_clarification,
                 "isolation": self.subagents.isolation,
                 "worktree_bootstrap": self.subagents.worktree_bootstrap,
+                "hooks": self.subagents.hooks,
                 "depth_limits": {
                     str(depth): {
                         key: value
@@ -3080,6 +3086,9 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
     worktree_bootstrap = subagent_data.get("worktree_bootstrap", True)
     if not isinstance(worktree_bootstrap, bool):
         raise ValueError("subagents.worktree_bootstrap must be a boolean")
+    hooks = subagent_data.get("hooks", True)
+    if not isinstance(hooks, bool):
+        raise ValueError("subagents.hooks must be a boolean")
     collect_wait_max_s = subagent_data.get("collect_wait_max_s", 60.0)
     if isinstance(collect_wait_max_s, bool) or not isinstance(collect_wait_max_s, (int, float)):
         raise ValueError("subagents.collect_wait_max_s must be a number")
@@ -3104,6 +3113,7 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         on_clarification=cast(Literal["queue", "fail"] | None, on_clarification),
         isolation=cast(Literal["auto", "worktree", "shared"], isolation),
         worktree_bootstrap=worktree_bootstrap,
+        hooks=hooks,
     )
 
     workflow_options = _section(data.get("workflows"))

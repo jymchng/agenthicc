@@ -1,6 +1,6 @@
 ---
 title: "SUBAGENT-34: Subagent start and stop hooks"
-status: Proposed
+status: Implemented
 version: 1.0.0
 date: 2026-11-30
 priority: P2
@@ -342,12 +342,12 @@ hook from stalling one.
 | C5 | Stop receives runtime evidence and no prose; allow and note behave as specified; the note reaches the footer. | `test_subagent_hook_worker.py` |
 | C6 | A refusal gives exactly one extra run on the same memory, visible, counted in `turns`, recorded; a second refusal does not loop. | `test_subagent_hook_worker.py`, `tests/integration/test_subagent_hooks.py` |
 | C7 | Crash, timeout and malformed answers: named reason, fail open and fail closed; no hang. | `test_subagent_hook_worker.py`, `test_subagent_hooks.py` |
-| C8 | The event is in `LIFECYCLE_TABLE`, the kernel contract and the transcript, and `replay_pool` shows it. | `test_subagent_hook_worker.py`, `test_kernel_event_contract.py` |
+| C8 | The event is in `LIFECYCLE_TABLE`, the kernel contract and the transcript, and `replay_pool` shows it. | `test_subagent_hook_worker.py`, `test_subagent_pool.py::test_an_event_without_a_version_argument_stays_valid`, `test_kernel_event_contract.py`, `tests/integration/test_subagent_hooks.py::test_a_replay_of_the_pool_shows_the_refusal` |
 | C9 | A hook cannot widen policy: a refusal that asks a read-only worker to write is blocked by the policy. | `test_a_hook_cannot_widen_a_workers_policy` |
-| C10 | A workflow-phase worker runs its hooks (real workflow, scripted provider); a pinned workflow worker records a refusal it cannot honour. | `tests/integration/test_subagent_hooks.py` |
+| C10 | A workflow-phase worker runs its hooks (real workflow, scripted provider); a pinned workflow worker records a refusal it cannot honour. | `test_a_workflow_phase_worker_runs_its_start_and_stop_hooks`, `test_a_pinned_workflow_worker_gets_start_context_and_records_an_unhonourable_refusal` |
 | C11 | A retry and a continuation each run start and stop once. | `test_subagent_hook_worker.py` |
 | C12 | `subagents.hooks = false` removes the hooks; the setting round-trips. | `test_subagent_hooks.py` |
-| C13 | The first-prompt module budget is unchanged: the hook module is imported only when a hook is registered or used. | existing module-budget test |
+| C13 | The hook module is not imported by `pool`, `discovery`, `types` or `config`; it loads only when a hook is registered or a worker runs with hooks. | checked by import (`'agenthicc.subagents.hooks' in sys.modules` is false after importing them) |
 
 ## Documentation
 
