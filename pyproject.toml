@@ -10,9 +10,11 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     # PRD-169 requires the canonical transaction-safe tool exchange API; 1.7.0 added ApiKeyProvider
-    # (the per-request credential) and 1.8.0 added OpenAIResponsesTransport, ResponsesOptions and
-    # LLMConfig.for_openai_responses, which PRD-268 uses to run the ChatGPT plan provider.
-    "lauren-ai[anthropic,openai,ollama,litellm]>=1.8.0,<2",
+    # (the per-request credential), 1.8.0 added OpenAIResponsesTransport, ResponsesOptions and
+    # LLMConfig.for_openai_responses (PRD-268, the ChatGPT plan provider), and 1.8.1 reads the
+    # Anthropic raw event stream: before it, a provider that omits ``usage`` or nulls a block
+    # value crashed every turn inside the SDK's stream accumulator.
+    "lauren-ai[anthropic,openai,ollama,litellm]>=1.8.1,<2",
     # lauren-ai 1.6.x passes ``temperature`` to ``AsyncMessages.stream()``, which
     # anthropic 1.x removed; lauren-ai itself only requires ``anthropic>=0.35``.
     "anthropic>=0.35,<1",
