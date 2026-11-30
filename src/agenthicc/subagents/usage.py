@@ -15,7 +15,8 @@ Usage is counted and reported, never limited.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -23,7 +24,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "PoolUsage",
+    "PoolUsageBreakdown",
     "pool_usage",
+    "pool_usage_breakdown",
     "worker_run_id",
     "worker_usage",
 ]
@@ -60,6 +63,16 @@ class PoolUsage:
     @property
     def cost_known(self) -> bool:
         return self.cost_status != "unavailable"
+
+    @property
+    def reported(self) -> bool:
+        """Whether any completed call is behind these numbers.
+
+        An empty usage (no ledger, or nothing completed yet) is not "zero
+        tokens at zero cost": a surface shows nothing for it rather than a
+        figure.
+        """
+        return self.calls > 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -117,3 +130,37 @@ def worker_usage(ledger: UsageLedger | None, pool_id: str, task_id: str) -> Pool
         return PoolUsage()
     suffix = f"{_pool_marker(pool_id)}{task_id}"
     return _usage_of([record for record in ledger.records() if record.run_id.endswith(suffix)])
+
+
+@dataclass(frozen=True, slots=True)
+class PoolUsageBreakdown:
+    """One pool's completed spend and each of its workers' share of it."""
+
+    pool: PoolUsage = field(default_factory=PoolUsage)
+    workers: dict[str, PoolUsage] = field(default_factory=dict)
+
+    def worker(self, task_id: str) -> PoolUsage:
+        """The worker's completed spend; empty when it has no completed call."""
+        return self.workers.get(task_id, PoolUsage())
+
+
+def pool_usage_breakdown(
+    ledger: UsageLedger | None, pool_id: str, task_ids: Iterable[str]
+) -> PoolUsageBreakdown:
+    """The pool's and every named worker's completed spend, from one ledger pass.
+
+    The panel refreshes this on every completed call, so it reads the ledger
+    once rather than once per worker. Each figure equals what
+    :func:`pool_usage` and :func:`worker_usage` return for the same ledger.
+    """
+    if ledger is None or not pool_id:
+        return PoolUsageBreakdown()
+    marker = _pool_marker(pool_id)
+    pool_records = [record for record in ledger.records() if marker in record.run_id]
+    by_worker = {
+        task_id: _usage_of(
+            [record for record in pool_records if record.run_id.endswith(f"{marker}{task_id}")]
+        )
+        for task_id in task_ids
+    }
+    return PoolUsageBreakdown(_usage_of(pool_records), by_worker)

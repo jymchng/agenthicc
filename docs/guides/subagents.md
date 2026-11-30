@@ -153,7 +153,7 @@ The provider-facing signature is:
 spawn_subagents(
     tasks: list[Task],
     max_concurrent: int = 4,
-    timeout_s: float = 3600.0,
+    timeout_s: float | None = None,  # omitted: each role's own limit
     model: str | None = None,  # operator-gated
     effort: str | None = None,  # operator-gated
 ) -> dict[str, object]
@@ -512,28 +512,100 @@ behaviour:
 Limits to know about:
 
 - A worktree contains tracked and untracked files but not git-ignored ones, so a
-  `.venv` or `node_modules` is absent. A worker that runs tests there uses the
-  project's on-demand tooling (for example `uv run`).
+  `.venv`, `node_modules` or `.env` is absent unless the project brings it in
+  ([Preparing a worktree from the project](#preparing-a-worktree-from-the-project)).
+  Without that, a worker that runs tests there uses the project's on-demand
+  tooling (for example `uv run`).
 - Isolation binds the *workspace policy*, not a sandbox. A worker in Yolo mode
   that is given an absolute path inside your repository can still write there;
   tell workers to use relative paths. Safe mode asks first, and Plan mode denies.
 - A type with `permissions.workspace_paths` retains its scoped roots in a
   worktree. Repository-relative roots point into the worker's checkout.
 - A retry of a worker (see [Controlling pools](#controlling-pools-from-the-model))
-  runs in your workspace, not in a fresh worktree.
+  is isolated exactly as its first attempt was. A worker that ran in a worktree is
+  retried in a new one, cut from a fresh snapshot of your workspace *as it is now*
+  (so it holds what the other workers applied), and its patch is applied back the
+  same way. It does not start from the failed attempt's edits: those stay on that
+  attempt's kept branch, which the retry leaves alone. A worker that ran shared is
+  retried shared. A retry that needs a worktree and cannot get one is refused with
+  the reason (`the retry needs its own worktree, as the first attempt had, but …`);
+  it never runs in your workspace instead.
 - After a crash, `git worktree list` and `git worktree prune` find and clear
   orphaned worktrees; `git branch --list 'agenthicc/*'` lists their branches.
+
+### Preparing a worktree from the project
+
+Two project files prepare each pool worktree before its worker starts. Both are
+opt-in by the project and both are switched off by the operator setting
+`subagents.worktree_bootstrap = false`, which restores the bare checkout.
+
+**`.worktreeinclude`** at the repository root lists git-ignored files to copy
+into every worktree, one git glob pathspec per line (`#` starts a comment):
+
+```text
+# what the tests need
+.env
+config/*.local
+certs/
+```
+
+- Patterns are relative to the repository root. `*` does not cross `/`; use `**`
+  for that. A trailing `/` means everything below the directory.
+- Only files git itself reports as ignored (`.gitignore`, `.git/info/exclude`,
+  your global excludes) are copied. A listed file that is tracked is checked out
+  by git anyway; one that matches nothing is ignored.
+- A pattern may not be absolute, name `..` or `.git`, start with `:` `!` or `~`,
+  or contain a backslash. Symlinks and other non-regular files are skipped, never
+  followed. A file larger than 8 MiB, more than 256 files, or more than 32 MiB in
+  all is an error, not a partial copy. An invalid list refuses the pool (below).
+- Copies keep the owner's permission bits (a `0600` secret stays `0600`) and drop
+  group/other write. They stay git-ignored in the worktree, so a worker's edit
+  to one is never harvested or applied back, and they are deleted with the
+  worktree. A worktree that is *kept* (a conflict, or a failed worker that
+  changed something) keeps its copies too: remove it with `git worktree remove`
+  when you are done, and treat `~/.agenthicc/worktrees/` as holding your secrets
+  if you list any. Copying does not widen what a worker may read: the workspace
+  policy already lets it read the same files in your checkout.
+- Do not list dependency directories (`.venv`, `node_modules`): a copied
+  virtualenv is not relocatable and thousands of files exceed the limits. Install
+  them with a setup step.
+
+**`.agenthicc/environment.toml`** `[[setup]]` steps, the manifest of
+[worktree environments](worktree-environments.md), run in every worktree after
+the copy. They run only when the exact manifest digest is trusted
+(`agenthicc worktrees trust . --confirm`), inside Bubblewrap, under that
+system's timeouts, network declarations and caches. What setup produces is
+committed as the worktree's base, so it is never reported or applied as the
+worker's own work.
+
+| Situation | Result |
+|---|---|
+| No manifest, or no setup steps | Nothing runs. |
+| Manifest not trusted (or edited since it was trusted) | Setup is skipped, workers still run isolated, and the digest ends with a `=== Note ===` saying the manifest is not trusted. |
+| Setup step fails, times out or is cancelled | The pool is not isolated: with `subagents.isolation = "worktree"` it is refused with the step and its output; with `auto` it runs shared and the digest note says why. Nothing is left behind. |
+| Bubblewrap missing | Fails closed: the setup is not run (`sandbox_unavailable`) and the row above applies. It never runs unsandboxed. |
+| Manifest or `.worktreeinclude` unreadable or invalid | The same refusal, naming the line or error. |
+| Project git-ignores `.agenthicc/` | The reviewed manifest is copied into the worktree before setup; the worktree's copy must match the reviewed digest. |
+
+A retry's fresh worktree is prepared the same way as the first attempt's.
 
 ## Memory and provider calls
 
 Each worker gets fresh `ShortTermMemory` sized by the effective context budget.
+Without a type or operator budget that is the model's usable window, not a small
+fixed number, so a long worker keeps its history instead of dropping it after a
+few thousand tokens. The cost is that a worker's later provider calls can carry
+far more input than before; set `subagents.default_context` (or a type's
+`context:`) to cap it. A worker's history is not summarised: past the budget the
+oldest messages leave the window, and lauren-ai's pre-send guard truncates a
+request that would still exceed the model's window.
 The routing precedence is:
 
 | Setting | Precedence (highest first) | Default / special case |
 |---|---|---|
 | Model | Enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
 | Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
-| Context | Type `context:` → `subagents.default_context` → legacy default | Defaults to 8,000 tokens; the selected model's window clamps larger budgets |
+| Context | Type `context:` → `subagents.default_context` → the model's usable window | Defaults to the selected model's context window less the reply the worker may write and head-room (`window − max_output_tokens − max(4000, window ÷ 25)`, the main session's live-window formula); an explicit budget is clamped to the window |
 
 `[memory.context_windows]` supplies model-specific windows and a fallback for
 unknown model IDs. The worker's `AgentConfig` receives that context window as a
@@ -730,14 +802,18 @@ built from, never a second meter. The tool result and the
   cost; if any call's cost is unknown, `cost_status` is `unavailable` and
   `cost_usd` is `null`, never `0`.
 
-It holds counts only, never prompt or result text. The panel's summary line
-shows workers and their state; it shows no cost or token total.
+It holds counts only, never prompt or result text. The panel shows the same
+figures (see [The subagent panel](#the-subagent-panel)).
 
-`timeout_s` is a finite, positive per-worker wall-clock deadline for this
-invocation and defaults to one hour. It overrides the role's
-`SubagentTypeSpec.max_turn_time_s` for calls through `spawn_subagents`. Direct
-`SubagentWorker` callers can omit it and use the role default. A timeout is a
-failed worker, not a pool exception, and sibling workers continue.
+`timeout_s` is optional. Omitted (or `null`), each worker runs under its own
+role's `SubagentTypeSpec.max_turn_time_s`: 180 s for an implementer and tester,
+300 s for an executor, 150 s for a documenter and verifier, and one hour
+(`DEFAULT_SUBAGENT_TIMEOUT_S`) for a role that declares none. Given, it must be
+a finite number greater than zero and applies to every worker of that call,
+overriding the roles in either direction. `pool_opened` lists each worker's
+limit as `timeout_s`. A timeout is a failed worker (`stop_reason: "timeout"`),
+not a pool exception, and sibling workers continue; the error names the limit
+that applied, for example `timed out after 180s`.
 
 Worker exceptions are converted into `SubagentResult(ok=False, error=...)`.
 The pool normally returns an aggregate even when some workers failed. The
@@ -782,8 +858,18 @@ the worker withholds the tool at the limit even if a role explicitly allows it.
 To opt a custom type into bounded nesting, raise `max_depth` and add
 `spawn_subagents` to that type's `allowed_tools`. The direct pool constructor
 also refuses any child depth above the configured maximum, so tool visibility is
-not the only guard. Refusals include current depth, limit, and the setting to
-change.
+not the only guard. Refusals include current depth, limit, `Remaining nesting
+levels: 0`, and the setting to change.
+
+Every worker is also told where it stands. Its system prompt ends the role and
+policy text with a `NESTING DEPTH` section: its depth of the most `max_depth`
+allows, the nesting levels it has left (`max_depth − depth`), and whether
+`spawn_subagents` is actually available to it. A worker with levels left and the
+tool is told what a pool it starts will have (depth + 1, one level fewer); a
+worker at the limit is told it cannot start subagents; a worker whose role or
+mode withholds the tool is told so even when levels remain. The notice is
+advisory text: tool visibility and the pool's own depth check still enforce the
+limit.
 
 The default fan-out settings are finite:
 
@@ -1017,7 +1103,8 @@ The default is `queue` in the terminal and `fail` in other runners.
   a finished pool as a new attempt with the original type, model, policy,
   pool scope and depth. It refuses a pool still running, a retry that would exceed
   `subagents.max_active_pools` (a retry reactivates its pool), a worker that
-  succeeded or never started, and an unknown worker, each with its reason.
+  succeeded or never started, an unknown worker, and a retry whose worktree
+  cannot be made, each with its reason.
 
 - `continue_subagent(pool_id, worker_id, message)` gives a finished worker a
   follow-up. Where a retry starts over from the task text, a continuation
@@ -1038,9 +1125,10 @@ The default is `queue` in the terminal and `fail` in other runners.
   attempt. Its policy is the pool's, narrowed by the policy of the agent that
   continues it, so a parent that has since lost a capability (for instance by
   switching to Plan) does not hand it to its worker, and one that gained a
-  capability does not widen it. A file-changing worker gets a worktree by the
-  pool's own isolation rule, as a pool of one, and its changes are applied back
-  the same way.
+  capability does not widen it. A worker that ran in a git worktree
+  is continued in a new worktree cut from the parent's current state, as a
+  retry is (SUBAGENT-24), and its changes are applied back the same way; one
+  that shared the workspace keeps sharing it.
 
   It refuses, with an `error_code` and a reason, a pool still running
   (`pool_running`), an unknown worker (`unknown_worker`), a worker not yet
@@ -1091,11 +1179,27 @@ approvals are distinct from queued work, and the concurrency limit appears only
 when it explains queued workers:
 
 ```text
-  Subagents · 1 needs input · 1 running · 1 queued · 1/4 done · limit 2  Ctrl+O details
-  ● Explorer 1  Read src/agenthicc/background/store.py                 0:42  3.1k
-  ◆ Executor 1  Needs approval: run tests/unit/test_store.py            1:05
-  ✓ Reviewer 1  3 findings in the scheduler                            0:31
+  Subagents · 1 needs input · 1 running · 1 queued · 1/4 done · limit 2 · 5.6k tok · ~$0.071  Ctrl+O details
+  ● Explorer 1  Read src/agenthicc/background/store.py        0:42  3.1k  ~$0.039
+  ◆ Executor 1  Needs approval: run tests/unit/test_store.py   1:05  1.8k  ~$0.021
+  ✓ Reviewer 1  3 findings in the scheduler                    0:31  0.7k  cost unknown
 ```
+
+**Token and cost total.** The summary ends with the pool's tokens (input plus
+output) and cost, and each worker row ends with that worker's, when the terminal
+is 120 columns or wider. Both come from the session usage ledger, the figures the
+pool's tool result reports under `usage`, so the panel and the report cannot
+disagree. They count completed provider calls only, so a figure rises when a
+call finishes, never while one streams, and a worker's figure includes every
+attempt. Cost carries its provenance: `$0.039` is reported by the provider,
+`~$0.039` is estimated from a price table, and `cost unknown` means at least one
+completed call has no cost, so the known part is not presented as the total.
+An unknown cost is never shown as `$0`. A pool or
+worker with no completed call, and a session without a usage ledger, show
+neither tokens nor cost. When the summary does not fit, the cost goes first,
+then the tokens, before any failure or approval count. Earlier pools in the
+focused panel (`Ctrl+O`) show their total on their header, and a worker's
+transcript header shows that worker's.
 
 A worker whose provider request is being retried says so on its own row
 (`Rate limited (HTTP 429) · attempt 1 of 2`) until its next tool call or

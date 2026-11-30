@@ -52,7 +52,12 @@ from agenthicc.result_contracts import (
 )
 from agenthicc.security import AgentCapabilityScope
 from agenthicc.subagents.communication import AgentMessageBroker, make_child_communication_tools
-from agenthicc.subagents.governance import expand_tool_allowlist, resolve_depth_tier
+from agenthicc.subagents.governance import (
+    depth_limit_message,
+    expand_tool_allowlist,
+    nesting_notice,
+    resolve_depth_tier,
+)
 from agenthicc.subagents.policy import (
     SubagentExecutionPolicy,
     child_app_state,
@@ -62,6 +67,7 @@ from agenthicc.subagents.policy import (
 from agenthicc.subagents.usage import (
     PoolUsage,
     pool_usage,
+    pool_usage_breakdown,
     worker_run_id,
     worker_usage,
 )
@@ -73,7 +79,6 @@ from agenthicc.subagents.textual_tool_calls import (
 from agenthicc.subagents.transcripts import TranscriptEvent, TranscriptWriter, WorkerRecord
 from agenthicc.subagents.types import (
     DEFAULT_REGISTRY,
-    DEFAULT_SUBAGENT_TIMEOUT_S,
     SubagentTypeRegistry,
     SubagentTypeSpec,
 )
@@ -399,7 +404,9 @@ class WorkerState:
     activity: str = ""
     started_at: float | None = None
     finished_at: float | None = None
-    tokens: int = 0
+    #: This worker's completed ledger spend across its attempts (SUBAGENT-26);
+    #: empty until a call completes, and always empty without a usage ledger.
+    usage: PoolUsage = field(default_factory=PoolUsage)
     #: A failed row the user dismissed with ``x``.
     dismissed: bool = False
     depth: int = 1
@@ -451,11 +458,9 @@ class SubagentPoolState:
     started_at: float | None = None
     #: Transcript writes that failed; a non-zero value means a partial transcript.
     transcript_write_failures: int = 0
-
-    @property
-    def tokens(self) -> int:
-        """Input plus output tokens reported by every worker so far."""
-        return sum(worker.tokens for worker in self.workers)
+    #: The pool's completed ledger spend (SUBAGENT-26): the same figure the pool's
+    #: tool result reports, so the panel total and the report cannot disagree.
+    usage: PoolUsage = field(default_factory=PoolUsage)
 
     @property
     def done(self) -> int:
@@ -669,6 +674,28 @@ def _worker_context_window(
     from agenthicc.config import _context_window_for
 
     return _context_window_for(model)
+
+
+def _worker_memory_tokens(
+    spec: SubagentTypeSpec,
+    *,
+    default_context: int | None,
+    context_window: int,
+    execution_settings: "ExecutionSettings | None",
+) -> int:
+    """The token budget of a worker's short-term memory (SUBAGENT-22).
+
+    A role's ``context``, else ``subagents.default_context``, else the model's
+    usable window: its context window less the reply the worker may write and
+    the head-room the main session also keeps. An explicit budget is clamped
+    to the window.
+    """
+    requested = spec.context if spec.context is not None else default_context
+    if requested is not None:
+        return min(max(1, requested), context_window)
+    from agenthicc.config import usable_context_budget
+
+    return usable_context_budget(context_window, _worker_output_tokens(execution_settings))
 
 
 def _worker_output_tokens(execution_settings: "ExecutionSettings | None") -> int:
@@ -1155,7 +1182,6 @@ class _WorkerProgress:
         self.worker_id = worker_id
         self.label = label
         self.agent_type = agent_type
-        self._tokens = 0
         self._tool = ""
 
     @property
@@ -1244,11 +1270,6 @@ class _WorkerProgress:
                 cause, status_code=status, attempt=attempt, max_retries=max_retries
             ),
         )
-
-    def usage(self, tokens: int) -> None:
-        # Counted for the panel and the report; never limited (no token budget).
-        self._tokens += max(0, tokens)
-        self._pool._update(self.worker_id, tokens=self._tokens)
 
     def approval_requested(self, tool: str, tool_input: Mapping[str, object]) -> None:
         target = self._pool._redact(_tool_target(tool_input))
@@ -1524,14 +1545,12 @@ class SubagentWorker:
             )
         self._execution_settings = execution_settings
         self._context_window = _worker_context_window(self._model_id, execution_settings)
-        requested_context = (
-            spec.context
-            if spec.context is not None
-            else default_context
-            if default_context is not None
-            else 8_000
+        self._memory_tokens = _worker_memory_tokens(
+            spec,
+            default_context=default_context,
+            context_window=self._context_window,
+            execution_settings=execution_settings,
         )
-        self._memory_tokens = min(max(1, requested_context), self._context_window)
         self._default_effort = default_effort
         self._call_effort = call_effort
         self._effective_effort = _worker_effort(
@@ -2117,7 +2136,6 @@ class SubagentWorker:
         from lauren_ai._agents._runner import AgentRunnerBase as _RunnerBase
         from lauren_ai._memory import ShortTermMemory
         from lauren_ai._signals import (
-            ModelCallComplete,
             SignalBus,
             ToolCallComplete,
             ToolCallStarted,
@@ -2146,7 +2164,8 @@ class SubagentWorker:
             if parent_workflow_tools is not None
             else None
         )
-        filtered.extend(self._nested_spawn_tools(inherited_tools))
+        nested_spawn_tools = self._nested_spawn_tools(inherited_tools)
+        filtered.extend(nested_spawn_tools)
         if self._communication is not None:
             filtered.extend(make_child_communication_tools(self._communication, self._task.task_id))
         if self._spec.output_schema is not None:
@@ -2236,6 +2255,7 @@ class SubagentWorker:
             system += "\n\n" + self._policy.prompt_section()
             if self._policy.system_prompt_suffix:
                 system += "\n\n" + self._policy.system_prompt_suffix
+        system += nesting_notice(self._depth, self._max_depth, can_spawn=bool(nested_spawn_tools))
         if self._worker_workspace is not None:
             system += _WORKSPACE_SECTION
         if self._communication is not None:
@@ -2373,14 +2393,6 @@ class SubagentWorker:
                     bool(event.success),
                     str(event.error or ""),
                     event.duration_ms,
-                )
-
-            @signals.on(ModelCallComplete)
-            async def _record_usage(event: ModelCallComplete) -> None:
-                usage = event.usage
-                progress.usage(
-                    _token_count(_usage_field(usage, "input_tokens"))
-                    + _token_count(_usage_field(usage, "output_tokens"))
                 )
 
         from agenthicc.subagents.mail import MailBoundaryRunner, mail_block, mail_excerpt
@@ -2912,10 +2924,7 @@ class SubagentPool:
         stop_grace_s: float = 5.0,
     ) -> None:
         if isinstance(depth, bool) or isinstance(max_depth, bool) or not 1 <= depth <= max_depth:
-            raise SubagentAdmissionError(
-                f"Subagent depth limit exceeded: current depth {depth}, limit {max_depth}. "
-                "Increase subagents.max_depth to allow nested pools."
-            )
+            raise SubagentAdmissionError(depth_limit_message(depth, max_depth))
         if isinstance(max_tasks, bool) or max_tasks < 1:
             raise SubagentAdmissionError("Subagent task ceiling must be a positive integer.")
         if isinstance(max_active_pools, bool) or max_active_pools < 1:
@@ -2944,6 +2953,10 @@ class SubagentPool:
         #: Per-worker git worktrees for this pool, when it uses them (SUBAGENT-15).
         self._isolation: PoolIsolation | None = None
         self._workspaces: dict[str, WorkerWorkspace] = {}
+        #: Workers whose first attempt ran in a worktree of its own, kept for the
+        #: pool's life so a retry prepares isolation exactly as that attempt did
+        #: (SUBAGENT-24).
+        self._isolated_tasks: set[str] = set()
         self._isolation_note = ""
         self._tasks = tasks
         from agenthicc.workflows.stack_tools import current_workflow_tools
@@ -3034,6 +3047,7 @@ class SubagentPool:
         self._results: dict[str, SubagentResult] = {}
         #: The pool's latest aggregate: its first run's, then each later attempt's.
         self._aggregate: AggregatedResult | None = None
+        self._unwatch_usage: Callable[[], None] | None = None
         self._background_requested = asyncio.Event()
         self.detach_available = True
         self._backgrounded = False
@@ -3165,11 +3179,47 @@ class SubagentPool:
         Read from the session usage ledger, never from a second meter: a
         worker's spend is the set of its completed records, across attempts.
         """
+        self._refresh_usage()
         for task_id, result in tuple(self._results.items()):
             self._results[task_id] = replace(
                 result, usage=worker_usage(self._usage_ledger, self.pool_id, task_id)
             )
         return replace(aggregate, usage=pool_usage(self._usage_ledger, self.pool_id))
+
+    def _watch_usage(self) -> None:
+        """Keep the published snapshot's spend current while the pool runs.
+
+        The panel reads the ledger's completed records through the snapshot, so
+        a call that completes after the worker has finished (a cancelled call
+        the ledger settles late) still reaches the panel.
+        """
+        if self._usage_ledger is None or self._unwatch_usage is not None:
+            return
+        self._unwatch_usage = self._usage_ledger.subscribe_completed(
+            lambda _snapshot: self._refresh_usage()
+        )
+
+    def _release_usage(self) -> None:
+        """Stop watching the ledger once the pool or its retry has ended."""
+        if self._unwatch_usage is not None:
+            self._unwatch_usage()
+            self._unwatch_usage = None
+
+    def _refresh_usage(self) -> None:
+        """Publish the ledger's completed spend for the pool and each worker."""
+        if self._usage_ledger is None:
+            return
+        breakdown = pool_usage_breakdown(
+            self._usage_ledger, self.pool_id, (worker.worker_id for worker in self._state.workers)
+        )
+        workers = tuple(
+            replace(worker, usage=breakdown.worker(worker.worker_id))
+            for worker in self._state.workers
+        )
+        if workers == self._state.workers and breakdown.pool == self._state.usage:
+            return
+        self._state = replace(self._state, workers=workers, usage=breakdown.pool)
+        self._publish()
 
     def stop_worker(self, worker_id: str) -> bool:
         """Compatibility entry point for the panel's abort action."""
@@ -3307,16 +3357,31 @@ class SubagentPool:
         if self.retry_refusal(worker_id):
             return None
         task = self._task_for(worker_id)
-        if task.workflow is not None:
-            _ACTIVE_POOLS[self.pool_id] = self
-            try:
-                await self._prepare_isolation((task,))
-            except BaseException:
-                await self._release_isolation()
-                _ACTIVE_POOLS.pop(self.pool_id, None)
-                raise
-            task = self._task_for(worker_id)
+        task = await self._isolate_attempt(task, attempt="retry")
         return await self._run_new_attempt(worker_id, task)
+
+    async def _isolate_attempt(
+        self, task: SubagentTask, *, attempt: Literal["retry", "continuation"]
+    ) -> SubagentTask:
+        """Give a retry or continuation the worktree its first attempt had (SUBAGENT-24).
+
+        A pinned workflow worker, or a worker that ran in a git worktree, gets a
+        new worktree cut from the parent's current workspace, whatever the pool's
+        size now. A worker that shared the workspace keeps sharing it. A worktree
+        that cannot be made raises :class:`SubagentAdmissionError` before any
+        state changes. Returns *task* bound to the pool's current task entry, with
+        its own description (a continuation's message) kept.
+        """
+        if task.workflow is None and task.task_id not in self._isolated_tasks:
+            return task
+        _ACTIVE_POOLS[self.pool_id] = self
+        try:
+            await self._prepare_isolation((task,), retry=True, attempt=attempt)
+        except BaseException:
+            await self._release_isolation()
+            _ACTIVE_POOLS.pop(self.pool_id, None)
+            raise
+        return replace(self._task_for(task.task_id), task_description=task.task_description)
 
     def continue_refusal(self, worker_id: str) -> ContinuationRefusal | None:
         """Why ``continue_worker(worker_id, ...)`` would refuse, or ``None`` when it may run.
@@ -3395,16 +3460,10 @@ class SubagentPool:
         assert history is not None  # continue_refusal checked it
         base = self._task_for(worker_id)
         task = replace(base, task_description=message)
-        # A continuation is a pool of one for isolation: the same rule as the
-        # first attempt decides whether it gets a worktree of its own. It runs
-        # before anything changes, so a refusal leaves the worker as it was.
-        _ACTIVE_POOLS[self.pool_id] = self
-        try:
-            await self._prepare_isolation((task,))
-        except BaseException:
-            await self._release_isolation()
-            _ACTIVE_POOLS.pop(self.pool_id, None)
-            raise
+        # A continuation is isolated as the worker's first attempt was, exactly
+        # as a retry is. It runs before anything changes, so a refusal leaves
+        # the worker as it was.
+        task = await self._isolate_attempt(task, attempt="continuation")
         effective = (
             self._policy.restrict_by(policy)
             if self._policy is not None and policy is not None
@@ -3490,6 +3549,7 @@ class SubagentPool:
         _ACTIVE_POOLS[self.pool_id] = self
         self._state = replace(self._state, finished_at=None)
         self._publish()
+        self._watch_usage()
         was_cancelled = False
 
         async def _run_retry_attempt() -> SubagentResult:
@@ -3549,6 +3609,7 @@ class SubagentPool:
                 await self._communication.close(
                     reason="retry_cancelled" if was_cancelled else "retry_completed"
                 )
+            self._release_usage()
             _ACTIVE_POOLS.pop(self.pool_id, None)
             self._sync_retry_registry()
 
@@ -3574,6 +3635,7 @@ class SubagentPool:
         if refusal:
             raise SubagentAdmissionError(refusal)
         _ACTIVE_POOLS[self.pool_id] = self
+        self._watch_usage()
         admitted = False
         try:
             await self._prepare_isolation()
@@ -3609,6 +3671,7 @@ class SubagentPool:
                 )
             raise
         finally:
+            self._release_usage()
             await self._release_isolation()
             _ACTIVE_POOLS.pop(self.pool_id, None)
             store = self._conv_store
@@ -3643,13 +3706,24 @@ class SubagentPool:
             for tool in tools
         )
 
-    async def _prepare_isolation(self, selected: Sequence[SubagentTask] | None = None) -> None:
+    async def _prepare_isolation(
+        self,
+        selected: Sequence[SubagentTask] | None = None,
+        *,
+        retry: bool = False,
+        attempt: Literal["retry", "continuation"] = "retry",
+    ) -> None:
         """Give each file-changing worker its own git worktree (SUBAGENT-15).
 
         ``subagents.isolation``: ``shared`` never isolates; ``auto`` isolates when
         two or more workers can change files and the workspace is a git
         repository, otherwise running shared (and saying so in the digest);
         ``worktree`` isolates even one worker and refuses the pool when it cannot.
+
+        A *retry* (SUBAGENT-24), and a continuation (SUBAGENT-27), prepares a worktree for exactly the selected
+        workers whose first attempt had one, whatever the pool's size now, from a
+        fresh snapshot of the parent's current workspace. It never falls back to
+        the shared workspace: a worktree that cannot be made refuses the retry.
         """
         settings = self._subagent_settings
         mode = settings.isolation if settings is not None else "auto"
@@ -3657,14 +3731,25 @@ class SubagentPool:
         required = [
             task for task in tasks if task.workflow is not None and task.workflow.requires_worktree
         ]
-        ordinary = [
-            task
-            for task in tasks
-            if task.workflow is None
-            and task.workflow_refusal is None
-            and self._can_change_workspace(task)
-        ]
-        if mode == "shared" or (mode == "auto" and len(ordinary) < 2):
+        if retry:
+            ordinary = [
+                task
+                for task in tasks
+                if task.workflow is None
+                and task.workflow_refusal is None
+                and task.task_id in self._isolated_tasks
+            ]
+        else:
+            ordinary = [
+                task
+                for task in tasks
+                if task.workflow is None
+                and task.workflow_refusal is None
+                and self._can_change_workspace(task)
+            ]
+            if mode == "auto" and len(ordinary) < 2:
+                ordinary = []
+        if mode == "shared":
             ordinary = []
         working = [*required, *ordinary]
         if not working:
@@ -3689,6 +3774,7 @@ class SubagentPool:
                         session_id=self._conversation_id,
                         pool_id=self.pool_id,
                         worktree_root=root / ".agenthicc" / "worktrees" if required else None,
+                        bootstrap=settings.worktree_bootstrap if settings is not None else True,
                     )
                     workspaces = await created.prepare([task.task_id for task in working])
                     isolation = created
@@ -3708,6 +3794,10 @@ class SubagentPool:
                             task.workflow.definition.name, "workflow_workspace_unavailable", reason
                         ),
                     )
+            if retry and ordinary:
+                raise SubagentAdmissionError(
+                    f"the {attempt} needs its own worktree, as the first attempt had, but {reason}"
+                )
             if mode == "worktree":
                 if ordinary:
                     raise SubagentAdmissionError(f"subagents.isolation is 'worktree' but {reason}")
@@ -3717,6 +3807,9 @@ class SubagentPool:
             )
             return
         self._isolation, self._workspaces = isolation, workspaces
+        self._isolated_tasks.update(workspaces)
+        if not retry and isolation.notes:
+            self._isolation_note = " ".join(filter(None, (self._isolation_note, *isolation.notes)))
 
     async def _release_isolation(self) -> None:
         """Remove this pool's worktrees, keeping those holding unapplied work."""
@@ -4223,7 +4316,6 @@ class SubagentPool:
         started_at: float | None = None,
         finished_at: float | None = None,
         clear_finished_at: bool = False,
-        tokens: int | None = None,
         dismissed: bool | None = None,
     ) -> None:
         """Publish a snapshot with one worker's fields changed."""
@@ -4242,7 +4334,6 @@ class SubagentPool:
                 if finished_at is None
                 else finished_at
             ),
-            tokens=current.tokens if tokens is None else tokens,
             dismissed=current.dismissed if dismissed is None else dismissed,
         )
         if updated != current:
@@ -4450,6 +4541,7 @@ class SubagentPool:
                     "worker_id": state.worker_id,
                     "label": state.label,
                     "type": state.agent_type,
+                    "timeout_s": state.timeout_s,
                     **self._display_fields(
                         "task",
                         tasks[state.worker_id].task_description if state.worker_id in tasks else "",
@@ -4461,7 +4553,6 @@ class SubagentPool:
             max_concurrent=self._max_concurrent,
             depth=self._depth,
             parent_pool_id=self._parent_pool_id,
-            timeout_s=self._timeout_s or DEFAULT_SUBAGENT_TIMEOUT_S,
         )
         await self._emit_kernel_event(event)
         self._append_scroll_event(event)

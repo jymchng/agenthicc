@@ -1578,6 +1578,8 @@ def make_parent_communication_tools(
             pool_id: The ``pool_id`` of the finished pool.
             worker_id: The failed or cancelled worker to run again.
         """
+        from agenthicc.subagents.pool import SubagentAdmissionError
+
         handle = _handle(pool_id)
         pool = handle.pool
         if pool is None:
@@ -1585,7 +1587,10 @@ def make_parent_communication_tools(
         refusal = pool.retry_refusal(worker_id)
         if refusal:
             return {"ok": False, "pool_id": pool_id, "worker_id": worker_id, "error": refusal}
-        result = await pool.retry_worker(worker_id)
+        try:
+            result = await pool.retry_worker(worker_id)
+        except SubagentAdmissionError as exc:
+            return {"ok": False, "pool_id": pool_id, "worker_id": worker_id, "error": str(exc)}
         if result is None:
             return {
                 "ok": False,

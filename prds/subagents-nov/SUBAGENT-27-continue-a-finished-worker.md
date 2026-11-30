@@ -144,7 +144,7 @@ turn.
 | Policy only narrows | `_make_worker` takes the pool's snapshot, as for the first attempt and a retry, and the type's own policy narrows it. `continue_subagent` also passes the caller's *current* policy (`scoped_selection().policy`); the pool applies `restrict_by`, which only adds blocks. A parent that switched to Plan after spawning does not hand write to its worker; one that gained capabilities does not widen it. |
 | Counts against limits | The attempt goes through `_bounded`, so it takes a slot of the pool's concurrency semaphore. `continue_refusal` applies the active-pool limit, as a retry does. `turns` is cumulative across the worker's life (`WorkerHistory.turns`), which is what a turn limit would be compared with; the ledger run id is the worker's, so `SubagentResult.usage` adds up across attempts. |
 | Evidence is per attempt | `tool_calls`, `changed_paths` and `blocked_calls` describe this attempt. A mutating role that only talks in a continuation fails `missing_mutation`, with no hidden extra turn. |
-| Isolation follows the pool's rule | `_prepare_isolation((task,))` treats the continuation as a pool of one: `isolation = "worktree"` gives it a worktree from a snapshot of the parent's current state, applied back like any worker's; `auto` runs a lone worker in the shared workspace. It runs before any state changes, so a refusal changes nothing. |
+| Isolation follows the first attempt | `_isolate_attempt` is the retry's rule (SUBAGENT-24): a worker that ran in a git worktree is continued in a new worktree cut from a snapshot of the parent's current state, applied back like any worker's, whatever the pool's size now; a worker that shared the workspace keeps sharing it. It runs before any state changes, so a refusal changes nothing. |
 | Visible | `WorkerLifecycle.continued` is true for the attempt; the worker transcript records `attempt_started` ("attempt N: continues its conversation") and the follow-up as that attempt's `prompt`; the kernel `worker_started` and the scroll `worker_done` payloads carry `continued: true` and the attempt number; the parent's own transcript has the tool call and its result. |
 
 ### 4. The tool
@@ -167,7 +167,7 @@ A refusal has a stable `error_code`:
 | `workflow_worker` | A pinned workflow worker; retry it. |
 | `no_history` | The worker never ran its conversation (drained before start, refused model, unusable surface). |
 | `active_pool_limit` | A continuation reactivates its pool and would exceed `subagents.max_active_pools`. |
-| `isolation_unavailable` | `subagents.isolation = "worktree"` and the worktree could not be made; nothing changed. |
+| `isolation_unavailable` | The worker had a worktree and a new one could not be made; nothing changed. |
 
 A pool id that is neither held nor in the journal is the existing "unknown
 subagent pool for this session" error, so a pool of another conversation

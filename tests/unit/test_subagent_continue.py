@@ -147,7 +147,7 @@ async def test_a_continued_worker_resumes_its_own_conversation() -> None:
         conv_store=ConversationStore(),
     )
     tools = _controls(spawn)
-    first = await spawn(tasks=[{"type": "researcher", "task": "find the answer"}], timeout_s=30)  # type: ignore[operator]
+    first = await spawn(tasks=[{"type": "researcher", "task": "find the answer"}])  # type: ignore[operator]
     assert first["ok"] is True
 
     second = await tools["continue_subagent"](first["pool_id"], "task-0", "why is it 42?")  # type: ignore[operator]
@@ -306,7 +306,7 @@ async def test_a_worker_continued_after_the_parent_lost_write_cannot_write(tmp_p
     tools = _controls(spawn)
     token = set_current_workspace_access(access)
     try:
-        first = await spawn(tasks=[{"type": "implementer", "task": "write out.txt"}], timeout_s=30)  # type: ignore[operator]
+        first = await spawn(tasks=[{"type": "implementer", "task": "write out.txt"}])  # type: ignore[operator]
         assert first["ok"] is True and (tmp_path / "out.txt").read_text() == "hello"
 
         state.active_mode.set(registry.get("Plan"))
@@ -345,7 +345,7 @@ async def test_a_mutating_role_that_only_talks_when_continued_fails_with_a_named
     )
     token = set_current_workspace_access(access)
     try:
-        first = await spawn(tasks=[{"type": "implementer", "task": "write out.txt"}], timeout_s=30)  # type: ignore[operator]
+        first = await spawn(tasks=[{"type": "implementer", "task": "write out.txt"}])  # type: ignore[operator]
         second = await _controls(spawn)["continue_subagent"](  # type: ignore[operator]
             first["pool_id"], "task-0", "fix the three problems"
         )
@@ -456,7 +456,7 @@ async def test_a_pool_no_longer_held_says_how_long_a_worker_stays_continuable(
     tools = _controls(spawn)
     try:
         pool_ids = [
-            (await spawn(tasks=[{"type": "researcher", "task": f"t{i}"}], timeout_s=30))["pool_id"]  # type: ignore[operator]
+            (await spawn(tasks=[{"type": "researcher", "task": f"t{i}"}]))["pool_id"]  # type: ignore[operator]
             for i in range(total)
         ]
 
@@ -521,7 +521,7 @@ async def test_a_continued_file_changing_worker_gets_a_worktree_and_applies_back
     )
     token = set_current_workspace_access(access)
     try:
-        first = await spawn(tasks=[{"type": "implementer", "task": "write one.txt"}], timeout_s=60)  # type: ignore[operator]
+        first = await spawn(tasks=[{"type": "implementer", "task": "write one.txt"}])  # type: ignore[operator]
         second = await _controls(spawn)["continue_subagent"](  # type: ignore[operator]
             first["pool_id"], "task-0", "now write two.txt"
         )

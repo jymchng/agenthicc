@@ -164,5 +164,10 @@ cannot escape the cache root.
   This does not isolate unrelated external resources such as fixed localhost
   ports, shared databases, Docker daemons, or remote services.
 
+Subagent pools use the same manifest: each pool worktree runs the trusted
+`[[setup]]` steps before its worker starts, and an untrusted manifest is skipped
+rather than approved. See
+[Preparing a worktree from the project](subagents.md#preparing-a-worktree-from-the-project).
+
 See [parallel workers](parallel-workers.md) for worker lifecycle, review,
 integration, and recovery.
