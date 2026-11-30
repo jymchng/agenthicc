@@ -317,14 +317,18 @@ async def test_a_10000_event_log_scrolls_inside_the_frame_budget(sessions: Path)
         await _ready(workspace)
         layout = workspace._fullscreen
         assert layout is not None and layout.source.count() >= 10_000
+        # Timed in this thread's CPU seconds, not wall-clock: the budget is about how much work
+        # a render does, and wall-clock also counts every moment the OS gave the CPU to another
+        # process (a loaded CI runner measured a 43 ms p95 for work that takes under 16 ms alone).
+        # A rendering slowdown still shows, because it is CPU the render itself spends.
         # Scrolling into events never rendered before: each step loads and renders
         # about a screenful (about 4 ms an item) once, then it is cached.
         worst = 0.0
         for action in ["page_up"] * 60 + ["page_down"] * 40 + ["line_up"] * 30 + ["follow"]:
-            started = time.perf_counter()
+            started = time.thread_time()
             workspace.scroll_pane(action)  # type: ignore[arg-type]
             workspace._build_lines()
-            worst = max(worst, time.perf_counter() - started)
+            worst = max(worst, time.thread_time() - started)
         assert worst < SCROLL_BUDGET_S, f"slowest scroll {worst * 1000:.1f} ms"
         # A redraw of what is on screen (a key echo, a spinner frame, a new notice)
         # reuses the cached items and fits the frame interval.
@@ -332,9 +336,9 @@ async def test_a_10000_event_log_scrolls_inside_the_frame_budget(sessions: Path)
         workspace._build_lines()
         frames: list[float] = []
         for _ in range(100):
-            started = time.perf_counter()
+            started = time.thread_time()
             workspace._build_lines()
-            frames.append(time.perf_counter() - started)
+            frames.append(time.thread_time() - started)
         frames.sort()
         frame_p95 = frames[int(len(frames) * 0.95)]
         assert frame_p95 < FRAME_BUDGET_S, f"p95 frame {frame_p95 * 1000:.1f} ms"
