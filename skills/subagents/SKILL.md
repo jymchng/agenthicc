@@ -53,9 +53,11 @@ No type has a turn limit, and a pool has no tool-call, iteration, total-time or
 cost limit: a worker runs until it finishes.
 
 The default per-worker timeout constant is one hour
-(`DEFAULT_SUBAGENT_TIMEOUT_S = 3_600.0`, `subagents/types.py:31`). `spawn_subagents`
-always passes its own `timeout_s` (default one hour), which overrides each type's
-`max_turn_time_s`; the shorter values apply only to direct `SubagentWorker` callers.
+(`DEFAULT_SUBAGENT_TIMEOUT_S = 3_600.0`, `subagents/types.py`); it is the
+`max_turn_time_s` of a type that declares none. `spawn_subagents` has no
+`timeout_s` default of its own: omitted, each worker runs under its own type's
+`max_turn_time_s` (180 s for an implementer); an explicit `timeout_s` applies to
+every worker of that call, longer or shorter.
 
 ### Tool ceilings
 
@@ -142,8 +144,9 @@ and are worth internalising:
 - Workers do **not** receive the parent's message history.
 - The task description arrives as a new user message; `context` is folded into
   the role system prompt.
-- Each worker gets a fresh short-term memory window (`SubagentTypeSpec` describes
-  it as 8,000 tokens).
+- Each worker gets a fresh short-term memory window: the type's `context`, else
+  `subagents.default_context`, else the model's usable window (its context window
+  less the reply and head-room), clamped to the window.
 - The aggregate is the **only** value returned to the parent turn.
 
 Two consequences follow. First, a worker cannot know what the parent just read,
@@ -251,17 +254,21 @@ soon as it is registered.
 | `tasks list is empty` | No work to do | Omit the call instead of sending `[]` |
 | Worker reports it cannot find a file the parent just created | Workers get a fresh memory and no parent transcript | Put the path in `task` or `context` |
 | Worker failed with no useful text | Failure is reported per worker, not raised | Inspect `AggregatedResult.failed` and each result's `error` |
-| Worker timed out | The per-call `timeout_s` (default one hour) elapsed | Split the work or pass a larger `timeout_s` |
+| Worker timed out | The call's `timeout_s`, or the type's own `max_turn_time_s` when the call gave none, elapsed | Split the work or pass a larger `timeout_s` |
 | Worker wrote files you did not expect | Children run with an isolated Yolo policy | Read `changed_paths`; do not infer worker permissions from the parent mode |
 
 ---
 
 ## Key points
 
-- Nine built-in types live in `DEFAULT_REGISTRY` (`subagents/types.py:385`); the default
-  per-worker timeout is one hour, but write-capable types get far less.
+- Nine built-in types live in `DEFAULT_REGISTRY` (`subagents/types.py:385`); a type
+  without its own timeout gets one hour, write-capable types get far less, and
+  `spawn_subagents` applies each type's own unless the call passes `timeout_s`.
 - `allowed_tools` is a ceiling applied after the parent's phase and mode filters,
   so a worker can never exceed the parent.
+- Each worker's prompt states its depth, the nesting levels it has left and
+  whether `spawn_subagents` is available to it; a refusal at the depth limit says
+  `Remaining nesting levels: 0`.
 - No subagent type can commit to git.
 - Workers get no parent transcript and a fresh short-term memory; task text must
   be self-contained.

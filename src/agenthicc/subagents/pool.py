@@ -52,7 +52,12 @@ from agenthicc.result_contracts import (
 )
 from agenthicc.security import AgentCapabilityScope
 from agenthicc.subagents.communication import AgentMessageBroker, make_child_communication_tools
-from agenthicc.subagents.governance import expand_tool_allowlist, resolve_depth_tier
+from agenthicc.subagents.governance import (
+    depth_limit_message,
+    expand_tool_allowlist,
+    nesting_notice,
+    resolve_depth_tier,
+)
 from agenthicc.subagents.policy import (
     SubagentExecutionPolicy,
     child_app_state,
@@ -74,7 +79,6 @@ from agenthicc.subagents.textual_tool_calls import (
 from agenthicc.subagents.transcripts import TranscriptEvent, TranscriptWriter, WorkerRecord
 from agenthicc.subagents.types import (
     DEFAULT_REGISTRY,
-    DEFAULT_SUBAGENT_TIMEOUT_S,
     SubagentTypeRegistry,
     SubagentTypeSpec,
 )
@@ -664,6 +668,28 @@ def _worker_context_window(
     from agenthicc.config import _context_window_for
 
     return _context_window_for(model)
+
+
+def _worker_memory_tokens(
+    spec: SubagentTypeSpec,
+    *,
+    default_context: int | None,
+    context_window: int,
+    execution_settings: "ExecutionSettings | None",
+) -> int:
+    """The token budget of a worker's short-term memory (SUBAGENT-22).
+
+    A role's ``context``, else ``subagents.default_context``, else the model's
+    usable window: its context window less the reply the worker may write and
+    the head-room the main session also keeps. An explicit budget is clamped
+    to the window.
+    """
+    requested = spec.context if spec.context is not None else default_context
+    if requested is not None:
+        return min(max(1, requested), context_window)
+    from agenthicc.config import usable_context_budget
+
+    return usable_context_budget(context_window, _worker_output_tokens(execution_settings))
 
 
 def _worker_output_tokens(execution_settings: "ExecutionSettings | None") -> int:
@@ -1463,14 +1489,12 @@ class SubagentWorker:
             )
         self._execution_settings = execution_settings
         self._context_window = _worker_context_window(self._model_id, execution_settings)
-        requested_context = (
-            spec.context
-            if spec.context is not None
-            else default_context
-            if default_context is not None
-            else 8_000
+        self._memory_tokens = _worker_memory_tokens(
+            spec,
+            default_context=default_context,
+            context_window=self._context_window,
+            execution_settings=execution_settings,
         )
-        self._memory_tokens = min(max(1, requested_context), self._context_window)
         self._default_effort = default_effort
         self._call_effort = call_effort
         self._effective_effort = _worker_effort(
@@ -2067,7 +2091,8 @@ class SubagentWorker:
             if parent_workflow_tools is not None
             else None
         )
-        filtered.extend(self._nested_spawn_tools(inherited_tools))
+        nested_spawn_tools = self._nested_spawn_tools(inherited_tools)
+        filtered.extend(nested_spawn_tools)
         if self._communication is not None:
             filtered.extend(make_child_communication_tools(self._communication, self._task.task_id))
         if self._spec.output_schema is not None:
@@ -2157,6 +2182,7 @@ class SubagentWorker:
             system += "\n\n" + self._policy.prompt_section()
             if self._policy.system_prompt_suffix:
                 system += "\n\n" + self._policy.system_prompt_suffix
+        system += nesting_notice(self._depth, self._max_depth, can_spawn=bool(nested_spawn_tools))
         if self._worker_workspace is not None:
             system += _WORKSPACE_SECTION
         if self._communication is not None:
@@ -2820,10 +2846,7 @@ class SubagentPool:
         stop_grace_s: float = 5.0,
     ) -> None:
         if isinstance(depth, bool) or isinstance(max_depth, bool) or not 1 <= depth <= max_depth:
-            raise SubagentAdmissionError(
-                f"Subagent depth limit exceeded: current depth {depth}, limit {max_depth}. "
-                "Increase subagents.max_depth to allow nested pools."
-            )
+            raise SubagentAdmissionError(depth_limit_message(depth, max_depth))
         if isinstance(max_tasks, bool) or max_tasks < 1:
             raise SubagentAdmissionError("Subagent task ceiling must be a positive integer.")
         if isinstance(max_active_pools, bool) or max_active_pools < 1:
@@ -4258,6 +4281,7 @@ class SubagentPool:
                     "worker_id": state.worker_id,
                     "label": state.label,
                     "type": state.agent_type,
+                    "timeout_s": state.timeout_s,
                     **self._display_fields(
                         "task",
                         tasks[state.worker_id].task_description if state.worker_id in tasks else "",
@@ -4269,7 +4293,6 @@ class SubagentPool:
             max_concurrent=self._max_concurrent,
             depth=self._depth,
             parent_pool_id=self._parent_pool_id,
-            timeout_s=self._timeout_s or DEFAULT_SUBAGENT_TIMEOUT_S,
         )
         await self._emit_kernel_event(event)
         self._append_scroll_event(event)
