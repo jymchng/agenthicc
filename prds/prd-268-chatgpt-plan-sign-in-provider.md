@@ -240,7 +240,8 @@ backend. It was not read, and OpenAI's own page tells integrators not to use `ba
   client id, no `chatgpt.com/backend-api` (D-1).
 - **Delegating the agent loop to Codex** (`codex app-server`, JSON-RPC). It would replace
   agenthicc's loop, tools, modes and approvals rather than add a provider.
-- **Device-code login.** OpenAI's SIWC pages describe a loopback flow only (§15, Q9).
+- **Device-code login.** OpenAI's SIWC pages describe a loopback flow only (§15, Q9). *Overridden by
+  the owner for one flow, with Codex's client: see §17.8.*
 - **Keyring storage in v1** (D-5).
 - **Hosted or multi-user deployments.** OpenAI routes those through its interest form and
   the terms forbid another user triggering requests.
@@ -569,7 +570,8 @@ retry-classifier typing, the UI and the compliance guards.
   names the public Responses API as the target, and says not to use `backend-api`. Its Codex
   page treats `auth.json` as a password shared among Codex clients. Reusing it would depend
   on an undocumented client id and endpoint and on a policy OpenAI has not granted. Cost:
-  more engineering (dynamic registration, host id, a Responses transport).
+  more engineering (dynamic registration, host id, a Responses transport). *The owner overrode this
+  for the device-code sign-in only (§17.8).*
 - **D-2 — A distinct `chatgpt` provider, not `openai` plus a flag.** The base URL, protocol,
   transport, model list, credential and errors all differ; a flag would spread
   `if plan:` branches through every `openai` path.
@@ -1076,3 +1078,83 @@ real account can still differ:
 9. The sign-in extras: `--no-browser` and an SSH tunnel (Q9).
 10. Whether the plan route lets a long agent loop (many parallel subagents) run without a usage
     or concurrency refusal that the fake cannot imitate.
+
+### 17.8 The device-code sign-in (`provider login chatgpt --device-code`): an owner override of D-1 and §5
+
+**Decision (owner, 2026-11-30, stated twice).** The owner runs agenthicc on a VPS with no browser,
+where the loopback flow is awkward, and decided to follow Codex's device-code flow. This overrides
+D-1 (official SIWC, not Codex's client) and the §5 non-goal "device-code login" **for this one
+flow**; the loopback login, the `chatgpt` provider's route (`api.openai.com/v1`) and every other
+guard are unchanged. It is an **unofficial use of Codex's public client registration**
+(`app_EMoamEEZ73f0CkXaXp7hrann`): OpenAI has not offered that client to other programs, may refuse
+or stop it, and the guide and the code say so.
+
+**Protocol (Codex's open source, `codex-rs/login`; none of it was run against OpenAI).**
+`POST {issuer}/api/accounts/deviceauth/usercode` `{client_id}` returns `device_auth_id`, `user_code`
+(alias `usercode`) and a string `interval`; the person opens `{issuer}/codex/device`; the code lives
+15 minutes. `POST .../deviceauth/token` `{device_auth_id, user_code}` answers 403 or 404 until
+approved (sleep `interval`), then `authorization_code`, `code_challenge`, `code_verifier`. `POST
+{issuer}/oauth/token` (form, `redirect_uri={issuer}/deviceauth/callback`, `code_verifier`) returns
+`id_token`, `access_token`, `refresh_token`: no `expires_in`, no `scope`. Refresh is `POST
+{issuer}/oauth/token` with a **JSON** body `{client_id, grant_type: "refresh_token", refresh_token}`
+and no `resource`; `refresh_token_expired`, `refresh_token_reused`, `refresh_token_invalidated`
+(also HTTP 401 and `invalid_grant`) are terminal. Codex scopes are `openid profile email
+offline_access api.connectors.read api.connectors.invoke`, not the SIWC `resource.invoke
+chatgpt.tokens.use.direct`.
+
+**What was built** (`providers/chatgpt/device.py`; `oauth.py`, `credentials.py`, `state.py`,
+`gate.py`, `store.py`, `login.py`, `cli/commands/provider.py`, `runners/preflight.py`):
+
+- the login command, protocol shared with `scripts/chatgpt_device_probe.py` (the probe imports it;
+  there is one copy);
+- the credential in the existing per-account store, the file `accounts/app_EMoamEEZ73f0CkXaXp7hrann.json`;
+- Codex's refresh through the existing serialized refresh (one `refresh_tokens`, parameterized by
+  client; `InterProcessLock` and rotation persistence unchanged), and logout through the same
+  discovered revocation endpoint;
+- `provider status` with a fifth state, `inference not wired`;
+- fail-closed refusal of every use of the token (below).
+
+**Decision: how a Codex record is told apart.** By `client_id == oauth.CODEX_CLIENT_ID`
+(`ChatGPTRecord.is_device_code`), not by a new field. Reasons: the record file is named by its client
+id and `load` already rejects a file whose id differs, so the client id is the one fact both the path
+and the refresh request must carry; a separate flag could contradict it (a device flag on an issued
+SIWC id) and needs a decision for every record written before this change, which have no such field;
+adding one is a schema change for no information the id does not hold. A SIWC client id is issued by
+OpenAI at registration and is not Codex's. Consequence: one device-code account per machine; signing
+in again replaces it. The loopback login now never reauthorizes it (it uses another account on this
+machine, or registers a new one).
+
+**Decision: ID-token verification for this client.** Signature (JWKS at `{issuer}/.well-known/jwks.json`),
+issuer, expiry and `sub` are checked as before; the **audience must equal Codex's client id**; the
+nonce is **not** checked because the device flow has no authorize request and so sends none
+(`verify_id_token(nonce=None)`; a SIWC login still requires its nonce). The ID token is verified
+before anything is stored, and a failure stores nothing.
+
+**Decision: expiry.** Codex's responses carry no `expires_in`; as Codex does, the expiry is the access
+token's own `exp` claim (read unverified, for scheduling only). A response with neither is malformed and
+stores nothing (fail closed rather than guess a lifetime). `plan_usage_enabled` is true for this client
+(it has no `chatgpt.tokens.use.direct` scope to check); the route gate decides use, not a scope.
+
+**Deliberately not built: inference.** Whether a device-code token is accepted by `api.openai.com/v1`
+(this provider's route) or only by `chatgpt.com/backend-api/codex` is **unknown**; the owner runs
+`uv run python scripts/chatgpt_device_probe.py` on the VPS and reports the table (§17.9). Until then
+there is no transport, no `base_url` change and no `chatgpt-account-id` header work. The credential is
+refused everywhere it could leave the machine, behind one switch (`gate.DEVICE_CODE_INFERENCE_WIRED`,
+false): `chatgpt_status` answers `inference_not_wired` (so pre-flight, `/model`, the model catalog and
+`provider status` treat the provider as unavailable and name the probe), `policy.chatgpt_credentials`
+and `ChatGPTCredentials.access_token` raise `ChatGPTInferenceNotWiredError`, and the login command
+lists no models. A later change that wires a route flips the switch and removes the refusal.
+
+**Not verified against a real account** (everything above was run only against the fake server in
+`tests/chatgpt_fake_server.py`, which reproduces Codex's source, not a recording): each endpoint, field
+name and status code of the protocol; that `interval` is a string and that 403 and 404 are both
+"pending"; that the token response has no `expires_in` and its access token is a JWT with `exp`; that
+the ID token's audience is Codex's client id and is signed by the key set at
+`{issuer}/.well-known/jwks.json`; the refresh request shape, rotation, and the terminal codes and HTTP
+401; that the discovered revocation endpoint (form body) accepts a Codex-client refresh token; that
+OpenAI does not refuse this client to a program other than Codex.
+
+### 17.9 Probe results for the device-code token (to be filled by the owner)
+
+Run `uv run python scripts/chatgpt_device_probe.py` on the VPS and paste its table here. Wiring an
+inference route is a separate change that starts from that answer.

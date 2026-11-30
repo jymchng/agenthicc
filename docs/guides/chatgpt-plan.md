@@ -42,24 +42,46 @@ browser that can reach `127.0.0.1` on the machine you sign in on. On a server, u
 `--no-browser` (it prints the address and accepts the final callback address pasted back).
 
 Codex has a **device-code** flow instead: you open a page on any device and type a short
-code. OpenAI's SIWC pages do not offer it, and the token it issues belongs to Codex's own
-client, which Codex sends to `chatgpt.com/backend-api/codex`, not to the public API this
-provider uses. Which endpoint accepts that token is not known until someone tries it, so
-there is a probe, not yet a login command:
+code. agenthicc can run it:
 
 ```bash
-uv run python scripts/chatgpt_device_probe.py            # prints a code and a URL
+agenthicc provider login chatgpt --device-code     # prints a page and a one-time code
 ```
 
-It follows Codex's protocol, keeps the tokens in memory, sends one small request to each
-endpoint and prints a redacted table of what OpenAI answered. It uses Codex's public client
-id, an unofficial use of that registration (PRD-268 D-1 ruled it out; the owner overrode it
-for this flow). Use your own account, on your own machine.
+Open the printed page (`https://auth.openai.com/codex/device`) on your phone or laptop,
+enter the code (it expires after 15 minutes) and approve; the command waits, verifies the ID
+token (signature, issuer, expiry and the audience, which is Codex's client id) and stores the
+account. Run it only if you started it: if someone else gave you the code, stop.
+
+**This is an unofficial use of Codex's client registration.** OpenAI's SIWC pages do not
+offer a device flow and have not offered Codex's client id to other programs; PRD-268 D-1
+ruled it out, and the repository owner overrode that for this flow only. OpenAI may refuse it
+or stop it working, and your account stays subject to OpenAI's terms. Use your own account.
+
+**What it does not do yet: run a session.** The token a device-code sign-in issues belongs to
+Codex's client, which Codex sends to `chatgpt.com/backend-api/codex`; this provider's route is
+`api.openai.com/v1`. Which of them accepts the token is not known until someone tries it, so
+agenthicc stores the credential, refreshes it, shows it in `provider status` and signs it out,
+and **sends it nowhere**: `provider status chatgpt` says `inference not wired`, pre-flight and
+`/model` treat `chatgpt` as unavailable, and no model list is fetched. To find out where the
+token works, run the probe from an agenthicc checkout and report its table:
+
+```bash
+uv run python scripts/chatgpt_device_probe.py            # its own sign-in, then one request per route
+```
+
+The probe shares the sign-in code with the command, keeps its tokens in memory, sends one small
+request to each endpoint and prints a redacted table of what OpenAI answered.
+
+A device-code account lives beside any SIWC account in the same store (it is the record whose
+client id is Codex's), and signing in with the loopback flow does not touch it. The most
+recent sign-in, of either kind, is the active account.
 
 ## What agenthicc does not do
 
-- It never reads the Codex CLI's `~/.codex/auth.json`, never uses the Codex OAuth client,
-  and never calls ChatGPT's `backend-api`: requests go to `https://api.openai.com/v1`.
+- It never reads the Codex CLI's `~/.codex/auth.json`. Apart from the opt-in
+  `--device-code` sign-in above (and the probe), it never uses the Codex OAuth client, and it
+  never calls ChatGPT's `backend-api`: requests go to `https://api.openai.com/v1`.
 - It never switches silently between your plan and an API key, never rotates or pools
   accounts, and never falls back to another provider when the plan runs out. agenthicc has no
   provider fallback at all, so `chatgpt` can be neither a fallback source nor a target. When a
@@ -77,6 +99,7 @@ agenthicc.ai account commands.
 
 ```text
 agenthicc provider login chatgpt [--no-browser] [--new-account] [--allow-background]
+agenthicc provider login chatgpt --device-code [--allow-background]
 agenthicc provider logout chatgpt [--all]
 agenthicc provider status [PROVIDER]
 ```
@@ -89,13 +112,20 @@ agenthicc provider status [PROVIDER]
   new client instead of reauthorizing the saved one. The ID token is verified against
   OpenAI's published signing keys (PyJWT, installed with agenthicc); a token that does not verify fails closed. A sign-in that did
   not grant plan usage is reported and leaves plan usage off.
+- `login --device-code` runs Codex's device-code flow described above. It cannot be combined
+  with `--no-browser` or `--new-account`, ends without listing models or selecting the
+  provider, and records the background-use answer like the loopback login. Its refresh is
+  Codex's: a JSON request to `https://auth.openai.com/oauth/token` with only the client id,
+  `grant_type` and the refresh token (no `resource`), and an HTTP 401 from it, like
+  `refresh_token_expired`, `refresh_token_reused` and `refresh_token_invalidated`, means
+  signing in again.
 - `logout` posts the refresh token to the revocation endpoint, retries with bounded
   backoff, then clears the access, refresh and ID tokens locally whatever the answer. The
   issued client id and the host id are kept. When OpenAI did not confirm the revocation
   the command says so and points you to ChatGPT, Settings, Security and login, where you
   can disconnect the app yourself.
-- `status chatgpt` shows the state (`signed out`, `signed in`, `plan usage disabled` or
-  `reauthentication required`), the account, the background-use answer and
+- `status chatgpt` shows the state (`signed out`, `signed in`, `plan usage disabled`,
+  `reauthentication required`, or `inference not wired` for a device-code sign-in), the account, the background-use answer and
   `https://chatgpt.com/settings/usage`.
 
 ## In the session

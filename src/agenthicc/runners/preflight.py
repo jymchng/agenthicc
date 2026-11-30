@@ -199,11 +199,13 @@ def _chatgpt_state(home: Path | None) -> CredentialState:
     """The ChatGPT plan sign-in (PRD-268 section 6.5), read from the local record only.
 
     ``chatgpt`` is never keyless and never needs an environment variable: it is usable
-    only while signed in with plan usage enabled. The other three states (signed out,
-    plan usage off, re-authentication required) are ``missing`` with the one fix each.
+    only while signed in with plan usage enabled. The other four states (signed out,
+    plan usage off, re-authentication required, and a device-code sign-in whose token has no
+    inference route yet) are ``missing`` with the one fix each.
     The record is read through ``providers.chatgpt.state``, imported only here, so a
     session on another provider loads none of it.
     """
+    from agenthicc.providers.chatgpt import gate
     from agenthicc.providers.chatgpt.state import (
         LOGIN_COMMAND,
         ChatGPTSignIn,
@@ -212,7 +214,6 @@ def _chatgpt_state(home: Path | None) -> CredentialState:
     )
 
     status = chatgpt_status(store_for_home(home))
-    sign_in = f"run `{LOGIN_COMMAND}`"
     if status.state is ChatGPTSignIn.SIGNED_IN:
         return CredentialState(
             CredentialKind.CHATGPT_PLAN, f"ChatGPT plan ({status.account_label})"
@@ -224,6 +225,14 @@ def _chatgpt_state(home: Path | None) -> CredentialState:
             f"enable plan usage when you sign in with `{LOGIN_COMMAND}`",
             detail="ChatGPT plan usage is off for this sign-in.",
         )
+    if status.state is ChatGPTSignIn.INFERENCE_NOT_WIRED:
+        return CredentialState(
+            CredentialKind.MISSING,
+            "chatgpt",
+            f"run `{gate.DEVICE_CODE_PROBE_COMMAND}` from an agenthicc checkout",
+            detail=gate.DEVICE_CODE_INFERENCE_REFUSAL,
+        )
+    sign_in = f"run `{status.login_command}`"
     if status.state is ChatGPTSignIn.REAUTHENTICATION_REQUIRED:
         return CredentialState(
             CredentialKind.MISSING, "chatgpt", sign_in, detail="Your ChatGPT session has ended."

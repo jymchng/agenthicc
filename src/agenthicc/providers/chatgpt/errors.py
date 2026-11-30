@@ -13,6 +13,7 @@ from typing import Final
 
 __all__ = [
     "ChatGPTAuthError",
+    "ChatGPTInferenceNotWiredError",
     "ChatGPTLoginError",
     "ChatGPTPersistError",
     "ChatGPTPlanError",
@@ -41,6 +42,19 @@ class ChatGPTAuthError(Exception):
         super().__init__(bounded(message))
         #: OpenAI's error code (``invalid_grant``, ...) or an agenthicc one; may be empty.
         self.code = code
+
+
+class ChatGPTInferenceNotWiredError(ChatGPTAuthError):
+    """A device-code credential was asked for a token while it has no inference route.
+
+    Raised by :meth:`~agenthicc.providers.chatgpt.credentials.ChatGPTCredentials.access_token`
+    so that nothing can send the token to a host it was not shown to work with (fail closed).
+    """
+
+    def __init__(self) -> None:
+        from agenthicc.providers.chatgpt.gate import DEVICE_CODE_INFERENCE_REFUSAL
+
+        super().__init__(DEVICE_CODE_INFERENCE_REFUSAL, code="inference_not_wired")
 
 
 class ChatGPTLoginError(ChatGPTAuthError):

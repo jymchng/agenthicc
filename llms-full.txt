@@ -8363,10 +8363,26 @@ clears the access and refresh tokens (the ID token stays as the next sign-in's
 `id_token_hint`); a `5xx`, `429` or connection failure retries with bounded backoff and keeps
 the credentials; a failed write after a rotation raises `ChatGPTPersistError`, writes a
 re-authentication tombstone when it can, and the object refuses to reuse the old token.
+
+A device-code account is the record whose `client_id` is Codex's (`ChatGPTRecord.is_device_code`, no
+stored flag). `providers/chatgpt/device.py` holds the protocol (`request_device_code`,
+`await_approval`, `exchange_approval`, `complete_device_login`, `account_id_of`) and `ChatGPTDeviceLogin`,
+which verifies the ID token (signature, issuer, expiry, audience = Codex's client id; no nonce, since
+`verify_id_token(nonce=None)`) and stores the record. Its refresh is `oauth.refresh_tokens` with Codex's
+request (a JSON body to `{issuer}/oauth/token`, no `resource`) and `oauth.is_terminal_refresh_failure`
+(HTTP 401 is terminal for that client); its expiry comes from the access token's `exp`
+(`parse_token_response(expiry_from_token=True)`). Which endpoint accepts that token is unknown, so
+`gate.DEVICE_CODE_INFERENCE_WIRED` is false: `chatgpt_status` answers
+`ChatGPTSignIn.INFERENCE_NOT_WIRED`, pre-flight and the model catalog treat the provider as
+unavailable, `policy.chatgpt_credentials` and `ChatGPTCredentials.access_token` raise
+`ChatGPTInferenceNotWiredError` (code `inference_not_wired`), and nothing sends the token anywhere.
+`scripts/chatgpt_device_probe.py` (importing `device.py`) finds out where it works.
 `credential_state(config, "chatgpt", ...)` returns `CredentialKind.CHATGPT_PLAN` only while
 signed in with plan usage enabled; the other three states are `missing` with the login
 command as the fix, and `chatgpt` is never keyless. Commands: `provider login chatgpt
-[--no-browser] [--new-account] [--allow-background]`, `provider logout chatgpt [--all]`,
+[--no-browser] [--new-account] [--allow-background]`, `provider login chatgpt --device-code
+[--allow-background]` (Codex's device-code flow for a machine with no browser; an unofficial use of Codex's
+public client registration, `oauth.CODEX_CLIENT_ID`), `provider logout chatgpt [--all]`,
 `provider status [PROVIDER]` (`cli/commands/provider.py`; `provider status chatgpt` is the ChatGPT view, the others print the credential kind and source); the top-level `login`, `logout`
 and `whoami` remain the agenthicc.ai account commands.
 

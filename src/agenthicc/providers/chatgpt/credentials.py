@@ -11,13 +11,19 @@ instead of spending the refresh token a second time.
 Failure handling follows the PRD exactly:
 
 * a terminal OpenAI refresh code clears the access and refresh tokens and requires a
-  new sign-in with the saved client id;
+  new sign-in with the saved client id (Codex's client, the device-code sign-in, also treats
+  an HTTP 401 as terminal; :func:`oauth.is_terminal_refresh_failure`);
 * a ``5xx`` or ``429`` answer, or a failure to connect, keeps the credentials and
   retries with bounded backoff; any other network failure keeps the credentials and
   is reported without a retry, because the request may already have rotated the token;
 * ``invalid_client`` is a generic developer error;
 * a failed write after a successful rotation is reported, never swallowed (the old
   refresh token may already be dead), and this object refuses to use it again.
+
+A device-code account (Codex's client) refreshes through the same code with Codex's request
+shape (:func:`oauth.refresh_tokens`), and :meth:`ChatGPTCredentials.access_token` refuses to
+hand its token out while the route gate is closed
+(:data:`agenthicc.providers.chatgpt.gate.DEVICE_CODE_INFERENCE_WIRED`).
 
 Nothing here logs a token.
 """
@@ -31,13 +37,16 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
-from agenthicc.providers.chatgpt import oauth
+from agenthicc.providers.chatgpt import gate, oauth
 from agenthicc.providers.chatgpt.errors import (
     ChatGPTAuthError,
+    ChatGPTInferenceNotWiredError,
     ChatGPTPersistError,
     ChatGPTReauthenticationRequired,
     ChatGPTRefreshError,
 )
+
+from agenthicc.providers.chatgpt.state import login_command
 
 if TYPE_CHECKING:
     from agenthicc.providers.chatgpt.store import ChatGPTRecord, ChatGPTStore
@@ -130,8 +139,18 @@ class ChatGPTCredentials:
     def client_id(self) -> str:
         return self._client_id
 
+    @property
+    def _login_command(self) -> str:
+        return login_command(self._client_id)
+
     async def access_token(self) -> str:
-        """A valid access token, refreshed under the account lock when due."""
+        """A valid access token, refreshed under the account lock when due.
+
+        :raises ChatGPTInferenceNotWiredError: for a device-code account while no inference
+            route exists for its token; nothing is read, refreshed or returned then.
+        """
+        if oauth.is_device_client(self._client_id) and not gate.DEVICE_CODE_INFERENCE_WIRED:
+            raise ChatGPTInferenceNotWiredError()
         record = self._usable(self._load())
         if not self._due(record):
             return record.access_token
@@ -159,23 +178,22 @@ class ChatGPTCredentials:
     def _usable(self, record: ChatGPTRecord | None) -> ChatGPTRecord:
         if self._poisoned:
             raise ChatGPTReauthenticationRequired(
-                "A refreshed ChatGPT token could not be saved. "
-                "Run: agenthicc provider login chatgpt",
+                f"A refreshed ChatGPT token could not be saved. Run: {self._login_command}",
                 code=PERSIST_FAILED_REASON,
             )
         if record is None:
             raise ChatGPTReauthenticationRequired(
-                "Not signed in to ChatGPT. Run: agenthicc provider login chatgpt",
+                f"Not signed in to ChatGPT. Run: {self._login_command}",
                 code="signed_out",
             )
         if not record.plan_usage_enabled:
             raise ChatGPTReauthenticationRequired(
-                "ChatGPT plan usage is off for this sign-in. Run: agenthicc provider login chatgpt",
+                f"ChatGPT plan usage is off for this sign-in. Run: {self._login_command}",
                 code="plan_usage_disabled",
             )
         if not record.has_tokens:
             raise ChatGPTReauthenticationRequired(
-                "Your ChatGPT session ended. Run: agenthicc provider login chatgpt",
+                f"Your ChatGPT session ended. Run: {self._login_command}",
                 code=record.reauthentication_reason or "signed_out",
             )
         return record
@@ -218,12 +236,13 @@ class ChatGPTCredentials:
                 if response.ok:
                     break
                 code = oauth.error_code(response.body)
-                if code in oauth.TERMINAL_REFRESH_CODES:
-                    self._clear_after_terminal_error(record, code)
+                if oauth.is_terminal_refresh_failure(record.client_id, response.status, code):
+                    reason = code or f"http_{response.status}"
+                    self._clear_after_terminal_error(record, reason)
                     raise ChatGPTReauthenticationRequired(
                         "Your ChatGPT session expired or was disconnected. "
-                        "Run: agenthicc provider login chatgpt",
-                        code=code,
+                        f"Run: {self._login_command}",
+                        code=reason,
                     )
                 if code == "invalid_client":
                     raise ChatGPTAuthError(
@@ -247,7 +266,10 @@ class ChatGPTCredentials:
                 raise failure
         if response is None or not response.ok:  # pragma: no cover - the loop raised
             raise ChatGPTRefreshError("The ChatGPT token refresh failed.")
-        return self._persist_rotation(record, oauth.parse_token_response(response.body))
+        tokens = oauth.parse_token_response(
+            response.body, expiry_from_token=record.is_device_code, now=self._clock
+        )
+        return self._persist_rotation(record, tokens)
 
     def _persist_rotation(
         self, record: ChatGPTRecord, tokens: oauth.TokenResponse
@@ -263,7 +285,7 @@ class ChatGPTCredentials:
             scopes=scopes,
             saved_at=self._clock(),
             earliest_refresh_at=tokens.earliest_refresh_at,
-            plan_usage_enabled=oauth.PLAN_SCOPE in scopes,
+            plan_usage_enabled=oauth.grants_plan_usage(record.client_id, scopes),
             reauthentication_reason="",
         )
         try:
@@ -277,7 +299,7 @@ class ChatGPTCredentials:
                 self._store.save(record.cleared(keep_id_token=True, reason=PERSIST_FAILED_REASON))
             raise ChatGPTPersistError(
                 "A refreshed ChatGPT token could not be saved, so the old one may be invalid. "
-                "Run: agenthicc provider login chatgpt",
+                f"Run: {self._login_command}",
                 code=PERSIST_FAILED_REASON,
             ) from exc
         return updated

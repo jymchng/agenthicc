@@ -237,6 +237,77 @@ async def test_prd268_unsigned_and_hmac_tokens_are_refused(fake_siwc: FakeSIWC) 
             )
 
 
+# The device-code sign-in (Codex's client) has no authorize request, so no nonce: signature,
+# issuer, audience (Codex's client id) and expiry still apply (PRD-268 section 17).
+
+
+async def _verify_device(
+    server: FakeSIWC,
+    *,
+    client_id: str = oauth.CODEX_CLIENT_ID,
+) -> oauth.IdTokenClaims:
+    endpoints = oauth.ChatGPTEndpoints.for_issuer(server.issuer)
+    token = server.id_token(client_id=oauth.CODEX_CLIENT_ID, nonce=None)
+    return await oauth.verify_id_token(
+        token,
+        endpoints=endpoints,
+        client_id=client_id,
+        nonce=None,
+        jwks=oauth.JwksCache(endpoints.jwks),
+        clock=time.time,
+    )
+
+
+async def test_prd268_device_id_token_is_accepted_without_a_nonce(
+    fake_siwc: FakeSIWC,  # noqa: F811
+) -> None:
+    claims = await _verify_device(fake_siwc)
+    assert (claims.subject, claims.email) == ("user-123", "person@example.com")
+
+
+@pytest.mark.parametrize(
+    ("knob", "value", "reason"),
+    [
+        ("sign_with_other_key", True, "invalidsignature"),
+        ("id_token_audience", "oaiapp_other", "invalidaudience"),
+        ("id_token_issuer", "https://evil.example", "invalidissuer"),
+        ("id_token_expiry_offset_s", -3600.0, "expired"),
+    ],
+)
+async def test_prd268_device_id_token_still_checks_signature_issuer_audience_expiry(
+    fake_siwc: FakeSIWC,  # noqa: F811
+    knob: str,
+    value: object,
+    reason: str,
+) -> None:
+    setattr(fake_siwc, knob, value)
+    with pytest.raises(ChatGPTLoginError) as raised:
+        await _verify_device(fake_siwc)
+    assert raised.value.code == "id_token" and reason in str(raised.value).lower()
+
+
+async def test_prd268_a_siwc_audience_does_not_satisfy_the_codex_client(
+    fake_siwc: FakeSIWC,  # noqa: F811
+) -> None:
+    with pytest.raises(ChatGPTLoginError, match="invalidaudience"):
+        await _verify_device(fake_siwc, client_id="dynamic_agent_client")
+
+
+async def test_prd268_a_nonce_is_still_required_when_one_was_sent(
+    fake_siwc: FakeSIWC,  # noqa: F811
+) -> None:
+    endpoints = oauth.ChatGPTEndpoints.for_issuer(fake_siwc.issuer)
+    token = fake_siwc.id_token(client_id="oaiapp_1", nonce=None)  # no nonce claim at all
+    with pytest.raises(ChatGPTLoginError, match="nonce"):
+        await oauth.verify_id_token(
+            token,
+            endpoints=endpoints,
+            client_id="oaiapp_1",
+            nonce="expected",
+            jwks=oauth.JwksCache(endpoints.jwks),
+        )
+
+
 async def test_prd268_jwks_is_fetched_once_and_cached(fake_siwc: FakeSIWC) -> None:  # noqa: F811
     endpoints = oauth.ChatGPTEndpoints.for_issuer(fake_siwc.issuer)
     cache = oauth.JwksCache(endpoints.jwks)
