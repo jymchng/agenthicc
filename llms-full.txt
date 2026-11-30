@@ -5369,6 +5369,7 @@ class SubagentSettings:
     on_clarification: Literal["queue", "fail"] | None = None
     isolation: Literal["auto", "worktree", "shared"] = "auto"
     worktree_bootstrap: bool = True
+    hooks: bool = True  # run the SUBAGENT_HOOKS trusted extension files register (SUBAGENT-34)
 
     def on_clarification_for(self, *, interactive: bool) -> Literal["queue", "fail"]: ...
     depth_limits: Mapping[int, SubagentDepthLimit]
@@ -6336,7 +6337,11 @@ Base class for custom result aggregators (PRD-124 Phase 5).
 class SubagentTypeRegistry
 ```
 
-Maps type name → SubagentTypeSpec and optionally → SubagentAggregator.
+Maps type name → SubagentTypeSpec and optionally → SubagentAggregator, and
+holds the session's subagent start/stop hooks: `register_hook(hook)` validates
+and registers one (a hook with the same `name` is replaced in place) and
+`hooks()` returns them in execution order. `copy()` and `replace_with()` carry
+the hooks with the types.
 
 ### DEFAULT_REGISTRY
 
@@ -6371,7 +6376,9 @@ Fields: `task_id`, `agent_type`, `label`, `ok`, `text`, `error`,
 validated structured JSON object), plus lifecycle fields `partial`, `stop_reason`,
 `undelivered_messages`, and `not_started`. `blocked_calls` lists mutating or
 command calls the runtime refused by policy (`"write_file: approval_denied"`),
-and `turns` is the provider turns the worker used. A worker that was refused and
+and `turns` is the provider turns the worker used (an extra run granted by a stop
+hook is counted). `hook_notes` holds what the user's stop hooks said about the
+completion (`"<hook>: <text>"`), shown in the evidence line as `hooks …`. A worker that was refused and
 made no successful change fails with `error_code="mutation_refused"`; one whose
 reply was cut off by the output-token limit fails with `stop_reason`
 `output_truncated`, and the partial reply is saved under the parent workspace at
@@ -7035,6 +7042,78 @@ stopping at `limit`, `MAX_EXAMINED_ENTRIES` or `MAX_WALK_SECONDS`. In-scope
 non-symlink entries need no policy call; escaping symlinks go to
 `policy.authorize`. `DiscoveryResult.diagnostics()` reports examined, kept,
 symlinked, outside_scope, denied and truncated_by.
+
+### SubagentHook
+
+```python
+class SubagentHook:
+    name: str                          # unique; 1-64 of letters, digits, ".", "_", "-"
+    agent_types: tuple[str, ...] = ()  # fnmatch patterns on the worker's role; () = every worker
+    timeout_s: float = 30.0            # per call, 0 < t <= 600
+    fail_closed: bool = False          # a crashing, timing-out or malformed hook fails the worker
+
+    async def on_subagent_start(self, ctx: SubagentHookContext) -> StartDecision: ...
+    async def on_subagent_stop(self, ctx: SubagentHookContext) -> StopDecision: ...
+```
+
+A user-written start/stop hook for subagent workers (SUBAGENT-34). Export instances
+as `SUBAGENT_HOOKS` from a trusted extension file under `.agenthicc/tools/` or
+`~/.agenthicc/tools/`; `[subagents] hooks = false` removes them. Hooks run in
+registration order with the user's permissions, are cut off at `timeout_s`, and
+fail open with a named reason (`hook_error`, `hook_timeout`, `hook_malformed`)
+unless `fail_closed`. A hook returns text only and receives no policy, so it
+cannot widen a worker's policy. lauren-ai's `ToolHook` cannot carry these two
+points; no upstream change is needed.
+
+### SubagentHookContext
+
+```python
+@dataclass(frozen=True, slots=True)
+class SubagentHookContext
+```
+
+What a hook is called with: `event` (`"start"` or `"stop"`), `pool_id`,
+`worker_id`, `label`, `agent_type`, `attempt`, `depth`, `task`, `workflow` (the
+pinned workflow's name or `""`), `workspace` (where the worker's tools act: its
+own git worktree when it has one) and `evidence` (`None` at start).
+
+### StopEvidence
+
+```python
+@dataclass(frozen=True, slots=True)
+class StopEvidence
+```
+
+What the runtime observed, never model text: `tool_calls`, `changed_paths`,
+`blocked_calls`, `turns`, `successful_mutations`, `successful_executions`,
+`completion_evidence` (`mutation`, `action` or `none`), `has_success_evidence`
+and `extra_run_used`.
+
+### StartDecision
+
+```python
+@dataclass(frozen=True, slots=True)
+class StartDecision
+```
+
+`StartDecision.proceed()` adds nothing; `StartDecision.add_context(text)` appends
+`text` (at most 4,000 characters per hook, 8,000 in all) to the attempt's first
+message, marked as written by the operator's hook.
+
+### StopDecision
+
+```python
+@dataclass(frozen=True, slots=True)
+class StopDecision
+```
+
+`StopDecision.allow()` lets the worker complete; `.note(text)` completes it and
+puts `text` in the parent's evidence footer (`SubagentResult.hook_notes`);
+`.refuse(reason)` sends the worker back for exactly one extra run on its own
+conversation, visible in its transcript (`hook_decided`), counted in `turns` and
+recorded as a `SubagentHookDecided` event. A refusal after the extra run is
+recorded as `refuse_not_honoured` and the worker completes; a pinned workflow
+worker cannot be sent back, so its refusal is recorded the same way.
 
 ### SubagentExecutionPolicy
 

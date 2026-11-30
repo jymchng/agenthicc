@@ -397,6 +397,9 @@ def _event_look(kind: str, ok: bool | None) -> tuple[str, str]:
     p, g = palette(), glyphs()
     if kind in ("tool_finished", "approval_resolved", "finished"):
         return (g.ok, p.success) if ok else (g.fail, p.danger)
+    if kind == "hook_decided":
+        # A user hook's decision (SUBAGENT-34): a refusal or failure draws the eye.
+        return (g.ok, "dim") if ok else (g.diamond, p.warning)
     looks = {
         "prompt": (g.right, "bold"),
         "tool_started": (g.bullet, p.info),

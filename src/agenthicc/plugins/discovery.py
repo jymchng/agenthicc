@@ -19,6 +19,7 @@ from agenthicc.plugins.trust import current_extension_trust
 from agenthicc.tools.base import tool_name
 
 if TYPE_CHECKING:
+    from agenthicc.subagents.hooks import SubagentHook
     from agenthicc.subagents.types import SubagentTypeRegistry, SubagentTypeSpec
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,8 @@ class LoadResult:
     commands: list[object] = field(default_factory=list)  # Command objects from COMMANDS export
     untrusted: bool = False  # skipped without import: not trusted (agenthicc trust)
     subagent_types: list["SubagentTypeSpec"] = field(default_factory=list)
+    #: Valid ``SUBAGENT_HOOKS`` this file registered (SUBAGENT-34).
+    subagent_hooks: list["SubagentHook"] = field(default_factory=list)
     denied_capabilities: tuple[str, ...] = ()
     reserved_tool_names: tuple[str, ...] = ()
 
@@ -246,6 +249,23 @@ def _load_plugin_file(
                     subagent_spec,
                 )
 
+    # SUBAGENT-34: optional SUBAGENT_HOOKS list, registered beside the types. Only a
+    # session registry carries hooks; the compatibility registry never did.
+    raw_hooks = vars(module).get("SUBAGENT_HOOKS")
+    registered_hooks: list[SubagentHook] = []
+    if raw_hooks is not None and plugin_subagent_registry is None:
+        log.warning("Plugin %s: SUBAGENT_HOOKS needs a session registry; skipped", path)
+    elif raw_hooks is not None and plugin_subagent_registry is not None:
+        if not isinstance(raw_hooks, (list, tuple)):
+            return LoadResult(path=path, error="SUBAGENT_HOOKS must be a list of SubagentHook")
+        for candidate in raw_hooks:
+            try:
+                plugin_subagent_registry.register_hook(candidate)
+            except ValueError as exc:
+                log.warning("Plugin %s: subagent hook skipped: %s", path, exc)
+            else:
+                registered_hooks.append(candidate)
+
     if subagent_registry is not None and plugin_subagent_registry is not None:
         subagent_registry.replace_with(plugin_subagent_registry)
     return LoadResult(
@@ -253,6 +273,7 @@ def _load_plugin_file(
         tools=valid,
         commands=result_commands,
         subagent_types=registered_subagent_types,
+        subagent_hooks=registered_hooks,
     )
 
 

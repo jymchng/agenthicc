@@ -78,6 +78,7 @@ class SubagentEventKind(StrEnum):
     STOP_REQUESTED = "stop_requested"
     MESSAGE_DELIVERED = "message_delivered"
     MESSAGE_ACKNOWLEDGED = "message_acknowledged"
+    HOOK_DECIDED = "hook_decided"
     WORKER_FINISHED = "worker_finished"
     WORKER_FAILED = "worker_failed"
     POOL_FINISHED = "pool_finished"
@@ -116,6 +117,8 @@ LIFECYCLE_TABLE: Final[tuple[LifecycleRow, ...]] = (
     ),
     LifecycleRow(_K.MESSAGE_DELIVERED, None, None, ("message_delivered",), ()),
     LifecycleRow(_K.MESSAGE_ACKNOWLEDGED, None, None, ("message_acknowledged",), ()),
+    # A user hook's decision at a worker's start or stop (SUBAGENT-34).
+    LifecycleRow(_K.HOOK_DECIDED, "SubagentHookDecided", None, ("hook_decided",), ()),
     LifecycleRow(
         _K.WORKER_FINISHED, "SubagentCompleted", "subagent_worker_done", ("finished",), ("done",)
     ),

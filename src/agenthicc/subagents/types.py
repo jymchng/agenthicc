@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal
 from agenthicc.result_contracts import JSONMapping, normalize_output_schema
 
 if TYPE_CHECKING:
+    from agenthicc.subagents.hooks import SubagentHook
     from agenthicc.subagents.policy import SubagentExecutionPolicy
     from agenthicc.subagents.pool import SubagentResult
 
@@ -309,6 +310,8 @@ class SubagentTypeRegistry:
     def __init__(self) -> None:
         self._types: dict[str, SubagentTypeSpec] = {}
         self._aggregators: dict[str, SubagentAggregator] = {}
+        #: Start/stop hooks by name, in registration (= execution) order (SUBAGENT-34).
+        self._hooks: dict[str, SubagentHook] = {}
         self._compatibility_registry = False
 
     def register(self, spec: SubagentTypeSpec) -> None:
@@ -333,6 +336,7 @@ class SubagentTypeRegistry:
         copied = SubagentTypeRegistry()
         copied._types = dict(self._types)
         copied._aggregators = dict(self._aggregators)
+        copied._hooks = dict(self._hooks)
         return copied
 
     def replace_with(self, other: SubagentTypeRegistry) -> None:
@@ -341,6 +345,22 @@ class SubagentTypeRegistry:
             return
         self._types = dict(other._types)
         self._aggregators = dict(other._aggregators)
+        self._hooks = dict(other._hooks)
+
+    def register_hook(self, hook: object) -> None:
+        """Register a subagent start/stop hook; one with the same name is replaced in place.
+
+        Raises ``ValueError`` naming the hook when it is not a usable
+        :class:`~agenthicc.subagents.hooks.SubagentHook`.
+        """
+        from agenthicc.subagents.hooks import validate_hook
+
+        valid = validate_hook(hook)
+        self._hooks[valid.name] = valid
+
+    def hooks(self) -> tuple[SubagentHook, ...]:
+        """Every registered hook, in the order they run."""
+        return tuple(self._hooks.values())
 
     def get(self, name: str) -> SubagentTypeSpec | None:
         """Return the spec for *name*, or ``None`` if not registered."""

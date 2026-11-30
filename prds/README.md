@@ -104,7 +104,7 @@ series holds ten PRDs, so the newest-ten rule prunes nothing.
 The SUBAGENT documents (prefix `SUBAGENT-`, separate from the numbered sequence)
 come from a cross-harness study of how coding agents define, run and govern
 subagents. SUBAGENT-01 to SUBAGENT-21, the research report and the series
-audits are no longer kept here; SUBAGENT-22 to SUBAGENT-31 (in `subagents-nov/`)
+audits are no longer kept here; SUBAGENT-22 to SUBAGENT-34 (in `subagents-nov/`)
 remain. Each document carries an implementation-status section with per-goal
 evidence.
 
@@ -118,6 +118,7 @@ evidence.
 - [SUBAGENT-29 — Task dependencies inside one pool (issue #62)](subagents-nov/SUBAGENT-29-task-dependencies-in-a-pool.md)
 - [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)
 - [SUBAGENT-31 — No subagent time cap (implemented; supersedes SUBAGENT-21)](subagents-nov/SUBAGENT-31-no-subagent-time-cap.md)
+- [SUBAGENT-34 — Subagent start and stop hooks (implemented; issue #63)](subagents-nov/SUBAGENT-34-subagent-start-and-stop-hooks.md)
 
 ### COMM series — agent communication across boundaries
 
