@@ -576,6 +576,12 @@ class SubagentTask:
     context: str = ""
     workflow: WorkflowTaskSelection | None = None
     workflow_refusal: WorkflowTaskRefusal | None = None
+    #: This task's own model, already validated by ``spawn_subagents`` against the
+    #: session provider and ``subagents.allowed_models`` (SUBAGENT-28). ``None``
+    #: leaves the role's, the operator's and the parent's choice in force.
+    model: str | None = None
+    #: This task's own reasoning effort, from the ``agenthicc.effort`` ladder.
+    effort: str | None = None
 
 
 class _EvidenceFields(TypedDict):
@@ -690,11 +696,11 @@ def _worker_model(
     *,
     parent_model: str,
     default_model: str,
-    call_model: str | None,
+    task_model: str | None,
 ) -> str:
     """Resolve one worker model without silently falling back from explicit choices."""
-    if call_model is not None:
-        return call_model
+    if task_model is not None:
+        return task_model
     if spec.model.casefold() == "inherit":
         return parent_model
     if spec.model:
@@ -706,12 +712,12 @@ def _worker_effort(
     spec: SubagentTypeSpec,
     *,
     default_effort: str,
-    call_effort: str | None,
+    task_effort: str | None,
     provider_options: Mapping[str, object],
 ) -> str:
-    """Resolve type, operator, then inherited provider reasoning effort."""
-    if call_effort is not None:
-        return call_effort
+    """Resolve task, type, operator, then inherited provider reasoning effort."""
+    if task_effort is not None:
+        return task_effort
     if spec.effort:
         return spec.effort
     if default_effort:
@@ -1389,8 +1395,6 @@ class SubagentWorker:
         default_model: str = "",
         default_effort: str = "",
         default_context: int | None = None,
-        call_model: str | None = None,
-        call_effort: str | None = None,
         execution_settings: "ExecutionSettings | None" = None,
         allowed_models: frozenset[str] | None = None,
         depth: int = 1,
@@ -1417,7 +1421,7 @@ class SubagentWorker:
             spec,
             parent_model=parent_model,
             default_model=default_model,
-            call_model=call_model,
+            task_model=task.model,
         )
         self._provider = provider
         self._default_model = default_model
@@ -1451,7 +1455,7 @@ class SubagentWorker:
         self._allowed_models = effective_allowed_models
         self._model_error = ""
         explicit_model = (
-            call_model is not None
+            task.model is not None
             or (spec.model and spec.model.casefold() != "inherit")
             or bool(default_model and not spec.model)
         )
@@ -1477,15 +1481,14 @@ class SubagentWorker:
         )
         self._memory_tokens = min(max(1, requested_context), self._context_window)
         self._default_effort = default_effort
-        self._call_effort = call_effort
         self._effective_effort = _worker_effort(
             spec,
             default_effort=default_effort,
-            call_effort=call_effort,
+            task_effort=task.effort,
             provider_options=provider_options or {},
         )
         self._has_effort_override = bool(
-            call_effort
+            task.effort
             or spec.effort
             or default_effort
             or (self._effective_effort and self._model_id != self._parent_model)
@@ -2817,8 +2820,6 @@ class SubagentPool:
         default_model: str = "",
         default_effort: str = "",
         default_context: int | None = None,
-        call_model: str | None = None,
-        call_effort: str | None = None,
         execution_settings: "ExecutionSettings | None" = None,
         allowed_models: frozenset[str] | None = None,
         depth: int = 1,
@@ -2880,8 +2881,6 @@ class SubagentPool:
         self._default_model = default_model
         self._default_effort = default_effort
         self._default_context = default_context
-        self._call_model = call_model
-        self._call_effort = call_effort
         self._execution_settings = execution_settings
         self._allowed_models = allowed_models
         self._max_workers = _validate_budget_limit("max_workers", max_workers)
@@ -3155,8 +3154,6 @@ class SubagentPool:
             default_model=self._default_model,
             default_effort=self._default_effort,
             default_context=self._default_context,
-            call_model=self._call_model,
-            call_effort=self._call_effort,
             execution_settings=self._execution_settings,
             allowed_models=self._allowed_models,
             depth=self._depth,
@@ -4249,6 +4246,26 @@ class SubagentPool:
         await self._emit_kernel_event(event)
         self._append_scroll_event(event)
 
+    def _routing_fields(self, task: SubagentTask) -> dict[str, object]:
+        """The model and effort *task* runs with, resolved as its worker resolves them."""
+        spec = self._worker_specs.get(task.task_id)
+        if spec is None:
+            return {}
+        return {
+            "model": _worker_model(
+                spec,
+                parent_model=self._parent_model,
+                default_model=self._default_model,
+                task_model=task.model,
+            ),
+            "effort": _worker_effort(
+                spec,
+                default_effort=self._default_effort,
+                task_effort=task.effort,
+                provider_options=self._provider_options,
+            ),
+        }
+
     async def _emit_worker_started(self, worker: SubagentWorker) -> None:
         await self._emit_kernel_event(
             self._event(
@@ -4257,6 +4274,7 @@ class SubagentPool:
                 fields={
                     "type": worker._task.agent_type,
                     "label": worker.label,
+                    **self._routing_fields(worker._task),
                     "tool_surface_generation": self._tool_surface.generation,
                     **self._display_fields(
                         "task", worker._task.task_description, _MAX_DISPLAY_TASK_CHARS
@@ -4477,8 +4495,6 @@ async def run_pool(
     default_model: str = "",
     default_effort: str = "",
     default_context: int | None = None,
-    call_model: str | None = None,
-    call_effort: str | None = None,
     execution_settings: "ExecutionSettings | None" = None,
     allowed_models: frozenset[str] | None = None,
 ) -> AggregatedResult:
@@ -4509,8 +4525,6 @@ async def run_pool(
         default_model=default_model,
         default_effort=default_effort,
         default_context=default_context,
-        call_model=call_model,
-        call_effort=call_effort,
         execution_settings=execution_settings,
         allowed_models=allowed_models,
     )

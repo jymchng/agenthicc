@@ -60,6 +60,11 @@ Rules the pool enforces:
 - **Evidence.** Success is runtime-observed (`completion_evidence`). A worker
   that only narrates fails at once with a named reason (`missing_mutation`,
   `missing_action`). There is no hidden corrective turn.
+- **Routing is per task.** A task may carry its own `model` and `effort`
+  (SUBAGENT-28). `spawn_subagents` validates them once, against the session
+  provider and `subagents.allowed_models`, and resolves the call-wide value into
+  each task; the pool and worker read only the task. Nothing else is a per-task
+  option.
 - **Policy only narrows.** `subagents/policy.py` snapshots the effective policy
   at spawn. Mode, phase, skill, type and depth restrictions apply.
 - **Limits.** `SubagentSettings` in `config.py` bounds depth, tasks,

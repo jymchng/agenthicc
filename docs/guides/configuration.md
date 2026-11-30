@@ -338,8 +338,9 @@ superseded Boolean background setting when migrating an older configuration.
 
 A definition's `model`, `effort`, and `context` values take precedence over
 these operator defaults, except `model: inherit`, which explicitly selects the
-parent model. When per-call overrides are enabled, those values take precedence
-over definitions and defaults. `allowed_models` constrains routed models;
+parent model. When per-call overrides are enabled, those values, and a task's own
+`model` and `effort`, take precedence over definitions and defaults (a task's
+value over the call's). `allowed_models` constrains routed models;
 provider-qualified entries are matched against the active provider. Subagents
 cannot change the session's provider endpoint. Context budgets are clamped to
 the selected model's window from `[memory.context_windows]`; an unsupported

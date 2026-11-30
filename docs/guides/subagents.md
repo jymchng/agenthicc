@@ -165,6 +165,28 @@ values take precedence over type and session defaults; model routing still uses
 the active provider and `subagents.allowed_models` ceiling. Otherwise a supplied
 value is rejected at the tool boundary (see [configuration](configuration.md#subagents)).
 
+A task may carry its own `model` and `effort` under the same switch and the same
+checks (an identifier on the session provider, inside `subagents.allowed_models`,
+an effort from the ladder). A task's value overrides the call's value for that
+task alone, so one pool can send a search to a cheap model and a change to a
+strong one:
+
+```json
+{
+  "tasks": [
+    {"type": "explorer", "task": "Find the callers of load_session.", "model": "fast-model", "effort": "low"},
+    {"type": "planner", "task": "Design the change.", "model": "strong-model", "effort": "high"}
+  ]
+}
+```
+
+A refused value names the task and the field (`tasks[1].model: model 'x' is not
+in subagents.allowed_models: ...`) before any worker starts. Nothing else is a
+per-task option: a task has no timeout, turn limit or token budget of its own,
+and isolation stays the operator's setting (`subagents.isolation`). Each
+`SubagentStarted` event reports the `model` and `effort` the runtime resolved
+for that worker.
+
 The generated task schema is:
 
 ```json
@@ -531,8 +553,8 @@ The routing precedence is:
 
 | Setting | Precedence (highest first) | Default / special case |
 |---|---|---|
-| Model | Enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
-| Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
+| Model | Enabled per-task override → enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
+| Effort | Enabled per-task override → enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
 | Context | Type `context:` → `subagents.default_context` → legacy default | Defaults to 8,000 tokens; the selected model's window clamps larger budgets |
 
 `[memory.context_windows]` supplies model-specific windows and a fallback for

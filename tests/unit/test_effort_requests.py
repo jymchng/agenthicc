@@ -256,7 +256,7 @@ def test_prd267_subagent_effort_resolution_unchanged() -> None:
         return _worker_effort(
             spec,
             default_effort=default,
-            call_effort=call,
+            task_effort=call,
             provider_options=settings.subagent_provider_options(),
         )
 

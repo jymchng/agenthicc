@@ -183,8 +183,6 @@ async def test_run_pool_convenience_delegates(monkeypatch: pytest.MonkeyPatch) -
         default_model="worker-model",
         default_effort="high",
         default_context=12000,
-        call_model="call-model",
-        call_effort="low",
         execution_settings=settings,
         allowed_models=frozenset({"worker-model"}),
     )
@@ -193,8 +191,7 @@ async def test_run_pool_convenience_delegates(monkeypatch: pytest.MonkeyPatch) -
     assert captured["default_model"] == "worker-model"
     assert captured["default_effort"] == "high"
     assert captured["default_context"] == 12_000
-    assert captured["call_model"] == "call-model"
-    assert captured["call_effort"] == "low"
+    assert "call_model" not in captured and "call_effort" not in captured
     assert captured["execution_settings"] is settings
     assert captured["allowed_models"] == frozenset({"worker-model"})
 
