@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agenthicc.config import InstructionSettings
 from agenthicc.tools.approval import ApprovalRequest
 
 from agenthicc.background import (
@@ -198,6 +199,7 @@ async def test_worker_cancel_path_cleans_up_without_resurrecting_session(
         cfg=SimpleNamespace(
             execution=SimpleNamespace(max_agent_turns=1),
             agents=SimpleNamespace(skill_permissions_for=lambda _name: frozenset()),
+            instructions=InstructionSettings(),
         ),
         session_memory=None,
         skills={},
