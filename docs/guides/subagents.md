@@ -153,7 +153,7 @@ The provider-facing signature is:
 spawn_subagents(
     tasks: list[Task],
     max_concurrent: int = 4,
-    timeout_s: float = 3600.0,
+    timeout_s: float | None = None,  # omitted: each role's own limit
     model: str | None = None,  # operator-gated
     effort: str | None = None,  # operator-gated
 ) -> dict[str, object]
@@ -592,13 +592,20 @@ A retry's fresh worktree is prepared the same way as the first attempt's.
 ## Memory and provider calls
 
 Each worker gets fresh `ShortTermMemory` sized by the effective context budget.
+Without a type or operator budget that is the model's usable window, not a small
+fixed number, so a long worker keeps its history instead of dropping it after a
+few thousand tokens. The cost is that a worker's later provider calls can carry
+far more input than before; set `subagents.default_context` (or a type's
+`context:`) to cap it. A worker's history is not summarised: past the budget the
+oldest messages leave the window, and lauren-ai's pre-send guard truncates a
+request that would still exceed the model's window.
 The routing precedence is:
 
 | Setting | Precedence (highest first) | Default / special case |
 |---|---|---|
 | Model | Enabled per-call override → type `model:` → `subagents.default_model` → parent model | Omitted type model can use the operator default; `model: inherit` explicitly selects the parent and bypasses that default |
 | Effort | Enabled per-call override → type `effort:` → `subagents.default_effort` → inherited provider effort | No explicit effort adds no effort option; unrelated inherited provider options are preserved. The values are the effort ladder `none` … `xhigh`, `max`. The session's own `--effort`, `/effort` and `[execution] effort` are not a fallback for workers |
-| Context | Type `context:` → `subagents.default_context` → legacy default | Defaults to 8,000 tokens; the selected model's window clamps larger budgets |
+| Context | Type `context:` → `subagents.default_context` → the model's usable window | Defaults to the selected model's context window less the reply the worker may write and head-room (`window − max_output_tokens − max(4000, window ÷ 25)`, the main session's live-window formula); an explicit budget is clamped to the window |
 
 `[memory.context_windows]` supplies model-specific windows and a fallback for
 unknown model IDs. The worker's `AgentConfig` receives that context window as a
@@ -797,11 +804,15 @@ built from, never a second meter. The tool result and the
 It holds counts only, never prompt or result text. The panel's summary line
 shows workers and their state; it shows no cost or token total.
 
-`timeout_s` is a finite, positive per-worker wall-clock deadline for this
-invocation and defaults to one hour. It overrides the role's
-`SubagentTypeSpec.max_turn_time_s` for calls through `spawn_subagents`. Direct
-`SubagentWorker` callers can omit it and use the role default. A timeout is a
-failed worker, not a pool exception, and sibling workers continue.
+`timeout_s` is optional. Omitted (or `null`), each worker runs under its own
+role's `SubagentTypeSpec.max_turn_time_s`: 180 s for an implementer and tester,
+300 s for an executor, 150 s for a documenter and verifier, and one hour
+(`DEFAULT_SUBAGENT_TIMEOUT_S`) for a role that declares none. Given, it must be
+a finite number greater than zero and applies to every worker of that call,
+overriding the roles in either direction. `pool_opened` lists each worker's
+limit as `timeout_s`. A timeout is a failed worker (`stop_reason: "timeout"`),
+not a pool exception, and sibling workers continue; the error names the limit
+that applied, for example `timed out after 180s`.
 
 Worker exceptions are converted into `SubagentResult(ok=False, error=...)`.
 The pool normally returns an aggregate even when some workers failed. The
@@ -846,8 +857,18 @@ the worker withholds the tool at the limit even if a role explicitly allows it.
 To opt a custom type into bounded nesting, raise `max_depth` and add
 `spawn_subagents` to that type's `allowed_tools`. The direct pool constructor
 also refuses any child depth above the configured maximum, so tool visibility is
-not the only guard. Refusals include current depth, limit, and the setting to
-change.
+not the only guard. Refusals include current depth, limit, `Remaining nesting
+levels: 0`, and the setting to change.
+
+Every worker is also told where it stands. Its system prompt ends the role and
+policy text with a `NESTING DEPTH` section: its depth of the most `max_depth`
+allows, the nesting levels it has left (`max_depth − depth`), and whether
+`spawn_subagents` is actually available to it. A worker with levels left and the
+tool is told what a pool it starts will have (depth + 1, one level fewer); a
+worker at the limit is told it cannot start subagents; a worker whose role or
+mode withholds the tool is told so even when levels remain. The notice is
+advisory text: tool visibility and the pool's own depth check still enforce the
+limit.
 
 The default fan-out settings are finite:
 

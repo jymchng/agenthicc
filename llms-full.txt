@@ -56,7 +56,10 @@ role allow-list, the parent's capability gate, and—when supplied—the same
 approval service and workspace policy, further narrowed by type permissions.
 Workers do not share the parent's short-term message memory. The default
 `subagents.max_depth = 1` withholds delegation; a type can delegate only when
-explicitly permitted and below the configured depth limit. Pools have finite
+explicitly permitted and below the configured depth limit. Each worker's system
+prompt states its depth, the nesting levels it has left and whether
+`spawn_subagents` is available to it; a refusal at the limit reports
+`Remaining nesting levels: 0`. Pools have finite
 task, concurrency, process-wide active-pool, and worker-count
 ceilings, but no turn, tool-call, time or cost limit; they carry bounded ancestry for cycle refusal and report depth and
 parent-pool identity. Empty provider finals receive one bounded finalisation
@@ -80,8 +83,10 @@ description while the JSON-schema enum contains the same registered names.
 `DEFAULT_REGISTRY` remains a deprecated compatibility path, and changes made
 after session construction are not visible to that session.
 
-Its `timeout_s` argument is a finite wall-clock deadline in seconds for each
-worker and defaults to `DEFAULT_SUBAGENT_TIMEOUT_S` (`3600`, one hour). A
+Its optional `timeout_s` argument is a finite wall-clock deadline in seconds
+for each worker of the call. Omitted, each worker runs under its role's own
+`SubagentTypeSpec.max_turn_time_s` (`DEFAULT_SUBAGENT_TIMEOUT_S`, `3600`, for a
+role that declares none). A
 timed-out or otherwise failed worker is represented in the aggregate; a pool
 with any failure is not placed in the resume cache. Complete cache keys include
 role, task, context, inherited parent policy, per-type permission and routing
@@ -104,8 +109,8 @@ has its transition tools refused with `subagents_pending` and
 
 ### DEFAULT_SUBAGENT_TIMEOUT_S
 
-`3600.0`, the default finite worker timeout in seconds used by
-`spawn_subagents`.
+`3600.0`, the finite worker timeout in seconds of a role that declares no
+`max_turn_time_s`.
 
 ## Structured result contracts — `agenthicc.result_contracts`
 
@@ -7219,7 +7224,8 @@ subagent result; `permissions` narrows subagent tool, capability, approval, and
 workspace access. For subagent definitions, blank `model` uses the configured
 `subagents.default_model` or parent model; `model: inherit` selects the parent
 explicitly. `effort` and `context` inherit operator defaults before provider
-effort and the legacy 8,000-token context budget, respectively.
+effort and the model's usable context window (its window less the worker's
+reply allowance and head-room), respectively.
 
 ### DefinitionError
 

@@ -1385,10 +1385,10 @@ Subagent timeouts and worker failures are returned as failed results. A partial
 pool is never reported as `ok: true` and is not placed in the resume cache;
 the parent agent can retry only the failed task or complete it directly. The
 `spawn_subagents` call accepts `timeout_s` in seconds for the worker wall-clock
-deadline; it defaults to `3600` (one hour), for example
-`spawn_subagents(tasks=[...], timeout_s=7200)`. Direct `SubagentWorker` users
-may still rely on `SubagentTypeSpec.max_turn_time_s` when no invocation override
-is supplied.
+deadline and is optional; for example `spawn_subagents(tasks=[...],
+timeout_s=7200)`. Without it each worker runs under its role's own
+`SubagentTypeSpec.max_turn_time_s` (one hour for a role that declares none),
+which is also what direct `SubagentWorker` users get.
 
 ### Collect a phase's subagent results
 

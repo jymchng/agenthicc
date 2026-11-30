@@ -303,7 +303,7 @@ live under `[subagents]`:
 [subagents]
 default_model = ""          # empty inherits the parent; may name a model or provider profile
 default_effort = ""         # empty inherits the parent's provider effort
-# default_context = 16000   # worker memory budget in tokens; omitted keeps 8000
+# default_context = 16000   # worker memory budget in tokens; omitted uses the model's usable window
 # allowed_models = ["model-id", "openai/other-model"]
 allow_call_overrides = false # expose model/effort tool overrides only when true
 max_depth = 1               # default: workers cannot delegate
