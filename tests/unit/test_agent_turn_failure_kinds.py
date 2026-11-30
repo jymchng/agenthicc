@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,6 +17,19 @@ from agenthicc.runners.agent_turn_context import AgentTurnContext
 from agenthicc.runners.failure_kinds import FAILURE_ATTRIBUTE
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The diagnostics log lives under the home directory; a test never writes the real one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+def _none_arithmetic() -> int:
+    """The realistic shape of the bug class: arithmetic on a field that was ``None``."""
+    cached: int | None = None
+    return cached + 1  # type: ignore[operator]
 
 
 async def _sdk_missing_key_error() -> BaseException:
@@ -99,12 +113,52 @@ async def test_a_missing_key_is_reported_as_missing_credentials_without_sdk_text
 async def test_an_unrecognised_failure_is_internal_and_points_at_the_log() -> None:
     payload = await _fail_turn(ValueError("secret prompt fragment"))
     assert payload["kind"] == "internal"
-    assert payload["message"] == "The turn failed unexpectedly (ValueError)."
+    message = str(payload["message"])
+    assert message.startswith("The turn failed unexpectedly (ValueError at ")
+    assert message.endswith(").")
     assert payload["action"] == {
         "hint": "Run /logs to see the diagnostics log at ~/.agenthicc/logs/session-1.log.",
         "commands": ["/logs"],
     }
     assert "secret prompt fragment" not in json.dumps(payload)
+
+
+async def test_an_unexpected_failure_names_where_it_was_raised() -> None:
+    try:
+        _none_arithmetic()
+    except TypeError as caught:
+        error = caught
+    payload = await _fail_turn(error)
+    site = str(payload["raised_at"])
+    assert site.endswith(" in _none_arithmetic")
+    assert "test_agent_turn_failure_kinds.py:" in site
+    assert payload["message"] == f"The turn failed unexpectedly (TypeError at {site})."
+    # Identifiers only: not the exception text, a value or an absolute path.
+    assert "NoneType" not in json.dumps(payload)
+    assert "/" not in site.split(":")[0].removeprefix("tests/").removeprefix("unit/")
+
+
+async def test_the_log_the_message_points_at_holds_the_traceback(_isolated_home: Path) -> None:
+    """The gap behind "Run /logs": the traceback must really be there, and redacted."""
+    try:
+        raise TypeError("bad value api_key=sk-ant-SECRET123 in request")
+    except TypeError as caught:
+        error = caught
+    await _fail_turn(error)
+    log = _isolated_home / ".agenthicc" / "logs" / "session-1.log"
+    text = log.read_text(encoding="utf-8")
+    assert "turn failed unexpectedly" in text
+    assert "TypeError" in text
+    assert "test_the_log_the_message_points_at_the_traceback" not in text  # frame, not test name
+    assert "test_the_log_the_message_points_at_holds_the_traceback" in text
+    assert "sk-ant-SECRET123" not in text
+    assert "<redacted>" in text
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
+async def test_a_classified_failure_writes_no_traceback(_isolated_home: Path) -> None:
+    await _fail_turn(await _sdk_missing_key_error())
+    assert not (_isolated_home / ".agenthicc" / "logs").exists()
 
 
 async def test_a_rejected_key_names_the_provider() -> None:

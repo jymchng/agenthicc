@@ -338,6 +338,15 @@ def _provider_failure_metadata(
     if status is not None:
         metadata["http_status"] = status
     metadata.update(_provider_error_identifiers(exc))
+    from agenthicc.runners.failure_trace import cause_types, raise_site
+
+    # Where it was raised and what led to it: identifiers only, never exception text.
+    site = raise_site(exc)
+    if site:
+        metadata["raised_at"] = site
+    chain = cause_types(exc)
+    if chain:
+        metadata["caused_by"] = " < ".join(chain)
 
     context = ctx.provider_diagnostic_context or {}
     allowed_context_fields = {
@@ -1239,6 +1248,7 @@ class AgentTurnRunner:
             model=_safe_provider_identifier(self._model_id) or "",
             profile=str(metadata.get("profile", "")),
             exception_type=str(metadata.get("exception_type", "")),
+            raised_at=str(metadata.get("raised_at", "")),
             gave_up=gave_up_phrase(episode) if episode is not None else "",
             retry_after_s=_retry_after_seconds(exc) or None,
             timeout_s=(
@@ -1252,6 +1262,25 @@ class AgentTurnRunner:
             if kind is FailureKind.PLAN_UNSUPPORTED
             else "",
         )
+
+    async def _record_traceback(self, exc: BaseException, at: float) -> None:
+        """Write an unexpected failure's traceback to the log its message points at.
+
+        The failure message says ``Run /logs``; without this the log held only stray stderr
+        and the traceback was lost. Redacted, owner-only, and never allowed to hide the
+        failure itself: a write error is only logged.
+        """
+        session_id = self._ctx.conversation_id
+        if not session_id:
+            return
+        from agenthicc.runners.failure_trace import append_traceback, traceback_block
+        from agenthicc.tui.diagnostics import diagnostics_log_path
+
+        try:
+            block = traceback_block(exc, turn_id=self._intent_id, at=at)
+            await asyncio.to_thread(append_traceback, diagnostics_log_path(session_id), block)
+        except OSError:
+            logger.debug("could not write the failure traceback", exc_info=True)
 
     # ── step 2: kernel event ──────────────────────────────────────────────────
 
@@ -3536,6 +3565,8 @@ class AgentTurnRunner:
                 payload: dict[str, object] = {**metadata, **failure}
                 if missing_session_diagnostic is not None:
                     payload["detail"] = missing_session_diagnostic
+                if failure.get("kind") == FailureKind.INTERNAL.value:
+                    await self._record_traceback(exc, failed_at)
                 ctx.conv_store.append_event(
                     "error", payload, event_id=error_event_id, timestamp=failed_at
                 )

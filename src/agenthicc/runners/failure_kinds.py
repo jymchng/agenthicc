@@ -381,8 +381,11 @@ def failure_copy(
     host: str = "",
     log_path: Path | None = None,
     detail: str = "",
+    raised_at: str = "",
 ) -> FailureCopy:
     """The message and action for *kind*, with every value substituted.
+
+    *raised_at* is where an unexpected failure was raised (``module.py:LINE in function``).
 
     *detail* names the request parameter of a ``PLAN_UNSUPPORTED`` failure (PRD-268).
 
@@ -401,6 +404,7 @@ def failure_copy(
         host=host,
         log_path=log_path,
         detail=detail,
+        raised_at=raised_at,
     )
     if not gave_up or kind is FailureKind.CANCELLED:
         return copy
@@ -419,6 +423,7 @@ def _copy_for(
     host: str,
     log_path: Path | None,
     detail: str,
+    raised_at: str,
 ) -> FailureCopy:
     from agenthicc.config import PROVIDER_API_KEY_ENVVAR
 
@@ -489,7 +494,8 @@ def _copy_for(
         return FailureCopy(kind, f"{name} did not answer {within}.", retry)
     if kind is FailureKind.CANCELLED:
         return FailureCopy(kind, "The turn was interrupted.", FailureAction(""))
-    typed = f" ({exception_type})" if exception_type else ""
+    where_raised = f" at {raised_at}" if raised_at else ""
+    typed = f" ({exception_type}{where_raised})" if exception_type else ""
     where = f" at {_display_path(log_path)}" if log_path is not None else ""
     return FailureCopy(
         kind,

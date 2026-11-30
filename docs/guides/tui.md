@@ -652,9 +652,15 @@ prefixes, tested against the installed SDKs.
 | `network` | Cannot reach api.anthropic.com. | Check the network or proxy, then send the message again. |
 | `timeout` | anthropic did not answer in 600 s. | Send the message again to retry. |
 | `cancelled` | (an interrupt; no error row) | |
-| `internal` | The turn failed unexpectedly (TypeError). | Run /logs to see the diagnostics log at ~/.agenthicc/logs/<session>.log. |
+| `internal` | The turn failed unexpectedly (TypeError at anthropic/lib/streaming/_messages.py:522 in accumulate_event). | Run /logs to see the diagnostics log at ~/.agenthicc/logs/<session>.log. |
 
 An event from an older log has no `kind` and renders its stored message.
+
+An `internal` failure names where it was raised (`module.py:LINE in function`, the innermost
+frame, with no exception text or values) and the error event keeps `raised_at` and
+`caused_by` (the types that led to it). The full traceback, redacted of credentials, is
+appended to that session's diagnostics log, an owner-only file, so `/logs` shows what the
+message points at. A classified failure (the other kinds) writes no traceback.
 
 A failure that was retried first says so in its message, whatever its kind:
 `Rate limited by openai; gave up after 10 attempts over 17m 15s (121
