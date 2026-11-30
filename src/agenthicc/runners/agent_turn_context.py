@@ -42,7 +42,7 @@ _notice_source: ContextVar[NoticeSource | None] = ContextVar(
 _notice_guard: ContextVar[Callable[[], bool] | None] = ContextVar(
     "agenthicc_notice_guard", default=None
 )
-_terminal_hold: ContextVar[bool] = ContextVar("agenthicc_terminal_hold", default=False)
+_idle_hold: ContextVar[bool] = ContextVar("agenthicc_idle_hold", default=False)
 TurnInputReason = Literal["user_input", "notice"]
 TurnInputSubscriber = Callable[[Callable[[TurnInputReason], None]], Callable[[], None]]
 _turn_input_subscriber: ContextVar[TurnInputSubscriber | None] = ContextVar(
@@ -85,22 +85,23 @@ def turn_announces_terminals(manager: TerminalManager) -> bool:
 
 
 @contextmanager
-def bind_terminal_hold() -> Iterator[None]:
-    """Mark the turns in this scope as a background session that holds for its terminals.
+def bind_idle_hold() -> Iterator[None]:
+    """Mark the turns in this scope as a background session that holds for its work.
 
-    Such a session stays alive, idle, while a one-shot terminal of its agent runs
-    and wakes the agent when it ends (COMM-06). It does not wait for a service.
+    Such a session stays alive, idle, while a one-shot terminal or a background pool of
+    its agent runs and wakes the agent when it ends (COMM-06, SUBAGENT-35). It does not
+    wait for a service.
     """
-    token = _terminal_hold.set(True)
+    token = _idle_hold.set(True)
     try:
         yield
     finally:
-        _terminal_hold.reset(token)
+        _idle_hold.reset(token)
 
 
-def turn_holds_for_terminals() -> bool:
-    """Whether this turn's session holds open for one-shot terminals and stops services."""
-    return _terminal_hold.get()
+def turn_holds_open() -> bool:
+    """Whether this turn's session holds open for its terminals and pools, and stops services."""
+    return _idle_hold.get()
 
 
 def current_turn_input_subscriber() -> TurnInputSubscriber | None:

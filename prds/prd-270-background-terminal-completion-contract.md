@@ -64,7 +64,7 @@ Non-goals:
   > [COMM-06](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md).**
   > A background worker now stays alive, idle, for the one-shot terminals its agent
   > started and wakes the agent when one ends, so its receipt promises the notice
-  > (unless `[background] terminal_hold_enabled = false`). N3 still holds for
+  > (unless `[background] idle_hold_enabled = false`). N3 still holds for
   > `--headless` runs.
 
 ## 3. Current state (measured 2026-11-29, `origin/main` at `c7eec41`)
@@ -183,8 +183,8 @@ journal and marks the terminal observed, and both sources check both.
 - **Headless runs and background workers.** *(Background workers: superseded by
   [COMM-06](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md),
   which makes the decision this paragraph leaves open: the worker holds open for
-  its one-shot terminals, bounded by `terminal_hold_max_s`,
-  `terminal_hold_max_wakes` and its wall timeout, and never for a service.
+  its one-shot terminals, bounded by `idle_hold_max_s`,
+  `idle_hold_max_wakes` and its wall timeout, and never for a service.
   The text below is what 1.0.0 shipped, and is still true of `--headless`.)* They bind no notice source for a
   turn, and `_close_headless_session` stops every terminal when the run ends. A
   notice there could only arrive at the next run, after the terminal was

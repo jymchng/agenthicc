@@ -5672,11 +5672,14 @@ background `ask_user` waits for the operator; AGI-02), `max_activity_bytes`,
 `trash_retention_days`, `terminals_enabled`, … (27 fields total). Queue settings
 include the opt-in `queue_enabled` flag, `max_queue_length`, optional
 `max_workers_per_user`, `priority_aging_interval_s`, and `dispatch_lease_s`.
-`terminal_hold_enabled` (default true), `terminal_hold_max_s` (default 3600, 1 to
-604800; there is no unbounded value) and `terminal_hold_max_wakes` (default 50)
+`idle_hold_enabled` (default true), `idle_hold_max_s` (default 3600, 1 to
+604800; there is no unbounded value) and `idle_hold_max_wakes` (default 50)
 control whether a background session whose agent ends its turn while a one-shot
-terminal still runs stays alive, idle, and wakes the agent when the terminal ends
-(COMM-06; see `background/terminal_hold.py`).
+terminal or a background subagent pool still runs stays alive, idle, and wakes the
+agent when it ends; with the hold off, `spawn_subagents` blocks the turn in a background
+session. The names `terminal_hold_enabled`, `terminal_hold_max_s` and
+`terminal_hold_max_wakes` were replaced by these and are refused
+(COMM-06, SUBAGENT-35; see `background/idle_hold.py`).
 
 ### AgentsHubSettings
 
@@ -5818,7 +5821,7 @@ beside `completion_notice`. The exec tools pass
 `turn_announces_terminals(manager)` from `runners.agent_turn_context`, which is
 true only when the calling turn's notice source reads that manager. A background
 session that holds open for its terminals (COMM-06) binds the same notice source,
-so its receipts promise the notice, and `turn_holds_for_terminals()` is true:
+so its receipts promise the notice, and `turn_holds_open()` is true:
 with `worker` true a `service`'s guidance says it runs only while the session does
 and is stopped when the agent ends its turn.
 

@@ -41,12 +41,12 @@ def _CTX() -> dict[str, object]:
     if manager is not None:
         from agenthicc.runners.agent_turn_context import (
             turn_announces_terminals,
-            turn_holds_for_terminals,
+            turn_holds_open,
         )
 
         context["terminal_manager"] = manager
         context["terminal_notices"] = turn_announces_terminals(manager)
-        context["terminal_worker"] = turn_holds_for_terminals()
+        context["terminal_worker"] = turn_holds_open()
     context["terminal_wait_policy"] = get_current_terminal_wait_policy()
     return context
 

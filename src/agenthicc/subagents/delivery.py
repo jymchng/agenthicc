@@ -9,7 +9,7 @@ from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from agenthicc.subagents.communication import journal_parent_updates
+from agenthicc.subagents.communication import journal_parent_updates, registry_for_session
 from agenthicc.subagents.phase import phase_pool_matches
 
 if TYPE_CHECKING:
@@ -605,10 +605,15 @@ def deliver_background_question_notices(
 def deliver_session_background_notices(session: SessionContext) -> tuple[str, ...]:
     """Deliver every pending notice at a non-interactive turn boundary.
 
-    Returns the message ids of what was delivered: worker updates, finished
-    background pools and finished terminals. An empty result means nothing was
-    delivered, either because nothing was pending or because the conversation
-    cannot take a message now (its tool history needs recovery).
+    Returns the message ids of what was delivered: worker updates, questions of
+    a background pool's workers, finished background pools and finished
+    terminals. An empty result means nothing was delivered, either because
+    nothing was pending or because the conversation cannot take a message now
+    (its tool history needs recovery).
+
+    A finished pool is delivered once its task has ended, as the interactive
+    session's source delivers it, so a collection never finds a pool that is
+    still cleaning up.
     """
     from agenthicc.memory.journaled import JournaledShortTermMemory
 
@@ -618,15 +623,13 @@ def deliver_session_background_notices(session: SessionContext) -> tuple[str, ..
     memory = conversation.memory
     if not isinstance(memory, JournaledShortTermMemory):
         return ()
-    messages = _messages(conversation.journal)
+    registry = registry_for_session(session.session_id, session.app_state.conversation)
+    messages = _messages(conversation.journal, registry)
     deliver_notices(messages, memory, session.app_state.conversation)
+    questions = _questions(registry, conversation.journal)
+    deliver_notices(questions, memory, session.app_state.conversation)
     terminals = _terminal_results(session.terminal_manager, conversation.journal)
     deliver_notices(terminals, memory, session.app_state.conversation)
-    workers = deliver_background_worker_notices(
-        conversation.journal, memory, session.app_state.conversation
-    )
-    return (
-        *(notice.message_id for notice in messages),
-        *(notice.message_id for notice in terminals),
-        *workers,
-    )
+    workers = _worker_results(conversation.journal, None, registry)
+    deliver_notices(workers, memory, session.app_state.conversation)
+    return tuple(notice.message_id for notice in (*messages, *questions, *terminals, *workers))

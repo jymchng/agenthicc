@@ -34,13 +34,14 @@ _SECRET_ENV_NAME = re.compile(r"^AGENTHICC_WEBHOOK_[A-Za-z0-9_]{1,240}$")
 #: wait (until answered, expired by the operator, or the session stops).
 DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S = 300.0
 
-#: How long a background session stays alive, idle, for the next terminal of its
-#: agent to finish (COMM-06).  Every hold is bounded: there is no "forever" value.
-DEFAULT_TERMINAL_HOLD_MAX_S = 3_600.0
-MAX_TERMINAL_HOLD_S = 604_800.0
-#: How many times one background session is woken for finished terminals.
-DEFAULT_TERMINAL_HOLD_MAX_WAKES = 50
-MAX_TERMINAL_HOLD_WAKES = 10_000
+#: How long a background session stays alive, idle, for the next terminal or subagent
+#: pool of its agent to finish (COMM-06, SUBAGENT-35).  Every hold is bounded: there is
+#: no "forever" value.
+DEFAULT_IDLE_HOLD_MAX_S = 3_600.0
+MAX_IDLE_HOLD_S = 604_800.0
+#: How many times one background session is woken for finished terminals and pools.
+DEFAULT_IDLE_HOLD_MAX_WAKES = 50
+MAX_IDLE_HOLD_WAKES = 10_000
 
 
 @dataclass(frozen=True)
@@ -358,15 +359,16 @@ class BackgroundSettings:
     terminal_wall_timeout_s: float = 0.0
     terminal_cancel_grace_s: float = 5.0
     terminal_retention_days: int = 30
-    #: A background session whose agent ends its turn while a one-shot terminal of
-    #: it still runs stays alive, idle, and wakes the agent when the terminal ends
-    #: (COMM-06).  ``False`` restores the older behaviour: the session finishes and
-    #: stops its terminals.
-    terminal_hold_enabled: bool = True
-    #: The longest the session waits, idle, for the next terminal to end.
-    terminal_hold_max_s: float = DEFAULT_TERMINAL_HOLD_MAX_S
-    #: The most wake turns one session runs for finished terminals.
-    terminal_hold_max_wakes: int = DEFAULT_TERMINAL_HOLD_MAX_WAKES
+    #: A background session whose agent ends its turn while a one-shot terminal or a
+    #: background subagent pool of it still runs stays alive, idle, and wakes the agent
+    #: when that work ends (COMM-06, SUBAGENT-35).  ``False`` restores the older
+    #: behaviour: the session finishes and stops its terminals, and its agent's
+    #: ``spawn_subagents`` blocks the turn until the pool is done.
+    idle_hold_enabled: bool = True
+    #: The longest the session waits, idle, for the next terminal or pool to finish.
+    idle_hold_max_s: float = DEFAULT_IDLE_HOLD_MAX_S
+    #: The most wake turns one session runs for finished terminals and pools.
+    idle_hold_max_wakes: int = DEFAULT_IDLE_HOLD_MAX_WAKES
     manager: AgentsHubSettings = AgentsHubSettings()
     # PRD-225 is opt-in while the durable scheduler receives broader rollout.
     queue_enabled: bool = False
@@ -411,6 +413,11 @@ class BackgroundSettings:
                 raise ValueError(f"background.{name} must be finite and non-negative")
             return number
 
+        for name in ("enabled", "max_s", "max_wakes"):
+            if f"terminal_hold_{name}" in raw:
+                raise ValueError(
+                    f"background.terminal_hold_{name} was replaced by background.idle_hold_{name}"
+                )
         enabled = raw.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("background.enabled must be a boolean")
@@ -420,14 +427,14 @@ class BackgroundSettings:
         terminals_enabled = raw.get("terminals_enabled", True)
         if not isinstance(terminals_enabled, bool):
             raise ValueError("background.terminals_enabled must be a boolean")
-        terminal_hold_enabled = raw.get("terminal_hold_enabled", True)
-        if not isinstance(terminal_hold_enabled, bool):
-            raise ValueError("background.terminal_hold_enabled must be a boolean")
-        terminal_hold_max_s = nonnegative_float("terminal_hold_max_s", DEFAULT_TERMINAL_HOLD_MAX_S)
-        if not 1.0 <= terminal_hold_max_s <= MAX_TERMINAL_HOLD_S:
+        idle_hold_enabled = raw.get("idle_hold_enabled", True)
+        if not isinstance(idle_hold_enabled, bool):
+            raise ValueError("background.idle_hold_enabled must be a boolean")
+        idle_hold_max_s = nonnegative_float("idle_hold_max_s", DEFAULT_IDLE_HOLD_MAX_S)
+        if not 1.0 <= idle_hold_max_s <= MAX_IDLE_HOLD_S:
             raise ValueError(
-                f"background.terminal_hold_max_s must be between 1 and {int(MAX_TERMINAL_HOLD_S)} "
-                "seconds; set background.terminal_hold_enabled = false to turn the hold off"
+                f"background.idle_hold_max_s must be between 1 and {int(MAX_IDLE_HOLD_S)} "
+                "seconds; set background.idle_hold_enabled = false to turn the hold off"
             )
         queue_enabled = raw.get("queue_enabled", False)
         if not isinstance(queue_enabled, bool):
@@ -479,12 +486,12 @@ class BackgroundSettings:
             terminal_wall_timeout_s=nonnegative_float("terminal_wall_timeout_s", 0.0),
             terminal_cancel_grace_s=nonnegative_float("terminal_cancel_grace_s", 5.0),
             terminal_retention_days=positive_int("terminal_retention_days", 30, allow_zero=True),
-            terminal_hold_enabled=terminal_hold_enabled,
-            terminal_hold_max_s=terminal_hold_max_s,
-            terminal_hold_max_wakes=positive_int(
-                "terminal_hold_max_wakes",
-                DEFAULT_TERMINAL_HOLD_MAX_WAKES,
-                maximum=MAX_TERMINAL_HOLD_WAKES,
+            idle_hold_enabled=idle_hold_enabled,
+            idle_hold_max_s=idle_hold_max_s,
+            idle_hold_max_wakes=positive_int(
+                "idle_hold_max_wakes",
+                DEFAULT_IDLE_HOLD_MAX_WAKES,
+                maximum=MAX_IDLE_HOLD_WAKES,
             ),
             manager=AgentsHubSettings.from_mapping(manager_raw),
             queue_enabled=queue_enabled,
