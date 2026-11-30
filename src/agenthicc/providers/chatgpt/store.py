@@ -31,6 +31,7 @@ from agenthicc.providers.chatgpt.errors import (
     ChatGPTPersistError,
     ChatGPTStoreError,
 )
+from agenthicc.providers.chatgpt.oauth import is_device_client
 
 if TYPE_CHECKING:
     from agenthicc.runners.process_lease import InterProcessLock
@@ -62,6 +63,11 @@ def default_root() -> Path:
 @dataclass(frozen=True, slots=True)
 class ChatGPTRecord:
     """One account's credential record: OpenAI's flat fields plus agenthicc's.
+
+    A device-code record (Codex's client; :attr:`is_device_code`) has the same fields: its
+    ``subject`` and ``email`` are the verified ID token's, its ``scopes`` are whatever the
+    token response named (often none), ``earliest_refresh_at`` is always ``None`` and
+    ``plan_usage_enabled`` is true.
 
     ``saved_at`` and ``expires_in`` give the access token's expiry. ``earliest_refresh_at``
     is OpenAI's token field of that name (epoch seconds here); its semantics are an open
@@ -95,6 +101,19 @@ class ChatGPTRecord:
     def expires_at(self) -> float:
         """When the access token stops being valid, in epoch seconds."""
         return self.saved_at + self.expires_in
+
+    @property
+    def is_device_code(self) -> bool:
+        """Whether this record came from the device-code sign-in (Codex's public client).
+
+        Decided by ``client_id`` alone, deliberately not by a stored field: the record file
+        is named by its client id and ``load`` checks the two agree, the refresh request must
+        name the client anyway, and records written before this sign-in existed have no such
+        field. A separate flag could contradict the client id (a device flag on a SIWC
+        registration) and would need a migration; the client id cannot. A SIWC client id is
+        issued by OpenAI at registration and is not Codex's.
+        """
+        return is_device_client(self.client_id)
 
     @property
     def has_tokens(self) -> bool:

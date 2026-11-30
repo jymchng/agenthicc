@@ -11,6 +11,16 @@ servers (PRD-268 section 15). The module imports only the standard library at
 import time; ``httpx`` (through ``agenthicc_http_client``) and the optional
 ``chatgpt`` extra (PyJWT) are imported where they are used, so the extra is
 needed to sign in and nowhere else.
+
+Two clients share this module. The default is the Sign in with ChatGPT (SIWC) client
+registered dynamically at the first sign-in. The other is **Codex's public client**
+(:data:`CODEX_CLIENT_ID`), used only by the device-code sign-in
+(:mod:`agenthicc.providers.chatgpt.device`): an unofficial use of Codex's registration that
+the repository owner chose for machines with no browser (PRD-268 section 17). A record is a
+Codex-client record exactly when its ``client_id`` is :data:`CODEX_CLIENT_ID`
+(:func:`is_device_client`), and the few places where the two protocols differ (refresh
+request, terminal refresh errors, ID-token nonce, expiry source, plan scope) branch on that
+one test.
 """
 
 from __future__ import annotations
@@ -18,6 +28,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import time
 from collections.abc import Callable, Mapping
@@ -37,6 +48,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AGENT_NAME_HINT",
+    "CODEX_CLIENT_ID",
     "DYNAMIC_CLIENT_ID",
     "ISSUER",
     "PLAN_SCOPE",
@@ -58,14 +70,20 @@ __all__ = [
     "discover_revocation_endpoint",
     "error_code",
     "exchange_code",
+    "grants_plan_usage",
+    "is_device_client",
+    "is_terminal_refresh_failure",
+    "json_object",
     "new_nonce",
     "new_pkce",
     "new_state",
     "parse_callback",
     "parse_token_response",
     "post_form",
+    "post_json",
     "refresh_tokens",
     "revoke_token",
+    "unverified_claims",
     "validate_redirect_uri",
     "verify_id_token",
 ]
@@ -76,6 +94,10 @@ RESOURCE: Final = "https://api.openai.com/v1"
 #: The client id of a first sign-in; the callback returns the issued one to save and reuse.
 DYNAMIC_CLIENT_ID: Final = "dynamic_agent_client"
 AGENT_NAME_HINT: Final = "agenthicc"
+#: Codex's public OAuth client id (``codex-rs/login/src/auth/manager.rs``, ``CLIENT_ID``). The
+#: device-code sign-in uses it, which OpenAI has not offered to other programs; see the module
+#: docstring. It is also what tells a device-code record apart from a SIWC one.
+CODEX_CLIENT_ID: Final = "app_EMoamEEZ73f0CkXaXp7hrann"
 #: Without this granted scope "a valid ID token alone does not authorize ChatGPT plan usage".
 PLAN_SCOPE: Final = "chatgpt.tokens.use.direct"
 SCOPES: Final[tuple[str, ...]] = (
@@ -127,6 +149,13 @@ class ChatGPTEndpoints:
     revocation: str
     jwks: str
     discovery: str
+    #: Codex client only (PRD-268 section 17): the device-code endpoints and the token
+    #: endpoint Codex uses, which is not the SIWC one.
+    device_usercode: str
+    device_poll: str
+    device_callback: str
+    device_page: str
+    codex_token: str
 
     @classmethod
     def for_issuer(cls, issuer: str) -> ChatGPTEndpoints:
@@ -138,12 +167,33 @@ class ChatGPTEndpoints:
             revocation=f"{base}/api/accounts/oauth/revoke",
             jwks=f"{base}/.well-known/jwks.json",
             discovery=f"{base}/.well-known/openid-configuration",
+            device_usercode=f"{base}/api/accounts/deviceauth/usercode",
+            device_poll=f"{base}/api/accounts/deviceauth/token",
+            device_callback=f"{base}/deviceauth/callback",
+            device_page=f"{base}/codex/device",
+            codex_token=f"{base}/oauth/token",
         )
 
 
 def default_endpoints() -> ChatGPTEndpoints:
     """OpenAI's production endpoints."""
     return ChatGPTEndpoints.for_issuer(ISSUER)
+
+
+def is_device_client(client_id: str) -> bool:
+    """Whether *client_id* is Codex's public client, which only the device-code sign-in uses."""
+    return client_id == CODEX_CLIENT_ID
+
+
+def grants_plan_usage(client_id: str, scopes: tuple[str, ...]) -> bool:
+    """Whether a sign-in of *client_id* that was granted *scopes* may use the plan.
+
+    The SIWC client needs the granted :data:`PLAN_SCOPE`. Codex's client has no such scope
+    (its scopes are ``api.connectors.read api.connectors.invoke`` and the OpenID ones); what
+    its token may reach is the open question of the device-code route, answered by the route
+    gate, not by a scope.
+    """
+    return True if is_device_client(client_id) else PLAN_SCOPE in scopes
 
 
 # -- PKCE, state and nonce -----------------------------------------------------
@@ -315,10 +365,21 @@ async def post_form(
 
     async with agenthicc_http_client(timeout=timeout_s, follow_redirects=False) as client:
         response = await client.post(url, data=dict(data))
-    return FormResponse(status=response.status_code, body=_json_object(response))
+    return FormResponse(status=response.status_code, body=json_object(response))
 
 
-def _json_object(response: httpx.Response) -> dict[str, object]:
+async def post_json(
+    url: str, data: Mapping[str, str], *, timeout_s: float = _TOKEN_TIMEOUT_S
+) -> FormResponse:
+    """POST *data* JSON-encoded to *url* (Codex's refresh request). Redirects are not followed."""
+    from agenthicc.tools.http import agenthicc_http_client
+
+    async with agenthicc_http_client(timeout=timeout_s, follow_redirects=False) as client:
+        response = await client.post(url, json=dict(data))
+    return FormResponse(status=response.status_code, body=json_object(response))
+
+
+def json_object(response: httpx.Response) -> dict[str, object]:
     try:
         parsed: object = response.json()
     except ValueError:
@@ -326,6 +387,27 @@ def _json_object(response: httpx.Response) -> dict[str, object]:
     if isinstance(parsed, dict):
         return {str(key): value for key, value in parsed.items()}
     return {}
+
+
+def unverified_claims(token: str) -> dict[str, object]:
+    """The payload of the JWT *token*, **not verified** (``{}`` when it is not a JWT).
+
+    Only for reading what the holder of a token is entitled to read anyway: when an opaque
+    expiry is missing from a token response (Codex derives it from the access token's
+    ``exp``) and the account id claim. Never use it to decide who someone is: that is
+    :func:`verify_id_token`.
+    """
+    parts = token.split(".")
+    if len(parts) != 3:
+        return {}
+    padded = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        decoded: object = json.loads(base64.urlsafe_b64decode(padded))
+    except ValueError:
+        return {}
+    if not isinstance(decoded, dict):
+        return {}
+    return {str(key): value for key, value in decoded.items()}
 
 
 def parse_instant(value: object) -> float | None:
@@ -353,8 +435,19 @@ class TokenResponse:
     earliest_refresh_at: float | None
 
 
-def parse_token_response(body: Mapping[str, object]) -> TokenResponse:
-    """Read the token fields of *body* (``access_token`` is required)."""
+def parse_token_response(
+    body: Mapping[str, object],
+    *,
+    expiry_from_token: bool = False,
+    now: Callable[[], float] = time.time,
+) -> TokenResponse:
+    """Read the token fields of *body* (``access_token`` is required).
+
+    ``expires_in`` is required, except for Codex's client (*expiry_from_token*): its token
+    and refresh responses carry only the three tokens, and Codex takes the expiry from the
+    access token's own ``exp`` claim. Without either, the response is malformed and the
+    caller stores nothing.
+    """
     access = body.get("access_token")
     if not isinstance(access, str) or not access:
         raise ChatGPTAuthError("The token response carried no access token.", code="malformed")
@@ -363,6 +456,10 @@ def parse_token_response(body: Mapping[str, object]) -> TokenResponse:
     token_type = body.get("token_type")
     expires = body.get("expires_in")
     scope = body.get("scope")
+    if expires is None and expiry_from_token:
+        claim = unverified_claims(access).get("exp")
+        if isinstance(claim, (int, float)) and not isinstance(claim, bool):
+            expires = max(int(claim - now()), 1)
     if isinstance(expires, bool) or not isinstance(expires, (int, float)) or expires <= 0:
         raise ChatGPTAuthError("The token response carried no valid expires_in.", code="malformed")
     return TokenResponse(
@@ -401,7 +498,17 @@ async def exchange_code(
 async def refresh_tokens(
     endpoints: ChatGPTEndpoints, *, client_id: str, refresh_token: str
 ) -> FormResponse:
-    """The refresh grant: ``resource`` is sent, ``scope`` is omitted."""
+    """The refresh grant of *client_id*'s protocol.
+
+    SIWC: a form body to the SIWC token endpoint, ``resource`` sent, ``scope`` omitted.
+    Codex's client: a JSON body ``{client_id, grant_type, refresh_token}`` to Codex's token
+    endpoint, no ``resource`` (``codex-rs/login/src/auth/manager.rs``).
+    """
+    if is_device_client(client_id):
+        return await post_json(
+            endpoints.codex_token,
+            {"client_id": client_id, "grant_type": "refresh_token", "refresh_token": refresh_token},
+        )
     return await post_form(
         endpoints.token,
         {
@@ -411,6 +518,15 @@ async def refresh_tokens(
             "resource": RESOURCE,
         },
     )
+
+
+def is_terminal_refresh_failure(client_id: str, status: int, code: str) -> bool:
+    """Whether a failed refresh means the tokens are dead and a new sign-in is required.
+
+    A terminal OpenAI code is terminal for either client. Codex also treats every HTTP 401
+    from its refresh as permanent, whatever the body says.
+    """
+    return code in TERMINAL_REFRESH_CODES or (is_device_client(client_id) and status == 401)
 
 
 async def discover_revocation_endpoint(endpoints: ChatGPTEndpoints) -> str:
@@ -426,7 +542,7 @@ async def discover_revocation_endpoint(endpoints: ChatGPTEndpoints) -> str:
             timeout=_TOKEN_TIMEOUT_S, follow_redirects=False
         ) as client:
             response = await client.get(endpoints.discovery)
-        document = _json_object(response) if response.status_code == 200 else {}
+        document = json_object(response) if response.status_code == 200 else {}
     except Exception:  # noqa: BLE001 - discovery is an optimisation; the documented URL remains
         return endpoints.revocation
     found = document.get("revocation_endpoint")
@@ -494,7 +610,7 @@ class JwksCache:
                 "Could not fetch OpenAI's signing keys to verify the ID token.", code="jwks"
             ) from exc
         self.fetches += 1
-        body = _json_object(response) if response.status_code == 200 else {}
+        body = json_object(response) if response.status_code == 200 else {}
         raw = body.get("keys")
         if not isinstance(raw, list):
             raise ChatGPTLoginError("OpenAI's signing keys could not be read.", code="jwks")
@@ -511,7 +627,7 @@ async def verify_id_token(
     *,
     endpoints: ChatGPTEndpoints,
     client_id: str,
-    nonce: str,
+    nonce: str | None,
     jwks: JwksCache,
     clock: Callable[[], float] = time.time,
 ) -> IdTokenClaims:
@@ -519,7 +635,12 @@ async def verify_id_token(
 
     Fails closed: without the optional ``chatgpt`` extra there is no verification and
     so no sign-in (:class:`ChatGPTExtraMissingError`). The audience must equal the
-    *issued* client id. ``sub`` is the identity.
+    *issued* client id (for the device-code sign-in, :data:`CODEX_CLIENT_ID`). ``sub`` is
+    the identity.
+
+    *nonce* is the value the authorize request sent and must come back. The device-code
+    flow has no authorize request and so sends none: it passes ``None``, and the nonce is
+    then not checked. Signature, issuer, audience and expiry are checked either way.
     """
     try:
         import jwt
@@ -570,11 +691,12 @@ async def verify_id_token(
         raise fail("no expiry")
     if float(expiry) + _LEEWAY_S < clock():
         raise fail("expired")
-    token_nonce = claims.get("nonce")
-    if not isinstance(token_nonce, str) or not hmac.compare_digest(
-        token_nonce.encode("utf-8"), nonce.encode("utf-8")
-    ):
-        raise fail("nonce")
+    if nonce is not None:
+        token_nonce = claims.get("nonce")
+        if not isinstance(token_nonce, str) or not hmac.compare_digest(
+            token_nonce.encode("utf-8"), nonce.encode("utf-8")
+        ):
+            raise fail("nonce")
     subject = claims.get("sub")
     if not isinstance(subject, str) or not subject:
         raise fail("no subject")

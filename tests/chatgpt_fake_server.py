@@ -11,6 +11,15 @@ make each documented failure reproducible. ``/v1/models`` serves the shape the l
 Phase 0 probe saw (``{"models": [...]}``, ``visibility`` ``list`` or ``hide``) and
 ``/v1/responses`` answers each request with the next scripted reply (server-sent events or an
 error body), recording the request body and bearer token so a test can assert on both.
+
+It also speaks Codex's device-code protocol as ``codex-rs/login`` writes it (PRD-268 section
+17): ``POST /api/accounts/deviceauth/usercode`` (the ``interval`` is a string), ``POST
+/api/accounts/deviceauth/token`` (403 and 404 until approved), the form
+``authorization_code`` exchange at ``POST /oauth/token`` and Codex's JSON ``refresh_token``
+grant at the same path, which rejects a ``resource`` field. Its tokens carry no ``expires_in``
+(the access token is a JWT with ``exp``), its refresh failures use Codex's nested error shape
+and HTTP 401, and its ID token has the audience of Codex's client, no nonce and the
+``https://api.openai.com/auth`` account claim.
 """
 
 from __future__ import annotations
@@ -19,6 +28,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import secrets
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -32,6 +42,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
 PLAN_SCOPE = "chatgpt.tokens.use.direct"
+CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+CODEX_ACCOUNT_ID = "acct-fake-1"
 ALL_SCOPES = ("openid", "profile", "email", "offline_access", "resource.invoke", PLAN_SCOPE)
 KEY_ID = "test-key-1"
 
@@ -88,6 +100,24 @@ class FakeSIWC:
     models_body: dict[str, object] | None = None
     #: Scripted ``POST /v1/responses`` replies, consumed in order (the last one repeats).
     responses_script: list[Reply] = field(default_factory=list)
+    #: Device-code knobs. ``device_enabled`` false answers the user-code request with 404.
+    device_enabled: bool = True
+    #: Polls answered 403/404 (alternating) before the approval is granted.
+    device_pending_polls: int = 0
+    #: Never approve: every poll stays pending.
+    device_never_approved: bool = False
+    #: The ``interval`` field, a string as in Codex's parser.
+    device_interval: str = "1"
+    #: Put ``expires_in`` in Codex-client token responses (Codex's carry none).
+    codex_expires_in: int | None = None
+    #: Seconds of life of a Codex-client access token (its JWT ``exp``).
+    codex_access_token_lifetime_s: int = 3600
+    #: Make the Codex-client access token opaque (no ``exp`` to read).
+    codex_opaque_access_token: bool = False
+    #: Drop the ID token from Codex-client responses.
+    codex_omit_id_token: bool = False
+    #: Scripted answers to the next Codex-client token requests, consumed in order.
+    codex_token_failures: list[tuple[int, dict[str, object]]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -99,6 +129,15 @@ class FakeSIWC:
         self.response_bearers: list[str] = []
         self.models_bearers: list[str] = []
         self.refresh_grants = 0
+        self.device_usercode_requests: list[dict[str, object]] = []
+        self.device_poll_requests: list[dict[str, object]] = []
+        self.codex_token_requests: list[dict[str, str]] = []
+        #: ``content-type`` of each Codex-client refresh request (Codex sends JSON).
+        self.codex_refresh_content_types: list[str] = []
+        self.codex_refresh_grants = 0
+        self._devices: dict[str, tuple[str, str]] = {}  # device id -> (user code, verifier)
+        self._device_grants: dict[str, tuple[str, str]] = {}  # code -> (device id, challenge)
+        self._device_polls = 0
         self._grants: dict[str, _Grant] = {}
         self._clients: set[str] = set()
         self._refresh_tokens: dict[str, str] = {}  # live refresh token -> client id
@@ -114,6 +153,9 @@ class FakeSIWC:
         app.router.add_get("/api/accounts/authorize", self._authorize)
         app.router.add_post("/api/accounts/oauth/token", self._token)
         app.router.add_post("/api/accounts/oauth/revoke", self._revoke)
+        app.router.add_post("/api/accounts/deviceauth/usercode", self._device_usercode)
+        app.router.add_post("/api/accounts/deviceauth/token", self._device_poll)
+        app.router.add_post("/oauth/token", self._codex_token)
         app.router.add_get("/.well-known/jwks.json", self._jwks)
         app.router.add_get("/.well-known/openid-configuration", self._discovery)
         app.router.add_get("/v1/models", self._models)
@@ -132,7 +174,8 @@ class FakeSIWC:
         self._counter += 1
         return f"{prefix}-{self._counter}"
 
-    def id_token(self, *, client_id: str, nonce: str) -> str:
+    def id_token(self, *, client_id: str, nonce: str | None) -> str:
+        """A signed ID token; ``nonce`` ``None`` omits the claim (the device flow sends none)."""
         now = time.time()
         claims: dict[str, object] = {
             "iss": self.id_token_issuer or self.issuer,
@@ -141,8 +184,11 @@ class FakeSIWC:
             "email": self.email,
             "iat": int(now),
             "exp": int(now + self.id_token_expiry_offset_s),
-            "nonce": self.id_token_nonce if self.id_token_nonce is not None else nonce,
         }
+        if nonce is not None:
+            claims["nonce"] = self.id_token_nonce if self.id_token_nonce is not None else nonce
+        if client_id == CODEX_CLIENT_ID:
+            claims["https://api.openai.com/auth"] = {"chatgpt_account_id": CODEX_ACCOUNT_ID}
         signer = self.other_key if self.sign_with_other_key else self.key
         return jwt.encode(claims, signer, algorithm="RS256", headers={"kid": KEY_ID})
 
@@ -241,6 +287,111 @@ class FakeSIWC:
                 return web.json_response({"error": "invalid_refresh_token"}, status=400)
             self._dead_refresh_tokens.add(token)
             return web.json_response(self._tokens(owner, ""))
+        return web.json_response({"error": "unsupported_grant_type"}, status=400)
+
+    # -- Codex's device-code protocol ------------------------------------------
+
+    async def _device_usercode(self, request: web.Request) -> web.Response:
+        body: dict[str, object] = await request.json()
+        self.device_usercode_requests.append(body)
+        if not self.device_enabled:
+            return web.Response(status=404)
+        if body.get("client_id") != CODEX_CLIENT_ID:
+            return web.json_response({"error": "invalid_client"}, status=400)
+        device_id = self._next("device")
+        user_code = "ABCD-1234"
+        self._devices[device_id] = (user_code, secrets.token_urlsafe(48))
+        return web.json_response(
+            {"device_auth_id": device_id, "user_code": user_code, "interval": self.device_interval}
+        )
+
+    async def _device_poll(self, request: web.Request) -> web.Response:
+        body: dict[str, object] = await request.json()
+        self.device_poll_requests.append(body)
+        device_id = str(body.get("device_auth_id", ""))
+        known = self._devices.get(device_id)
+        if known is None or known[0] != body.get("user_code"):
+            return web.json_response({"error": "invalid_request"}, status=400)
+        self._device_polls += 1
+        if self.device_never_approved or self._device_polls <= self.device_pending_polls:
+            return web.Response(status=403 if self._device_polls % 2 else 404)
+        verifier = known[1]
+        digest = hashlib.sha256(verifier.encode("ascii")).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+        code = self._next("devcode")
+        self._device_grants[code] = (device_id, challenge)
+        return web.json_response(
+            {"authorization_code": code, "code_challenge": challenge, "code_verifier": verifier}
+        )
+
+    def _codex_access_token(self) -> str:
+        if self.codex_opaque_access_token:
+            return self._next("opaque-at")
+        claims = {
+            "iss": self.issuer,
+            "jti": self._next("at"),
+            "exp": int(time.time()) + self.codex_access_token_lifetime_s,
+        }
+        return jwt.encode(claims, self.key, algorithm="RS256", headers={"kid": KEY_ID})
+
+    def _codex_tokens(self) -> dict[str, object]:
+        refresh = self._next("rt")
+        self._refresh_tokens[refresh] = CODEX_CLIENT_ID
+        body: dict[str, object] = {
+            "access_token": self._codex_access_token(),
+            "refresh_token": refresh,
+        }
+        if not self.codex_omit_id_token:
+            body["id_token"] = self.id_token(client_id=CODEX_CLIENT_ID, nonce=None)
+        if self.codex_expires_in is not None:
+            body["expires_in"] = self.codex_expires_in
+        return body
+
+    async def _codex_token(self, request: web.Request) -> web.Response:
+        """Codex's token endpoint: a form code exchange or a JSON refresh."""
+        content_type = request.headers.get("Content-Type", "")
+        if content_type.startswith("application/json"):
+            fields: dict[str, str] = {
+                key: str(value) for key, value in (await request.json()).items()
+            }
+        else:
+            fields = {key: str(value) for key, value in (await request.post()).items()}
+        self.codex_token_requests.append(fields)
+        if self.codex_token_failures:
+            status, failure = self.codex_token_failures.pop(0)
+            return web.json_response(failure, status=status)
+        if "resource" in fields:
+            return web.json_response({"error": {"code": "invalid_target"}}, status=400)
+        if fields.get("client_id") != CODEX_CLIENT_ID:
+            return web.json_response({"error": {"code": "invalid_client"}}, status=401)
+        grant_type = fields.get("grant_type")
+        if grant_type == "authorization_code":
+            if content_type.startswith("application/json"):
+                return web.json_response({"error": {"code": "invalid_request"}}, status=400)
+            grant = self._device_grants.pop(fields.get("code", ""), None)
+            digest = hashlib.sha256(fields.get("code_verifier", "").encode("ascii")).digest()
+            challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+            if (
+                grant is None
+                or grant[1] != challenge
+                or fields.get("redirect_uri") != f"{self.issuer}/deviceauth/callback"
+            ):
+                return web.json_response({"error": "invalid_grant"}, status=400)
+            return web.json_response(self._codex_tokens())
+        if grant_type == "refresh_token":
+            self.codex_refresh_grants += 1
+            self.codex_refresh_content_types.append(content_type)
+            if not content_type.startswith("application/json"):
+                return web.json_response({"error": {"code": "invalid_request"}}, status=400)
+            token = fields.get("refresh_token", "")
+            if token in self._dead_refresh_tokens:
+                return web.json_response({"error": {"code": "refresh_token_reused"}}, status=401)
+            if self._refresh_tokens.pop(token, None) != CODEX_CLIENT_ID:
+                return web.json_response(
+                    {"error": {"code": "refresh_token_invalidated"}}, status=401
+                )
+            self._dead_refresh_tokens.add(token)
+            return web.json_response(self._codex_tokens())
         return web.json_response({"error": "unsupported_grant_type"}, status=400)
 
     async def _revoke(self, request: web.Request) -> web.Response:

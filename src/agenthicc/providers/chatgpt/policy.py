@@ -139,12 +139,14 @@ def responses_options() -> ResponsesOptions:
 def chatgpt_credentials(home: Path | None = None) -> ApiKeyProvider:
     """The signed-in account's token source: ``ChatGPTCredentials.access_token``.
 
-    :raises ChatGPTAuthError: when nobody is signed in with plan usage enabled; one bounded
-        line that names the command to run.
+    :raises ChatGPTAuthError: when nobody is signed in with plan usage enabled, or the account
+        is a device-code one with no inference route yet
+        (:class:`~agenthicc.providers.chatgpt.errors.ChatGPTInferenceNotWiredError`); one
+        bounded line that names the command to run.
     """
     from agenthicc.providers.chatgpt.credentials import ChatGPTCredentials
+    from agenthicc.providers.chatgpt.errors import ChatGPTInferenceNotWiredError
     from agenthicc.providers.chatgpt.state import (
-        LOGIN_COMMAND,
         ChatGPTSignIn,
         chatgpt_status,
         store_for_home,
@@ -152,10 +154,12 @@ def chatgpt_credentials(home: Path | None = None) -> ApiKeyProvider:
 
     store = store_for_home(home)
     status = chatgpt_status(store)
+    if status.state is ChatGPTSignIn.INFERENCE_NOT_WIRED:
+        raise ChatGPTInferenceNotWiredError()
     if status.state is not ChatGPTSignIn.SIGNED_IN:
         raise ChatGPTAuthError(
             f"Not signed in to ChatGPT with plan usage ({status.state.value.replace('_', ' ')}). "
-            f"Run: {LOGIN_COMMAND}",
+            f"Run: {status.login_command}",
             code=status.state.value,
         )
     return ChatGPTCredentials(store, status.client_id).access_token

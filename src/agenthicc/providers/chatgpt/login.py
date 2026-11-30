@@ -160,7 +160,7 @@ class ChatGPTLogin:
     async def run(self, *, new_account: bool, background_consent: bool) -> LoginResult:
         """Sign in; *new_account* registers a new client instead of reauthorizing."""
         host_id = self._store.host_id()
-        saved = None if new_account else self._store.load_active()
+        saved = None if new_account else self._saved_account()
         client_id = saved.client_id if saved is not None else oauth.DYNAMIC_CLIENT_ID
         hint = saved.id_token if saved is not None else ""
         try:
@@ -179,6 +179,25 @@ class ChatGPTLogin:
                 background_consent=background_consent,
                 may_restart=False,
             )
+
+    def _saved_account(self) -> ChatGPTRecord | None:
+        """The SIWC account to reauthorize: the active one, else any other on this machine.
+
+        A device-code account (Codex's client) is never reauthorized here: its client id
+        belongs to the other flow and has no loopback redirect. When it is the active
+        account, the machine's SIWC registration (if any) is used instead and this sign-in
+        makes it the active one again.
+        """
+        active = self._store.load_active()
+        if active is not None and not active.is_device_code:
+            return active
+        for client_id in self._store.client_ids():
+            if oauth.is_device_client(client_id):
+                continue
+            other = self._store.load(client_id)
+            if other is not None:
+                return other
+        return None
 
     async def _attempt(
         self,

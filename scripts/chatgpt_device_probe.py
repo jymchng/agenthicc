@@ -35,6 +35,10 @@ Steps (each is reported with its HTTP status and OpenAI's own error code, if any
    ``https://chatgpt.com/backend-api/codex`` (the route Codex uses, with the
    ``chatgpt-account-id`` header from the ID token's ``https://api.openai.com/auth`` claim).
 
+Steps 1 to 3 are agenthicc's own device-code sign-in
+(``agenthicc.providers.chatgpt.device``, used by ``agenthicc provider login chatgpt
+--device-code``); this script imports them rather than carrying a copy, and adds only step 4.
+
 The refresh grant is deliberately **not** exercised: refresh tokens rotate, this script does
 not persist them, and spending one would only cost you a sign-in.
 """
@@ -43,44 +47,39 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 import json
 import re
 import sys
-import time
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import httpx
 
+from agenthicc.providers.chatgpt import oauth
+from agenthicc.providers.chatgpt.device import (
+    account_id_of,
+    complete_device_login,
+    request_device_code,
+)
+from agenthicc.providers.chatgpt.errors import ChatGPTAuthError
+
 __all__ = [
     "CODEX_CLIENT_ID",
-    "DeviceCode",
     "ProbeResult",
-    "account_id_of",
     "build_report",
-    "complete_device_login",
-    "request_device_code",
+    "probe_routes",
     "redact",
 ]
 
-ISSUER: Final = "https://auth.openai.com"
-#: Codex's public OAuth client id (``codex-rs/login/src/auth/manager.rs``, ``CLIENT_ID``).
-CODEX_CLIENT_ID: Final = "app_EMoamEEZ73f0CkXaXp7hrann"
+CODEX_CLIENT_ID: Final = oauth.CODEX_CLIENT_ID
 PUBLIC_API_BASE: Final = "https://api.openai.com/v1"
 CODEX_BASE: Final = "https://chatgpt.com/backend-api/codex"
-#: How long Codex waits for the approval (``poll_for_token``: ``15 * 60`` seconds).
-MAX_WAIT_S: Final = 15 * 60.0
 _REQUEST_TIMEOUT_S: Final = 60.0
-_AUTH_CLAIM: Final = "https://api.openai.com/auth"
 
 _JWT = re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}")
 _BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{12,}")
-
-Sleeper = Callable[[float], Awaitable[None]]
-Clock = Callable[[], float]
 
 
 def redact(value: str, *secrets: str) -> str:
@@ -90,16 +89,6 @@ def redact(value: str, *secrets: str) -> str:
         if secret:
             cleaned = cleaned.replace(secret, "[redacted]")
     return cleaned
-
-
-@dataclass(frozen=True, slots=True)
-class DeviceCode:
-    """What OpenAI returns for a new device sign-in (Codex's ``UserCodeResp``)."""
-
-    device_auth_id: str = field(repr=False)
-    user_code: str
-    interval_s: float
-    verification_url: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,24 +104,6 @@ class ProbeResult:
     @property
     def ok(self) -> bool:
         return 200 <= self.status < 300
-
-
-class DeviceLoginError(RuntimeError):
-    """The device sign-in could not be completed; the message is one bounded line."""
-
-
-def _parse_interval(value: object) -> float:
-    """Codex deserializes ``interval`` from a *string*; accept a number too."""
-    if isinstance(value, bool):
-        return 5.0
-    if isinstance(value, (int, float)):
-        return max(float(value), 1.0)
-    if isinstance(value, str):
-        try:
-            return max(float(value.strip()), 1.0)
-        except ValueError:
-            return 5.0
-    return 5.0
 
 
 def _error_fields(body: object) -> tuple[str, str, str]:
@@ -161,121 +132,6 @@ def _json_or_empty(response: httpx.Response) -> object:
         return response.json()
     except ValueError:
         return {}
-
-
-async def request_device_code(
-    client: httpx.AsyncClient, *, issuer: str = ISSUER, client_id: str = CODEX_CLIENT_ID
-) -> DeviceCode:
-    """Step 1: ask for a user code (Codex's ``request_user_code``)."""
-    base = issuer.rstrip("/")
-    response = await client.post(
-        f"{base}/api/accounts/deviceauth/usercode", json={"client_id": client_id}
-    )
-    if response.status_code == 404:
-        raise DeviceLoginError("Device-code sign-in is not enabled for this client (HTTP 404).")
-    if not response.is_success:
-        code, _, message = _error_fields(_json_or_empty(response))
-        raise DeviceLoginError(
-            redact(
-                f"The device-code request failed (HTTP {response.status_code} {code} {message})."
-            )
-        )
-    body = _json_or_empty(response)
-    if not isinstance(body, Mapping):
-        raise DeviceLoginError("The device-code response was not a JSON object.")
-    device_auth_id = body.get("device_auth_id")
-    user_code = body.get("user_code") or body.get("usercode")
-    if not isinstance(device_auth_id, str) or not isinstance(user_code, str):
-        raise DeviceLoginError("The device-code response had no device id or user code.")
-    return DeviceCode(
-        device_auth_id=device_auth_id,
-        user_code=user_code,
-        interval_s=_parse_interval(body.get("interval")),
-        verification_url=f"{base}/codex/device",
-    )
-
-
-async def complete_device_login(
-    client: httpx.AsyncClient,
-    device: DeviceCode,
-    *,
-    issuer: str = ISSUER,
-    client_id: str = CODEX_CLIENT_ID,
-    sleep: Sleeper = asyncio.sleep,
-    clock: Clock = time.monotonic,
-    max_wait_s: float = MAX_WAIT_S,
-) -> dict[str, str]:
-    """Steps 2 and 3: wait for the approval, then exchange the code for tokens.
-
-    Returns ``{"access_token", "refresh_token", "id_token"}``. Polling treats 403 and 404 as
-    "not approved yet" (Codex's ``poll_for_token``); any other failure ends the sign-in.
-    """
-    base = issuer.rstrip("/")
-    started = clock()
-    while True:
-        response = await client.post(
-            f"{base}/api/accounts/deviceauth/token",
-            json={"device_auth_id": device.device_auth_id, "user_code": device.user_code},
-        )
-        if response.is_success:
-            polled = _json_or_empty(response)
-            break
-        if response.status_code not in (403, 404):
-            raise DeviceLoginError(f"Device-code approval failed (HTTP {response.status_code}).")
-        remaining = max_wait_s - (clock() - started)
-        if remaining <= 0:
-            raise DeviceLoginError("The device code expired before it was approved.")
-        await sleep(min(device.interval_s, remaining))
-    if not isinstance(polled, Mapping):
-        raise DeviceLoginError("The approval response was not a JSON object.")
-    try:
-        authorization_code = str(polled["authorization_code"])
-        code_verifier = str(polled["code_verifier"])
-    except KeyError as exc:
-        raise DeviceLoginError("The approval response lacked the authorization code.") from exc
-    exchanged = await client.post(
-        f"{base}/oauth/token",
-        data={
-            "grant_type": "authorization_code",
-            "code": authorization_code,
-            "redirect_uri": f"{base}/deviceauth/callback",
-            "client_id": client_id,
-            "code_verifier": code_verifier,
-        },
-    )
-    body = _json_or_empty(exchanged)
-    if not exchanged.is_success or not isinstance(body, Mapping):
-        code, _, message = _error_fields(body)
-        raise DeviceLoginError(
-            redact(f"The code exchange failed (HTTP {exchanged.status_code} {code} {message}).")
-        )
-    tokens = {name: body.get(name) for name in ("access_token", "refresh_token", "id_token")}
-    if not all(isinstance(value, str) and value for value in tokens.values()):
-        raise DeviceLoginError("The token response lacked an access, refresh or ID token.")
-    return {name: str(value) for name, value in tokens.items()}
-
-
-def _jwt_claims(token: str) -> dict[str, object]:
-    """The payload of *token*, **unverified**. Only used to read a routing header here."""
-    parts = token.split(".")
-    if len(parts) != 3:
-        return {}
-    padded = parts[1] + "=" * (-len(parts[1]) % 4)
-    try:
-        decoded = json.loads(base64.urlsafe_b64decode(padded))
-    except (ValueError, json.JSONDecodeError):
-        return {}
-    return decoded if isinstance(decoded, dict) else {}
-
-
-def account_id_of(id_token: str) -> str:
-    """``chatgpt_account_id`` from the ID token's ``https://api.openai.com/auth`` claim."""
-    claim = _jwt_claims(id_token).get(_AUTH_CLAIM)
-    if isinstance(claim, Mapping):
-        value = claim.get("chatgpt_account_id")
-        if isinstance(value, str):
-            return value
-    return ""
 
 
 def _probe_body(model: str) -> dict[str, object]:
@@ -361,7 +217,7 @@ async def probe_routes(
         if not chosen and slugs:
             chosen = slugs[0]
     if not chosen:
-        raise DeviceLoginError("No model was listed; pass --model <slug>.")
+        raise ChatGPTAuthError("No model was listed; pass --model <slug>.")
     for base, headers in ((PUBLIC_API_BASE, bearer), (CODEX_BASE, codex_headers)):
         results.append(await _stream_once(client, f"{base}/responses", headers, chosen))
     if not account:
@@ -415,8 +271,9 @@ async def run(arguments: argparse.Namespace, *, client: httpx.AsyncClient | None
     owned = client is None
     http = client or httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S, follow_redirects=False)
     tokens: dict[str, str] = {}
+    endpoints = oauth.default_endpoints()
     try:
-        device = await request_device_code(http)
+        device = await request_device_code(http, endpoints)
         print(f"\n1. On any device with a browser, open:  {device.verification_url}")
         print(
             f"2. Enter this one-time code:            {device.user_code}   (expires in 15 minutes)"
@@ -425,10 +282,15 @@ async def run(arguments: argparse.Namespace, *, client: httpx.AsyncClient | None
             "   Continue only if you started this sign-in. If anyone else gave you the code, stop.\n"
         )
         sys.stdout.flush()
-        tokens = await complete_device_login(http, device)
+        issued = await complete_device_login(http, device, endpoints)
+        tokens = {
+            "access_token": issued.access_token,
+            "refresh_token": issued.refresh_token,
+            "id_token": issued.id_token,
+        }
         print("Signed in. Testing the two inference routes with one small request each...\n")
         results, model = await probe_routes(http, tokens, arguments.model)
-    except DeviceLoginError as exc:
+    except ChatGPTAuthError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:

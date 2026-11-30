@@ -1,4 +1,9 @@
-"""The Codex device-code probe script, against scripted answers (no network, no account)."""
+"""The Codex device-code probe script, against scripted answers (no network, no account).
+
+Steps 1 to 3 (the device-code protocol) live in ``agenthicc.providers.chatgpt.device`` and are
+tested in ``test_chatgpt_device.py``; this file covers what the script adds: the two-route probe,
+the redacted report and the run.
+"""
 
 from __future__ import annotations
 
@@ -9,13 +14,11 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "chatgpt_device_probe.py"
-ACCESS = "access-token-value-0123456789"
 REFRESH = "refresh-token-value-0123456789"
 
 
@@ -39,109 +42,11 @@ def _jwt(payload: dict[str, object]) -> str:
 
 
 ID_TOKEN = _jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-123"}})
+ACCESS = _jwt({"exp": 4_102_444_800, "jti": "access-token-value-0123456789"})
 
 
 def _client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-
-async def _no_sleep(_: float) -> None:
-    return None
-
-
-async def test_device_code_request_matches_codex_and_accepts_a_string_interval() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(
-            200, json={"device_auth_id": "dev-1", "usercode": "ABCD-EFGH", "interval": "7"}
-        )
-
-    async with _client(handler) as client:
-        device = await probe.request_device_code(client)
-    assert str(seen[0].url) == "https://auth.openai.com/api/accounts/deviceauth/usercode"
-    assert json.loads(seen[0].content) == {"client_id": probe.CODEX_CLIENT_ID}
-    assert device.user_code == "ABCD-EFGH"
-    assert device.interval_s == 7.0
-    assert device.verification_url == "https://auth.openai.com/codex/device"
-    assert "dev-1" not in repr(device)
-
-
-async def test_a_404_on_the_usercode_endpoint_says_device_login_is_not_enabled() -> None:
-    async with _client(lambda _: httpx.Response(404)) as client:
-        with pytest.raises(probe.DeviceLoginError, match="not enabled"):
-            await probe.request_device_code(client)
-
-
-async def test_polling_waits_on_403_and_404_then_exchanges_the_code() -> None:
-    polls = 0
-    exchange: dict[str, list[str]] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal polls
-        path = request.url.path
-        if path.endswith("/deviceauth/token"):
-            polls += 1
-            assert json.loads(request.content) == {"device_auth_id": "dev-1", "user_code": "CODE"}
-            if polls == 1:
-                return httpx.Response(403)
-            if polls == 2:
-                return httpx.Response(404)
-            return httpx.Response(
-                200,
-                json={
-                    "authorization_code": "auth-code",
-                    "code_challenge": "c",
-                    "code_verifier": "ver",
-                },
-            )
-        assert path == "/oauth/token"
-        exchange.update(parse_qs(request.content.decode()))
-        return httpx.Response(
-            200, json={"access_token": ACCESS, "refresh_token": REFRESH, "id_token": ID_TOKEN}
-        )
-
-    device = probe.DeviceCode("dev-1", "CODE", 5.0, "https://auth.openai.com/codex/device")
-    async with _client(handler) as client:
-        tokens = await probe.complete_device_login(client, device, sleep=_no_sleep)
-    assert polls == 3
-    assert tokens == {"access_token": ACCESS, "refresh_token": REFRESH, "id_token": ID_TOKEN}
-    assert exchange == {
-        "grant_type": ["authorization_code"],
-        "code": ["auth-code"],
-        "redirect_uri": ["https://auth.openai.com/deviceauth/callback"],
-        "client_id": [probe.CODEX_CLIENT_ID],
-        "code_verifier": ["ver"],
-    }
-
-
-async def test_polling_gives_up_after_the_deadline() -> None:
-    now = [0.0]
-
-    async def sleep(seconds: float) -> None:
-        now[0] += seconds
-
-    device = probe.DeviceCode("dev-1", "CODE", 60.0, "https://auth.openai.com/codex/device")
-    async with _client(lambda _: httpx.Response(403)) as client:
-        with pytest.raises(probe.DeviceLoginError, match="expired"):
-            await probe.complete_device_login(
-                client, device, sleep=sleep, clock=lambda: now[0], max_wait_s=120.0
-            )
-    assert now[0] == 120.0
-
-
-async def test_a_polling_error_other_than_pending_ends_the_sign_in() -> None:
-    device = probe.DeviceCode("dev-1", "CODE", 5.0, "https://auth.openai.com/codex/device")
-    async with _client(lambda _: httpx.Response(500)) as client:
-        with pytest.raises(probe.DeviceLoginError, match="HTTP 500"):
-            await probe.complete_device_login(client, device, sleep=_no_sleep)
-
-
-def test_the_account_id_comes_from_the_id_token_claim() -> None:
-    assert probe.account_id_of(ID_TOKEN) == "acct-123"
-    assert probe.account_id_of("not-a-jwt") == ""
-    assert probe.account_id_of(_jwt({"sub": "x"})) == ""
 
 
 async def test_both_routes_are_tried_and_the_codex_one_carries_the_account_header() -> None:
