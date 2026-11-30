@@ -8,10 +8,6 @@ registry read (names, order, per-phase prompts, the write-capable mode override,
 and the validate → generate rejection edge).  Execution itself is driven by
 :class:`~agenthicc.workflows.create_workflow.runner.CreateWorkflowRunner`, whose
 state machine follows exactly this graph.
-
-Each phase's ``system_prompt_override`` is the same string the runner sends to
-the model: both read :data:`~agenthicc.workflows.create_workflow.prompts.PHASE_PROMPTS`,
-so this module holds no prompt text of its own (PRD-273).
 """
 
 from __future__ import annotations
@@ -26,7 +22,6 @@ if TYPE_CHECKING:
     from agenthicc.workflows.config import WorkflowConfig
     from agenthicc.workflows.create_workflow.runner import CreateWorkflowRunner
 
-from agenthicc.workflows.create_workflow.prompts import PHASE_PROMPTS
 from agenthicc.workflows.plugin import PhaseSpec, WorkflowInvocation, WorkflowParams, WorkflowPlugin
 
 #: TOML keys accepted under ``[workflows.create_workflow]``.
@@ -98,7 +93,41 @@ class CreateWorkflow(WorkflowPlugin):
             max_iterations=20,
             require_plan_finalization=True,
             mode_override=None,
-            system_prompt_override=PHASE_PROMPTS["design"],
+            system_prompt_override=(
+                "You are in the DESIGN phase of create_workflow. Design the new workflow — "
+                "its lower_snake_case name, its phases, the transition graph, AND its own "
+                "state-machine runner (state enum, context dataclass, one method per state, "
+                "the transition tool ending each phase) — without writing any files. "
+                "For every transition, specify its fixed outcome and use exactly one required "
+                "provider-facing argument, summary: str. The selected tool represents the "
+                "outcome; transition tools only record that bounded summary and signal the "
+                "runner. They never inspect or verify work. Put required verification in a "
+                "separate phase or explicit runner-owned gate. "
+                "Inspect the authoring API with describe_phasespec(), "
+                "list_tool_capabilities(), list_agent_roles(), "
+                "describe_cloakbrowser_tools(), describe_playwright_tools(), "
+                "describe_runner_pattern(), describe_transition_tool_pattern(), "
+                "describe_prompt_cache_contract(), show_workflow_template(), "
+                "validate_workflow_cache_contract(path), and show_example_workflow(). "
+                "Record the design with finalize_design(design, workflow_name). If the "
+                "request is not about creating a new workflow, call "
+                "exit_create_workflow(suggestion) instead. Only a successful call to "
+                "finalize_design() or "
+                "exit_create_workflow() changes phase; prose never advances it. Keep "
+                "immutable workflow policy in a literal CACHE_CONTRACT and put phase "
+                "state, artifacts, questions, answers, and summaries in dynamic context. "
+                "The runner must inherit WorkflowConfig.workspace_scope and "
+                "WorkflowConfig.workspace_access unchanged; never create a second "
+                "workspace policy or bypass it with raw filesystem calls. "
+                "The generated runner must use ask_user for material ambiguity. If it "
+                "returns timed_out=true, make a safest best-effort decision, record the "
+                "assumption, and do not pretend the user answered; timeout is not a "
+                "phase transition and generated runners must not implement their own "
+                "question timers. The complete read-only self-inspection surface is "
+                "list_agenthicc_docs(), read_agenthicc_doc(), search_agenthicc_docs(), "
+                "inspect_agenthicc_source(), and search_agenthicc_source(); use these "
+                "exploratory tools when live source or documentation is required."
+            ),
         ),
         PhaseSpec(
             name="generate",
@@ -108,7 +137,41 @@ class CreateWorkflow(WorkflowPlugin):
             max_iterations=20,
             require_explicit_completion=True,
             mode_override=None,
-            system_prompt_override=PHASE_PROMPTS["generate"],
+            system_prompt_override=(
+                "You are in the GENERATION phase of create_workflow. You already designed "
+                "the workflow — do NOT re-design. Write the complete WorkflowPlugin package "
+                "to .agenthicc/workflows/<name>/ with the write tools. The directory must "
+                "contain runner.py (the plugin entry point), __init__.py when useful for "
+                "re-exports, and workflow-specific tools/helpers in sibling files such as "
+                "tools.py. Put the module docstring, imports, plugin class, every approved "
+                "PhaseSpec, and the approved state-machine runner in runner.py — state enum, context dataclass, one "
+                "async method per state, the while/match driver in run(), resume(), the "
+                "phase tool factories, and build_runner() returning it. No stubs or TODOs. "
+                "Declare a literal CACHE_CONTRACT containing stable workflow policy, pass "
+                "it as stable_system_prompt to CodePlanRunner.run_phase(), keep phase state "
+                "and artifacts dynamic, and use ask_user whenever requirements are missing "
+                "or ambiguous rather than guessing. Inherit the parent session's "
+                "WorkflowConfig.workspace_scope and workspace_access for every phase, "
+                "custom tool, mention, Git, and command cwd; never construct a second "
+                "allow-list or unrestricted sandbox. For every phase tool factory, import "
+                "tool_control from agenthicc.tools.capabilities and use bare @tool_control "
+                "above @tool(); never import it from lauren_ai._tools or write "
+                "@tool_control(). "
+                "When defining phase tool factories, every phase-transition tool must have "
+                "exactly one required provider-facing parameter, summary: str. Use one tool "
+                "per fixed outcome/branch; never accept decision, next_phase, paths, indexes, "
+                "artifacts, details, or other values as transition arguments. Import and call "
+                "agenthicc.workflows.phase_transition.record_phase_transition(event, data, "
+                "outcome=<fixed literal>, summary=summary) as the wrapper's only operation. "
+                "The helper only records the fixed outcome and trimmed, non-empty summary "
+                "bounded to 4,000 characters, then signals the event. Do not inspect or "
+                "verify work in a transition tool. Required verification belongs in a "
+                "separate phase or explicit runner-owned gate. "
+                "When the directory and all of its files are fully written, call "
+                "mark_generation_complete(summary, path). "
+                "Only a successful mark_generation_complete() call changes phase; prose "
+                "such as 'done' never advances it."
+            ),
         ),
         PhaseSpec(
             name="validate",
@@ -119,7 +182,15 @@ class CreateWorkflow(WorkflowPlugin):
             max_iterations=20,
             require_explicit_review=True,
             mode_override=None,
-            system_prompt_override=PHASE_PROMPTS["validate"],
+            system_prompt_override=(
+                "You are in the VALIDATION phase of create_workflow. The generated package "
+                "has already been imported and checked; read that report first. Call "
+                "reject_workflow(reason) if it lists any error or the file does not match the "
+                "recorded design, otherwise call approve_workflow(summary). You MUST call "
+                "exactly one of these two tools. Only a successful call to "
+                "approve_workflow() or reject_workflow() changes phase; prose never "
+                "advances it."
+            ),
         ),
         PhaseSpec(
             name="summarize",
@@ -127,7 +198,11 @@ class CreateWorkflow(WorkflowPlugin):
             max_turns=4,
             output_schema="free_text",
             mode_override=None,
-            system_prompt_override=PHASE_PROMPTS["summarize"],
+            system_prompt_override=(
+                "You are in the SUMMARY phase of create_workflow. Report the candidate's "
+                "name, package path, phases, and validation outcome. The session reports "
+                "the publication outcome after this turn."
+            ),
         ),
     ]
 

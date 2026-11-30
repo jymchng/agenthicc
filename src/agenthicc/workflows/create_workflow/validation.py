@@ -11,13 +11,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from agenthicc.workflows.create_workflow.plan import conformance_findings
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from agenthicc.workflows.create_workflow.layout import LayoutFinding
-    from agenthicc.workflows.create_workflow.plan import PhasePlan
     from agenthicc.workflows.plugin import WorkflowPlugin
 
 log = logging.getLogger(__name__)
@@ -73,7 +69,7 @@ _INTEGRATION_UNAVAILABLE_STATES: frozenset[str] = frozenset(
 _INTEGRATION_NOT_PROBED_STATES: frozenset[str] = frozenset({"not_probed", "unknown", "unprobed"})
 
 
-def _check_browser_tool_names(source: str, warnings: list[str]) -> None:
+def _check_browser_tool_names(source: str, errors: list[str]) -> None:
     """Reject unknown browser-tool references without restricting imported names."""
     try:
         tree = ast.parse(source)
@@ -94,7 +90,7 @@ def _check_browser_tool_names(source: str, warnings: list[str]) -> None:
             and (node.id.startswith("cloakbrowser_") or node.id.startswith("playwright_"))
         ):
             if node.id not in _KNOWN_BROWSER_TOOLS:
-                warnings.append(
+                errors.append(
                     f"Unknown browser tool {node.id!r}; use the session-provided canonical "
                     "browser_* tool names documented by the browser inspection tools."
                 )
@@ -103,13 +99,13 @@ def _check_browser_tool_names(source: str, warnings: list[str]) -> None:
             if (
                 value.startswith("cloakbrowser_") or value.startswith("playwright_")
             ) and value not in _KNOWN_BROWSER_TOOLS:
-                warnings.append(
+                errors.append(
                     f"Unknown browser tool {value!r}; use the session-provided canonical "
                     "browser_* tool names documented by the browser inspection tools."
                 )
 
 
-def _check_direct_instruction_reads(source: str, warnings: list[str]) -> None:
+def _check_direct_instruction_reads(source: str, errors: list[str]) -> None:
     """Reject generated workflows that create a second AGENTS.md reader."""
     try:
         tree = ast.parse(source)
@@ -150,7 +146,7 @@ def _check_direct_instruction_reads(source: str, warnings: list[str]) -> None:
         else:
             values = []
         if any("AGENTS" in literal_text(value).upper() for value in values):
-            warnings.append(
+            errors.append(
                 "generated workflows must use the framework-provided instruction context; "
                 "do not read AGENTS.md directly or create a second instruction loader."
             )
@@ -161,20 +157,11 @@ class ValidationReport:
     """Outcome of deterministically validating one generated workflow package.
 
     :param path: The resolved path that was validated (empty when unresolvable).
-    :param ok: True only when :attr:`errors` is empty. A package with warnings
-        is still ``ok``: validation advises (PRD-276).
-    :param errors: The unloadable findings only: the package cannot be loaded
-        (no ``runner.py``, a syntax error, a symlink or a path outside the
-        project, an import that raises, no plugin or the wrong name, a smoke
-        run that cannot construct the runner, a custom runner with no working
-        checkpoint codec). The package is not published.
-    :param warnings: Every other finding, ordered by check. Layout findings
-        (PRD-271) are last, each prefixed ``layout:``.
+    :param ok: True only when :attr:`errors` is empty.
+    :param errors: Blocking problems; the workflow cannot be accepted.
+    :param warnings: Non-blocking observations worth reporting to the agent.
     :param plugin_names: ``WorkflowPlugin.name`` of every plugin found in the file.
     :param phase_names: Phase names of the first matching plugin, in order.
-    :param categories: One status per check group: ``pass``, ``warning`` or,
-        for an unloadable package only, ``fail``. ``result`` is ``pass`` (no
-        findings), ``warning`` or ``fail``.
     """
 
     path: str
@@ -189,18 +176,11 @@ class ValidationReport:
     skipped_checks: tuple[str, ...] = ()
     validation: Literal["passed", "static_only"] = "passed"
 
-    @property
-    def result(self) -> Literal["PASS", "WARNING", "FAIL"]:
-        """``FAIL`` when unloadable, ``WARNING`` when only advice, else ``PASS``."""
-        if not self.ok:
-            return "FAIL"
-        return "WARNING" if self.warnings else "PASS"
-
     def render(self) -> str:
         """Render the report as the text block shown to the validating agent."""
         lines: list[str] = ["[DETERMINISTIC VALIDATION REPORT]"]
         lines.append(f"file: {self.path or '(unresolved)'}")
-        lines.append(f"result: {self.result}")
+        lines.append(f"result: {'PASS' if self.ok else 'FAIL'}")
         if self.plugin_names:
             lines.append(f"workflows found: {', '.join(self.plugin_names)}")
         if self.phase_names:
@@ -213,16 +193,11 @@ class ValidationReport:
             )
         if self.errors:
             lines.append("")
-            lines.append(
-                f"unloadable ({len(self.errors)}) — the package cannot be loaded and "
-                "is not published until these are fixed:"
-            )
+            lines.append(f"errors ({len(self.errors)}) — these MUST be fixed:")
             lines.extend(f"  {i}. {err}" for i, err in enumerate(self.errors, 1))
         if self.warnings:
             lines.append("")
-            lines.append(
-                f"warnings ({len(self.warnings)}) — advice; the package can still be approved:"
-            )
+            lines.append(f"warnings ({len(self.warnings)}):")
             lines.extend(f"  {i}. {warn}" for i, warn in enumerate(self.warnings, 1))
         if self.skipped_checks:
             lines.append("")
@@ -235,7 +210,7 @@ class ValidationReport:
         if self.ok and not self.warnings:
             lines.append("")
             lines.append(
-                "The workflow imports cleanly and no check reported a finding."
+                "The workflow imports cleanly and its phase graph is consistent."
                 if self.validation == "passed"
                 else "The workflow passed static validation."
             )
@@ -313,6 +288,7 @@ def _import_plugins(
 
 def _check_phases(
     plugin: type[WorkflowPlugin],
+    errors: list[str],
     warnings: list[str],
 ) -> tuple[str, ...]:
     """Validate ``plugin.phases`` structurally; return the ordered phase names."""
@@ -320,7 +296,7 @@ def _check_phases(
 
     phases = plugin.phases
     if not isinstance(phases, list):
-        warnings.append(f"{plugin.__name__}.phases must be a list of PhaseSpec objects.")
+        errors.append(f"{plugin.__name__}.phases must be a list of PhaseSpec objects.")
         return ()
 
     if not phases:
@@ -333,26 +309,24 @@ def _check_phases(
                 "but the TUI phase counter will show 0 phases."
             )
         )
-        warnings.append(message)
+        (warnings if overrides_runner else errors).append(message)
         return ()
 
     names: list[str] = []
     for index, phase in enumerate(phases):
         label = f"{plugin.__name__}.phases[{index}]"
         if not isinstance(phase, PhaseSpec):
-            warnings.append(f"{label} is {type(phase).__name__}, not a PhaseSpec.")
+            errors.append(f"{label} is {type(phase).__name__}, not a PhaseSpec.")
             continue
         if not phase.name.strip():
-            warnings.append(f"{label} has an empty name; every phase needs a unique name.")
+            errors.append(f"{label} has an empty name; every phase needs a unique name.")
             continue
         if phase.name in names:
-            warnings.append(f"{label} repeats the phase name {phase.name!r}; names must be unique.")
+            errors.append(f"{label} repeats the phase name {phase.name!r}; names must be unique.")
             continue
         names.append(phase.name)
         if phase.max_turns <= 0:
-            warnings.append(
-                f"{label} ({phase.name}) has max_turns={phase.max_turns}; must be >= 1."
-            )
+            errors.append(f"{label} ({phase.name}) has max_turns={phase.max_turns}; must be >= 1.")
         if phase.output_schema is not None and phase.output_schema not in _KNOWN_OUTPUT_SCHEMAS:
             warnings.append(
                 f"{label} ({phase.name}) has output_schema={phase.output_schema!r}; "
@@ -376,7 +350,7 @@ def _check_phases(
         for field_name in ("next", "on_reject", "on_error"):
             target = getattr(phase, field_name)
             if target is not None and target not in known:
-                warnings.append(
+                errors.append(
                     f"{plugin.__name__} phase {phase.name!r} sets {field_name}={target!r}, "
                     f"which is not one of its phases ({sorted(known)})."
                 )
@@ -403,7 +377,7 @@ def _check_phases(
 
 def _check_phase_capabilities(
     plugin: type[WorkflowPlugin],
-    warnings: list[str],
+    errors: list[str],
 ) -> None:
     """Validate capability allowlists against the live capability taxonomy."""
     from agenthicc.tools.capabilities import ToolCapability
@@ -418,7 +392,7 @@ def _check_phase_capabilities(
             if raw is None:
                 continue
             if not isinstance(raw, (set, frozenset)):
-                warnings.append(
+                errors.append(
                     f"phase {phase.name!r} {field_name} must be a set of ToolCapability values."
                 )
                 continue
@@ -430,7 +404,7 @@ def _check_phase_capabilities(
                 )
             )
             if unknown:
-                warnings.append(
+                errors.append(
                     f"phase {phase.name!r} {field_name} contains unknown capability values: "
                     f"{unknown}. Use the live ToolCapability taxonomy."
                 )
@@ -483,10 +457,6 @@ def _check_checkpoint_contract(
     state is persisted and restored. This check makes generated workflows
     checkpoint-aware by construction instead of allowing them to discover the
     limitation only after a user presses Esc.
-
-    A missing codec is unloadable, not advice (PRD-276, PRD-279): the workflow
-    cannot be resumed after any interruption. The smoke run checks the pair
-    round-trips a real context.
     """
     if not _has_custom_runner(plugin):
         return
@@ -510,7 +480,9 @@ def _check_checkpoint_contract(
 def _check_checkpoint_topology_contract(
     plugin: type[WorkflowPlugin],
     source: str,
-    warnings: list[str],
+    errors: list[str],
+    *,
+    strict: bool,
 ) -> None:
     """Validate the phase-coordinate contract for generated workflows.
 
@@ -519,6 +491,8 @@ def _check_checkpoint_topology_contract(
     persisted context; otherwise a numeric checkpoint cursor has no stable
     meaning after a restart.
     """
+    if not strict:
+        return
     from agenthicc.workflows.checkpoint import (
         CheckpointValidationError,
         resolve_workflow_checkpoint_topology,
@@ -541,13 +515,13 @@ def _check_checkpoint_topology_contract(
         )
     except (CheckpointValidationError, TypeError, ValueError) as exc:
         if not resolver_overridden:
-            warnings.append(
+            errors.append(
                 "generated workflows with a dynamic or unresolvable phase topology must "
                 "override resolve_checkpoint_topology(context_payload) and derive the active "
                 f"phase order from persisted context ({type(exc).__name__}: {exc})."
             )
         else:
-            warnings.append(
+            errors.append(
                 "resolve_checkpoint_topology(context_payload) must resolve a safe active graph "
                 f"from checkpoint data ({type(exc).__name__}: {exc})."
             )
@@ -559,12 +533,12 @@ def _check_checkpoint_topology_contract(
     }
     unknown = sorted(set(topology.phase_names).difference(declared_names))
     if unknown:
-        warnings.append(
+        errors.append(
             "resolve_checkpoint_topology() returned phases not declared by the plugin: "
             f"{unknown}. The active topology must be an ordered view of the canonical plan."
         )
     if appears_dynamic and not resolver_overridden:
-        warnings.append(
+        errors.append(
             "this workflow appears to select or skip phases dynamically but inherits the "
             "fixed-list checkpoint resolver; implement resolve_checkpoint_topology() and "
             "persist the selector/plan version in the typed context."
@@ -618,15 +592,15 @@ def _check_runner(
     for runner in runners:
         for method in ("run", "resume"):
             if not callable(getattr(runner, method, None)):
-                warnings.append(f"{runner.__name__} does not implement {method}().")
+                errors.append(f"{runner.__name__} does not implement {method}().")
         if getattr(runner, "__abstractmethods__", frozenset()):
             missing = ", ".join(sorted(runner.__abstractmethods__))
-            warnings.append(f"{runner.__name__} is abstract — {missing} still needs implementing.")
+            errors.append(f"{runner.__name__} is abstract — {missing} still needs implementing.")
 
     _check_checkpoint_contract(plugin, errors)
 
 
-def _check_resume_does_not_restart(source: str, warnings: list[str]) -> None:
+def _check_resume_does_not_restart(source: str, errors: list[str]) -> None:
     """Reject a generated resume method that calls the fresh-run entry point.
 
     This is deliberately an AST check rather than a substring search: comments,
@@ -651,28 +625,30 @@ def _check_resume_does_not_restart(source: str, warnings: list[str]) -> None:
                 and receiver.id == "self"
                 and child.func.attr == "run"
             ):
-                warnings.append(
+                errors.append(
                     f"{node.name}() must resume the restored typed context through its phase "
                     "dispatch loop; calling self.run() silently restarts the workflow at phase one."
                 )
                 break
 
 
-def _check_error_recovery_contract(source: str, warnings: list[str]) -> None:
+def _check_error_recovery_contract(source: str, errors: list[str], *, strict: bool) -> None:
     """Validate the generated runner's handoff to framework error recovery."""
+    if not strict:
+        return
     if "attach_context" not in source:
-        warnings.append(
+        errors.append(
             "custom workflow runners must attach their typed context to the workflow handle "
             "before the first provider/tool call so workflow errors can be checkpointed."
         )
     if 'mark_terminal("failed"' in source or "mark_terminal('failed'" in source:
-        warnings.append(
+        errors.append(
             "generated runners must not independently terminalize ordinary errors with "
             "mark_terminal('failed'); let the framework failure finalizer choose an "
             "error-paused checkpoint or diagnostic-only failure."
         )
     if 'save_checkpoint(reason="failed"' in source or "save_checkpoint(reason='failed'" in source:
-        warnings.append(
+        errors.append(
             "generated runners must not write terminal failed checkpoints for ordinary phase "
             "errors; the framework failure finalizer owns error persistence."
         )
@@ -703,7 +679,7 @@ def _check_error_recovery_contract(source: str, warnings: list[str]) -> None:
                     for item in ast.walk(handler)
                 )
                 if not has_raise and not calls_finalizer:
-                    warnings.append(
+                    errors.append(
                         f"{node.name}() must re-raise workflow exceptions (or call "
                         "finalize_failure()); silently returning from an exception handler "
                         "prevents the framework from creating an error checkpoint."
@@ -727,15 +703,17 @@ def _check_error_recovery_contract(source: str, warnings: list[str]) -> None:
             for item in node.keywords
         ):
             continue
-        warnings.append(
+        errors.append(
             "generated workflows must not pass recoverable=False for ordinary workflow "
             "exceptions; typed context and durable checkpoint capability determine resume."
         )
         break
 
 
-def _check_phase_lifecycle_contract(source: str, warnings: list[str]) -> None:
+def _check_phase_lifecycle_contract(source: str, errors: list[str], *, strict: bool) -> None:
     """Require the shared annotation/boundary contract for new custom runners."""
+    if not strict:
+        return
     required_markers = {
         "PhaseAnnotation": "a PhaseAnnotation built from the canonical phase plan",
         "publish_phase_annotation": "publish_phase_annotation() before every phase turn",
@@ -753,23 +731,23 @@ def _check_phase_lifecycle_contract(source: str, warnings: list[str]) -> None:
         description for marker, description in required_markers.items() if marker not in source
     ]
     if missing:
-        warnings.append(
+        errors.append(
             "custom workflow lifecycle contract is incomplete; missing "
             + ", ".join(missing)
             + ". Use describe_phase_lifecycle() and show_phase_lifecycle_template()."
         )
     if "update_workflow_phase" not in source and "publish_phase_annotation" not in source:
-        warnings.append(
+        errors.append(
             "custom workflow lifecycle must reach the AppState workflow-phase projection "
             "through publish_phase_annotation() or an equivalent direct call."
         )
     if "PhaseBoundaryError" not in source or "raise" not in source:
-        warnings.append(
+        errors.append(
             "custom workflow runners must propagate PhaseBoundaryError from a failed "
             "boundary checkpoint to the framework failure finalizer."
         )
     if "phase_index" not in source or "total_phases" not in source:
-        warnings.append(
+        errors.append(
             "phase annotations must derive phase_index and total_phases from the declared "
             "PhaseSpec plan; a hard-coded progress counter is not sufficient."
         )
@@ -898,6 +876,7 @@ def _integration_status(
 
 def _check_optional_integrations(
     plugin: type[WorkflowPlugin],
+    errors: list[str],
     warnings: list[str],
     *,
     available_integrations: Mapping[str, object] | None,
@@ -930,7 +909,7 @@ def _check_optional_integrations(
                     "playwright": "run `uv sync --extra playwright` and install its browser runtime",
                     "mcp": "configure and connect at least one MCP server",
                 }.get(integration, f"provide the '{integration}' integration")
-                warnings.append(
+                errors.append(
                     f"required integration {integration!r} is unavailable ({state}); {guidance}, "
                     "or declare an explicit integration_fallbacks entry."
                 )
@@ -956,20 +935,24 @@ def _check_optional_integrations(
     return evidence
 
 
-def _check_dynamic_stable_prompt_ast(source: str, warnings: list[str]) -> None:
+def _check_dynamic_stable_prompt_ast(source: str, errors: list[str]) -> None:
     """Reject changing expressions embedded in stable prompt constants."""
 
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return
-    from agenthicc.workflows.create_workflow.layout import STABLE_PROMPT_NAMES
-
+    stable_names = {
+        "CACHE_CONTRACT",
+        "STABLE_SYSTEM_PROMPT",
+        "STABLE_PROMPT",
+        "WORKFLOW_CACHE_PROMPT",
+    }
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
         names = {target.id for target in node.targets if isinstance(target, ast.Name)}
-        if not names.intersection(STABLE_PROMPT_NAMES):
+        if not names.intersection(stable_names):
             continue
         is_literal_strip = (
             isinstance(node.value, ast.Call)
@@ -982,9 +965,9 @@ def _check_dynamic_stable_prompt_ast(source: str, warnings: list[str]) -> None:
         if isinstance(node.value, (ast.JoinedStr, ast.BinOp)) or (
             isinstance(node.value, ast.Call) and not is_literal_strip
         ):
-            warnings.append(
+            errors.append(
                 "stable prompt constants must contain immutable literal policy only; "
-                f"{sorted(names.intersection(STABLE_PROMPT_NAMES))[0]} contains a dynamic expression. "
+                f"{sorted(names.intersection(stable_names))[0]} contains a dynamic expression. "
                 "Move phase state, artifacts, summaries, questions, and answers to dynamic context."
             )
 
@@ -997,7 +980,9 @@ def _ast_decorator_name(node: ast.expr) -> str:
 
 def _check_transition_tool_contract(
     source: str,
-    warnings: list[str],
+    errors: list[str],
+    *,
+    strict: bool,
 ) -> bool:
     """Validate generated phase-transition imports, schemas, and record-only bodies.
 
@@ -1005,12 +990,13 @@ def _check_transition_tool_contract(
     The one-call body contract leaves all phase work and verification to the
     ordinary phase tools or a separate runner-owned gate.
     """
-    start = len(warnings)
-    limit = 16
+    validation_errors = errors if strict else []
+    error_start = len(validation_errors)
+    error_limit = 16
 
-    def add_warning(message: str) -> None:
-        if len(warnings) - start < limit:
-            warnings.append(message)
+    def add_error(message: str) -> None:
+        if len(validation_errors) - error_start < error_limit:
+            validation_errors.append(message)
 
     try:
         tree = ast.parse(source)
@@ -1048,7 +1034,7 @@ def _check_transition_tool_contract(
             and all(default is None for default in node.args.kw_defaults)
         )
         if not valid_shape:
-            add_warning(
+            add_error(
                 f"transition tool {node.name} must have exactly one required provider-facing "
                 "parameter named summary annotated str (summary: str); remove all other "
                 "parameters and defaults."
@@ -1067,7 +1053,7 @@ def _check_transition_tool_contract(
             or not isinstance(body[0], ast.Return)
             or not isinstance(body[0].value, ast.Call)
         ):
-            add_warning(
+            add_error(
                 f"transition tool {node.name} must only return one direct "
                 "record_phase_transition(...) call; move work and verification out of it."
             )
@@ -1076,7 +1062,7 @@ def _check_transition_tool_contract(
         call = body[0].value
         helper_name = call.func.id if isinstance(call.func, ast.Name) else ""
         if not found_helper_import or helper_name not in helper_names:
-            add_warning(
+            add_error(
                 f"transition tool {node.name} must delegate to the supported "
                 "agenthicc.workflows.phase_transition.record_phase_transition helper."
             )
@@ -1100,7 +1086,7 @@ def _check_transition_tool_contract(
             or not isinstance(summary, ast.Name)
             or summary.id != "summary"
         ):
-            add_warning(
+            add_error(
                 f"transition tool {node.name} must pass its captured event and handoff data, "
                 "a fixed non-empty string outcome, and summary=summary to the helper; "
                 "do not pass verification callbacks or other values."
@@ -1118,7 +1104,7 @@ def _check_transition_tool_contract(
         saw_control_reference = True
         for index in control_indexes:
             if isinstance(node.decorator_list[index], ast.Call):
-                add_warning(
+                add_error(
                     f"{node.name} uses @tool_control() but tool_control is a bare decorator; "
                     "write @tool_control without parentheses."
                 )
@@ -1128,16 +1114,17 @@ def _check_transition_tool_contract(
             if name == "tool" or name in {"_tool", "lauren_tool"}
         ]
         if tool_indexes and min(control_indexes) > min(tool_indexes):
-            add_warning(
+            add_error(
                 f"{node.name} must place @tool_control above @tool() so CONTROL metadata "
                 "survives decoration."
             )
-        check_transition_body(node)
+        if strict:
+            check_transition_body(node)
 
     if saw_control_reference and not found_control_import:
-        add_warning("transition tools must import tool_control so handoffs are discoverable.")
-    if decorated_transition and not found_helper_import:
-        add_warning(
+        add_error("transition tools must import tool_control so handoffs are discoverable.")
+    if strict and decorated_transition and not found_helper_import:
+        add_error(
             "generated phase-transition tools must import record_phase_transition for the "
             "supported summary-only handoff contract."
         )
@@ -1147,7 +1134,9 @@ def _check_transition_tool_contract(
 def _check_prompt_cache_contract(
     sources: dict[Path, str],
     plugin: type[WorkflowPlugin],
-    warnings: list[str],
+    errors: list[str],
+    *,
+    strict: bool,
 ) -> str:
     """Validate the generated-workflow cache/questioning authoring contract."""
 
@@ -1169,75 +1158,82 @@ def _check_prompt_cache_contract(
     has_workspace_policy = "workspace_access" in source
     has_conversation_identity = "conversation_id" in source
 
-    contract_error_start = len(warnings)
-    _check_dynamic_stable_prompt_ast(source, warnings)
-    _check_direct_instruction_reads(source, warnings)
-    has_transition_decorator = _check_transition_tool_contract(source, warnings)
+    contract_error_start = len(errors)
+    _check_dynamic_stable_prompt_ast(source, errors)
+    _check_direct_instruction_reads(source, errors)
+    has_transition_decorator = _check_transition_tool_contract(
+        source,
+        errors,
+        strict=strict,
+    )
     if "insert(0" in source or "_messages.insert" in source:
-        warnings.append(
+        errors.append(
             "workflow code must not insert messages at the beginning of shared conversation "
             "history; append dynamic context through the supported runner API."
         )
     if "_run_agent_turn" in source and "build_workflow_prompt_contract" not in source:
-        warnings.append(
+        errors.append(
             "custom workflows must use CodePlanRunner.run_phase() or "
             "build_workflow_prompt_contract(); direct _run_agent_turn calls bypass the "
             "cache/checkpoint contract."
         )
     if "WorkspaceScope.create" in source or "WorkspaceAccessPolicy(" in source:
-        warnings.append(
+        errors.append(
             "generated custom workflows must inherit the parent WorkflowConfig workspace "
             "policy; do not construct a second WorkspaceScope or WorkspaceAccessPolicy."
         )
 
+    if not strict:
+        return "contract-native" if has_cache_contract and has_runner_helper else "legacy"
+
     if not has_cache_contract:
-        warnings.append(
+        errors.append(
             "generated custom workflows must declare a literal CACHE_CONTRACT stable system "
             "prompt. Include the user-questioning and cache-stability policy."
         )
     if not has_runner_helper:
-        warnings.append(
+        errors.append(
             "generated custom workflows must use CodePlanRunner.run_phase() or the shared "
             "build_workflow_prompt_contract() helper."
         )
     if not has_stable_argument:
-        warnings.append(
+        errors.append(
             "every generated custom workflow must pass CACHE_CONTRACT as "
             "stable_system_prompt=...; phase-specific instructions remain dynamic."
         )
     if not has_question_tool:
-        warnings.append(
+        errors.append(
             "generated workflows must use the existing ask_user/make_questions_tool contract "
             "for clarifying questions."
         )
     if not has_question_policy:
-        warnings.append(
+        errors.append(
             "CACHE_CONTRACT must instruct the workflow agent to ask clarifying questions "
             "for missing or ambiguous requirements and not guess."
         )
     if not has_question_timeout_policy:
-        warnings.append(
+        errors.append(
             "CACHE_CONTRACT must explain timed_out ask_user results, best-effort decisions, "
             "and explicit assumptions."
         )
     if not has_workspace_policy:
-        warnings.append(
+        errors.append(
             "generated custom workflows must document and inherit WorkflowConfig.workspace_access "
             "for every phase; use the standard run_phase() path instead of creating a second scope."
         )
     if not has_conversation_identity:
-        warnings.append(
+        errors.append(
             "generated custom workflows must preserve the parent session's conversation_id "
             "across every phase, retry, and resume; never create a second conversation."
         )
     if not has_transition_decorator:
-        warnings.append(
+        errors.append(
             "generated custom workflows must mark every phase handoff callable with the "
             "bare @tool_control decorator imported from agenthicc.tools.capabilities. "
             "Use describe_transition_tool_pattern() for the exact pattern."
         )
-    if len(warnings) > contract_error_start:
-        return "warning"
+    if len(errors) > contract_error_start:
+        return "invalid"
     return "contract-native"
 
 
@@ -1249,7 +1245,7 @@ def _read_workflow_sources(
         return _fail(
             "",
             "No workflow package path was recorded, so there is nothing to validate. "
-            "Write the package and call mark_generation_complete(summary).",
+            "Write the package and call mark_generation_complete(summary, path).",
         )
 
     candidate = Path(raw).expanduser()
@@ -1347,66 +1343,46 @@ def _read_workflow_sources(
                 "Fix the source and rewrite the workflow package.",
             )
 
+    source_errors: list[str] = []
+    for source in sources.values():
+        _check_browser_tool_names(source, source_errors)
+    if source_errors:
+        return _fail(shown, *source_errors)
+
     return resolved, sources
 
 
-def _layout_findings(
-    resolved: Path,
-    sources: Mapping[Path, str],
-    *,
-    phase_names: tuple[str, ...],
-    custom_runner: bool,
-) -> tuple[LayoutFinding, ...]:
-    """Compare the package's files with the one-module-per-phase layout.
-
-    Always runs, in the one mode there is. The findings are advice: callers add
-    them to the report's warnings and never to its errors (PRD-271).
-    """
-    from agenthicc.workflows.create_workflow.layout import check_layout
-
-    is_package = resolved.is_dir()
-    return check_layout(
-        {
-            (source_path.relative_to(resolved).as_posix() if is_package else source_path.name): text
-            for source_path, text in sources.items()
-        },
-        phase_names=phase_names,
-        custom_runner=custom_runner,
-        package=is_package,
-    )
-
-
 def _check_authored_invocation(
-    plugin: type[WorkflowPlugin], warnings: list[str], *, registers_human_gate: bool
+    plugin: type[WorkflowPlugin], errors: list[str], *, registers_human_gate: bool
 ) -> None:
     from agenthicc.workflows.loader import builtin_workflow_descriptors
     from agenthicc.workflows.plugin import WorkflowInvocation
 
     subject = plugin.__name__
     if plugin.name in {builtin.name for builtin in builtin_workflow_descriptors()}:
-        warnings.append(f"{subject}.name conflicts with a built-in workflow.")
+        errors.append(f"{subject}.name conflicts with a built-in workflow.")
     invocation = plugin.invocation
     if "invocation" not in vars(plugin) or not isinstance(invocation, WorkflowInvocation):
-        warnings.append(f"{subject}.invocation must declare a WorkflowInvocation.")
+        errors.append(f"{subject}.invocation must declare a WorkflowInvocation.")
     else:
         if not isinstance(invocation.when_to_use, str) or not (
             1 <= len(invocation.when_to_use.strip()) <= 200
         ):
-            warnings.append(f"{subject}.invocation.when_to_use must contain 1 to 200 characters.")
+            errors.append(f"{subject}.invocation.when_to_use must contain 1 to 200 characters.")
         if not isinstance(invocation.returns, str) or not invocation.returns.strip():
-            warnings.append(f"{subject}.invocation.returns must describe the workflow result.")
+            errors.append(f"{subject}.invocation.returns must describe the workflow result.")
         if not invocation.interactive and (
             registers_human_gate or any(phase.agent_type == "human" for phase in plugin.phases)
         ):
-            warnings.append(f"{subject}.invocation.interactive must declare its human gate.")
+            errors.append(f"{subject}.invocation.interactive must declare its human gate.")
     try:
         plugin.build_params({"__agenthicc_unknown_parameter__": "validation"})
     except (TypeError, ValueError):
         return
     except Exception as exc:  # noqa: BLE001 — invoked against generated code in the sandbox
-        warnings.append(f"{subject}.build_params raised {type(exc).__name__} for an unknown key.")
+        errors.append(f"{subject}.build_params raised {type(exc).__name__} for an unknown key.")
     else:
-        warnings.append(f"{subject}.build_params must reject unknown keys.")
+        errors.append(f"{subject}.build_params must reject unknown keys.")
 
 
 def _validate_imported_workflow(
@@ -1415,6 +1391,7 @@ def _validate_imported_workflow(
     imported: tuple[list[type[WorkflowPlugin]], dict[str, object], str],
     *,
     expected_name: str,
+    strict_cache_contract: bool,
     available_integrations: Mapping[str, object] | None,
     authored: bool = False,
 ) -> ValidationReport:
@@ -1434,13 +1411,11 @@ def _validate_imported_workflow(
             "'class <Name>(WorkflowPlugin):' with a name, description, and phases.",
         )
 
-    # ``errors`` holds only the unloadable findings; every other finding is a
-    # warning (PRD-276).
     errors: list[str] = []
     warnings: list[str] = []
     plugin_names = tuple(plugin.name for plugin in plugins)
     if authored and len(plugin_names) != 1:
-        warnings.append("The authored package must declare exactly one workflow.")
+        errors.append("The authored package must declare exactly one workflow.")
 
     if expected_name and expected_name not in plugin_names:
         errors.append(
@@ -1476,26 +1451,26 @@ def _validate_imported_workflow(
     )
     for plugin in plugins:
         if authored:
-            _check_authored_invocation(plugin, warnings, registers_human_gate=registers_human_gate)
+            _check_authored_invocation(plugin, errors, registers_human_gate=registers_human_gate)
         if plugin.name in _RESERVED_NAMES:
-            warnings.append(
+            errors.append(
                 f"{plugin.__name__}.name is {plugin.name!r}, which is a builtin workflow; a "
                 "project workflow with that name would shadow it. Choose a different name."
             )
         if not isinstance(plugin.description, str) or not plugin.description.strip():
-            warnings.append(
+            errors.append(
                 f"{plugin.__name__}.description is empty; the workflow picker shows it. "
                 "Add a one-line description."
             )
         if not isinstance(plugin.mode_bindings, list):
-            warnings.append(
+            errors.append(
                 f"{plugin.__name__}.mode_bindings must be a list of mode names "
                 f"(got {type(plugin.mode_bindings).__name__}). Use [] for manual invocation."
             )
         try:
             params = plugin.build_params({})
         except Exception as exc:  # noqa: BLE001 — generated code, any failure
-            warnings.append(
+            errors.append(
                 f"{plugin.__name__}.build_params({{}}) raised {type(exc).__name__}: {exc}. "
                 "It must work with an empty mapping, since TOML config is optional."
             )
@@ -1503,99 +1478,133 @@ def _validate_imported_workflow(
             from agenthicc.workflows.plugin import WorkflowParams
 
             if not isinstance(params, WorkflowParams):
-                warnings.append(
+                errors.append(
                     f"{plugin.__name__}.build_params({{}}) returned "
                     f"{type(params).__name__}, not a WorkflowParams."
                 )
         if not callable(getattr(plugin, "build_runner", None)):
-            warnings.append(f"{plugin.__name__}.build_runner is not callable.")
+            errors.append(f"{plugin.__name__}.build_runner is not callable.")
 
+    phase_names = _check_phases(target, errors, warnings)
+    _check_phase_capabilities(target, errors)
+    _check_runner(target, namespace, errors, warnings, len(phase_names))
+    _check_checkpoint_topology_contract(
+        target,
+        "\n".join(sources.values()),
+        errors,
+        strict=strict_cache_contract,
+    )
+    if _has_custom_runner(target):
+        _check_resume_does_not_restart("\n".join(sources.values()), errors)
+        _check_error_recovery_contract(
+            "\n".join(sources.values()),
+            errors,
+            strict=strict_cache_contract,
+        )
+        _check_phase_lifecycle_contract(
+            "\n".join(sources.values()),
+            errors,
+            strict=strict_cache_contract,
+        )
+    cache_contract = _check_prompt_cache_contract(
+        sources,
+        target,
+        errors,
+        strict=strict_cache_contract,
+    )
     source_text = "\n".join(sources.values())
     custom_runner = _has_custom_runner(target)
-    phase_names = _check_phases(target, warnings)
-    _check_phase_capabilities(target, warnings)
-    _check_runner(target, namespace, errors, warnings, len(phase_names))
-    _check_checkpoint_topology_contract(target, source_text, warnings)
-    if custom_runner:
-        _check_resume_does_not_restart(source_text, warnings)
-        _check_error_recovery_contract(source_text, warnings)
-        _check_phase_lifecycle_contract(source_text, warnings)
-    cache_contract = _check_prompt_cache_contract(sources, target, warnings)
-    for source in sources.values():
-        _check_browser_tool_names(source, warnings)
     integration_evidence = _check_optional_integrations(
         target,
+        errors,
         warnings,
         available_integrations=available_integrations,
     )
-    # Layout advice goes last, after every contract warning. The category
-    # markers below read the contract findings only, never the layout advice.
-    from agenthicc.workflows.create_workflow.layout import layout_status
+    error_text = " ".join(errors).lower()
 
-    layout_findings = _layout_findings(
-        resolved, sources, phase_names=phase_names, custom_runner=custom_runner
-    )
-    finding_text = " ".join((*errors, *warnings)).lower()
-    warnings.extend(finding.render() for finding in layout_findings)
+    def has_error(*markers: str) -> bool:
+        return any(marker in error_text for marker in markers)
 
-    def found(*markers: str) -> bool:
-        return any(marker in finding_text for marker in markers)
-
-    def status(flagged: bool, clean: str = "pass") -> str:
-        """One mode: a finding is a ``warning``; only unloadable input is ``fail``."""
-        return "warning" if flagged else clean
-
-    has_codec = _overrides_plugin_method(
-        target, "checkpoint_context_to_payload"
-    ) and _overrides_plugin_method(target, "checkpoint_context_from_payload")
     categories = {
         "source": "pass",
         "plugin": "fail"
-        if not plugins
-        else status(
-            found(
-                ".name",
-                ".description",
-                "mode_bindings",
-                "build_params",
-                "build_runner",
-                "builtin workflow",
-            )
-        ),
-        "phase_graph": status(
-            found("phase ", "phases[", "phase graph", "phase name") or not phase_names
-        ),
-        "runner": status(
-            found("runner", "checkpoint codec", "resume(", "attach_context"),
-            "pass" if custom_runner else "generic",
-        ),
-        "capability": status(found("capability")),
+        if has_error(
+            ".name",
+            ".description",
+            "mode_bindings",
+            "build_params",
+            "build_runner",
+            "builtin workflow",
+        )
+        else "pass"
+        if plugins
+        else "fail",
+        "phase_graph": "fail"
+        if has_error("phase ", "phases[", "phase graph", "phase name")
+        else "pass"
+        if phase_names
+        else "warning",
+        "runner": "fail"
+        if has_error("runner", "checkpoint codec", "resume(", "attach_context")
+        else "pass"
+        if custom_runner
+        else "generic",
+        "capability": "fail" if any("capability" in error.lower() for error in errors) else "pass",
         "cache_contract": "pass"
         if cache_contract in {"contract-native", "generic-runner"}
         else cache_contract,
-        "question_policy": status(custom_runner and "ask_user" not in source_text),
-        "transition_tools": status(found("transition")),
-        "workspace": status(found("workspace")),
-        "browser": status(found("browser")),
-        "mcp": status(found("mcp"), "not_probed"),
-        "checkpoint": status(
-            found("checkpoint") or (custom_runner and not has_codec),
+        "question_policy": (
+            "pass"
+            if not custom_runner or "ask_user" in source_text
+            else "fail"
+            if strict_cache_contract
+            else "warning"
         ),
-        "phase_lifecycle": status(
-            found("phase lifecycle", "phaseannotation", "boundary checkpoint", "phase annotation")
-        ),
-        "resume": status(
-            found("resume") or (custom_runner and "async def resume" not in source_text)
-        ),
-        "failure_recovery": status(
-            found("failure", "swallow", "finalizer")
-            or (custom_runner and "attach_context" not in source_text)
-        ),
+        "transition_tools": "fail"
+        if any("transition" in error.lower() for error in errors)
+        else "pass",
+        "workspace": "fail" if has_error("workspace") else "pass",
+        "browser": "fail" if has_error("browser") else "pass",
+        "mcp": "fail" if has_error("mcp") else "not_probed",
+        "checkpoint": "pass"
+        if not custom_runner
+        and not has_error("checkpoint")
+        or (
+            _overrides_plugin_method(target, "checkpoint_context_to_payload")
+            and _overrides_plugin_method(target, "checkpoint_context_from_payload")
+            and not has_error("checkpoint")
+        )
+        else "fail",
+        "phase_lifecycle": "fail"
+        if any(
+            marker in error_text
+            for marker in (
+                "phase lifecycle",
+                "phaseannotation",
+                "boundary checkpoint",
+                "phase annotation",
+            )
+        )
+        else "pass"
+        if not custom_runner or strict_cache_contract
+        else "warning",
+        "resume": "fail"
+        if has_error("resume")
+        else "pass"
+        if not custom_runner or "async def resume" in source_text
+        else "fail",
+        "failure_recovery": "fail"
+        if has_error("failure", "swallow", "finalizer")
+        else "pass"
+        if not custom_runner or "attach_context" in source_text
+        else "fail",
         "optional_dependencies": str(integration_evidence.get("status", "not_declared")),
         "manifest": "package" if is_package else "legacy",
-        "layout": layout_status(layout_findings),
     }
-    categories["result"] = "fail" if errors else status(bool(warnings))
+    if errors:
+        categories["result"] = "fail"
+    else:
+        categories["result"] = "pass"
 
     return ValidationReport(
         path=shown,
@@ -1628,8 +1637,6 @@ def _validate_imported_workflow(
                 if hasattr(phase, "name")
             ],
             "optional_integrations": integration_evidence,
-            "layout": [finding.to_evidence() for finding in layout_findings],
-            "phase_specs": _declared_specs(target),
         },
         skipped_checks=(
             ("optional browser/MCP runtime health is not probed by static validation",)
@@ -1637,87 +1644,6 @@ def _validate_imported_workflow(
             else ()
         ),
     )
-
-
-def _declared_specs(plugin: type[WorkflowPlugin]) -> dict[str, dict[str, str | int | None]]:
-    """Each declared phase's edges, role, mode and turn limit, by phase name (PRD-272)."""
-    from agenthicc.workflows.plugin import PhaseSpec
-
-    specs: dict[str, dict[str, str | int | None]] = {}
-    phases = plugin.phases if isinstance(plugin.phases, list) else []
-    for phase in phases:
-        if not isinstance(phase, PhaseSpec):
-            continue
-        specs[phase.name] = {
-            "next": phase.next,
-            "on_reject": phase.on_reject,
-            "on_error": phase.on_error,
-            "agent_type": phase.agent_type,
-            "mode_override": phase.mode_override,
-            "max_turns": phase.max_turns,
-        }
-    return specs
-
-
-def _with_plan(report: ValidationReport, plan: PhasePlan | None) -> ValidationReport:
-    """Add the design-conformance findings (PRD-272) as warnings, naming each phase.
-
-    An unloadable report is returned unchanged: its phases were never read.
-    """
-    if plan is None or not report.ok:
-        return report
-    raw_specs = report.evidence.get("phase_specs")
-    specs: dict[str, dict[str, str | int | None]] | None = None
-    if isinstance(raw_specs, dict):
-        specs = {
-            str(name): {
-                str(key): item
-                for key, item in value.items()
-                if item is None or isinstance(item, str | int)
-            }
-            for name, value in raw_specs.items()
-            if isinstance(value, dict)
-        }
-    findings = conformance_findings(plan, report.phase_names, specs)
-    findings.extend(_gate_findings(plan, Path(report.path)))
-    categories = {**report.categories, "plan": "warning" if findings else "pass"}
-    warnings = (*report.warnings, *findings)
-    categories["result"] = "warning" if warnings else "pass"
-    return dataclasses.replace(
-        report,
-        warnings=warnings,
-        categories=categories,
-        evidence={**report.evidence, "plan_revision": plan.revision},
-    )
-
-
-def _gate_findings(plan: PhasePlan, package: Path) -> list[str]:
-    """Warn for a phase designed with a runner-owned gate whose module defines no ``gate``."""
-    if not package.is_dir():
-        return []
-    found: list[str] = []
-    for phase in plan.phases:
-        if not phase.gate:
-            continue
-        module = package / "phases" / f"{phase.name}.py"
-        try:
-            source = module.read_text(encoding="utf-8")
-        except OSError:
-            source = ""
-        defines_gate = False
-        try:
-            defines_gate = any(
-                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "gate"
-                for node in ast.parse(source).body
-            )
-        except SyntaxError:
-            pass
-        if not defines_gate:
-            found.append(
-                f"plan: phase {phase.name!r} is designed with a runner-owned gate, but "
-                f"phases/{phase.name}.py defines no gate(runner, ctx)."
-            )
-    return found
 
 
 def _static_workflow_report(
@@ -1731,9 +1657,7 @@ def _static_workflow_report(
     """Extract the locally declared workflow identity without evaluating the source."""
     names: list[str] = []
     errors: list[str] = []
-    warnings: list[str] = []
     for source in sources.values():
-        _check_browser_tool_names(source, warnings)
         tree = ast.parse(source)
         for definition in tree.body:
             if not isinstance(definition, ast.ClassDef) or not definition.bases:
@@ -1760,50 +1684,26 @@ def _static_workflow_report(
                 continue
             names.append(name.value)
             if authored:
-                warnings.extend(
-                    _static_invocation_findings(definition, declarations.get("invocation"))
-                )
+                errors.extend(_static_invocation_errors(definition, declarations.get("invocation")))
     if not names:
         errors.append("The workflow must declare a literal name for static validation.")
     if expected_name and expected_name not in names:
         errors.append(f"The package does not declare the approved name {expected_name!r}.")
     if authored and len(names) != 1:
-        warnings.append("The authored package must declare exactly one workflow.")
-    warnings.extend(f"{name!r} is a builtin workflow." for name in names if name in _RESERVED_NAMES)
-    # Nothing was imported, so the phases and the runner are read from the
-    # source: the layout is checked on every validation, this one included.
-    from agenthicc.workflows.create_workflow.layout import (
-        declared_phase_names,
-        declares_custom_runner,
-        layout_status,
-    )
-
-    relative_sources = {str(source_path): text for source_path, text in sources.items()}
-    layout_findings = _layout_findings(
-        resolved,
-        sources,
-        phase_names=declared_phase_names(relative_sources),
-        custom_runner=declares_custom_runner(relative_sources),
-    )
-    warnings.extend(finding.render() for finding in layout_findings)
+        errors.append("The authored package must declare exactly one workflow.")
+    errors.extend(f"{name!r} is a builtin workflow." for name in names if name in _RESERVED_NAMES)
     return ValidationReport(
         str(resolved),
         not errors,
         errors=tuple(errors),
-        warnings=tuple(warnings),
         plugin_names=tuple(names),
-        categories={
-            "source": "pass",
-            "layout": layout_status(layout_findings),
-            "result": "fail" if errors else "warning" if warnings else "pass",
-        },
-        evidence={"layout": [finding.to_evidence() for finding in layout_findings]},
+        categories={"source": "pass", "result": "fail" if errors else "pass"},
         skipped_checks=(reason,),
         validation="static_only",
     )
 
 
-def _static_invocation_findings(definition: ast.ClassDef, invocation: ast.expr | None) -> list[str]:
+def _static_invocation_errors(definition: ast.ClassDef, invocation: ast.expr | None) -> list[str]:
     if (
         not isinstance(invocation, ast.Call)
         or _ast_decorator_name(invocation) != "WorkflowInvocation"
@@ -1816,19 +1716,17 @@ def _static_invocation_findings(definition: ast.ClassDef, invocation: ast.expr |
     }
     use = declared.get("when_to_use")
     returns = declared.get("returns")
-    findings: list[str] = []
+    errors: list[str] = []
     if not isinstance(use, str) or not 1 <= len(use.strip()) <= 200:
-        findings.append(
-            f"{definition.name}.invocation.when_to_use must contain 1 to 200 characters."
-        )
+        errors.append(f"{definition.name}.invocation.when_to_use must contain 1 to 200 characters.")
     if not isinstance(returns, str) or not returns.strip():
-        findings.append(f"{definition.name}.invocation.returns must describe the workflow result.")
+        errors.append(f"{definition.name}.invocation.returns must describe the workflow result.")
     if not any(
         isinstance(member, ast.FunctionDef) and member.name == "build_params"
         for member in definition.body
     ):
-        findings.append(f"{definition.name}.build_params must reject unknown keys.")
-    return findings
+        errors.append(f"{definition.name}.build_params must reject unknown keys.")
+    return errors
 
 
 def _run_workflow_validation(
@@ -1836,6 +1734,7 @@ def _run_workflow_validation(
     *,
     base: Path,
     expected_name: str,
+    strict_cache_contract: bool,
     available_integrations: Mapping[str, object] | None = None,
     authored: bool = False,
 ) -> ValidationReport:
@@ -1850,6 +1749,7 @@ def _run_workflow_validation(
             sources,
             imported,
             expected_name=expected_name,
+            strict_cache_contract=strict_cache_contract,
             available_integrations=available_integrations,
             authored=authored,
         )
@@ -1861,6 +1761,7 @@ def _inspect_workflow(arguments: dict[str, object]) -> dict[str, object]:
         str(arguments["path"]),
         base=Path("/workspace"),
         expected_name=str(arguments["expected_name"]),
+        strict_cache_contract=arguments["strict_cache_contract"] is True,
         authored=arguments.get("authored") is True,
         available_integrations=integrations if isinstance(integrations, dict) else None,
     ).to_dict()
@@ -1881,33 +1782,11 @@ def validate_workflow_file(
     *,
     expected_name: str = "",
     root: Path | None = None,
+    strict_cache_contract: bool = False,
     available_integrations: Mapping[str, object] | None = None,
     authored: bool = False,
-    phase_plan: PhasePlan | None = None,
 ) -> ValidationReport:
-    """Validate workspace source and probe its runner contract in isolation.
-
-    With *phase_plan*, the plugin's phases and edges are also compared with the
-    approved design, and each difference is a warning naming its phase (PRD-272).
-    """
-    report = _validate_file(
-        path,
-        expected_name=expected_name,
-        root=root,
-        available_integrations=available_integrations,
-        authored=authored,
-    )
-    return _with_plan(report, phase_plan)
-
-
-def _validate_file(
-    path: str,
-    *,
-    expected_name: str,
-    root: Path | None,
-    available_integrations: Mapping[str, object] | None,
-    authored: bool,
-) -> ValidationReport:
+    """Validate workspace source and probe its runner contract in isolation."""
     from agenthicc.workflows.authoring.import_sandbox import inspect_generated_python
     from agenthicc.workflows.payload import payload_mapping, payload_strings
 
@@ -1922,6 +1801,7 @@ def _validate_file(
         {
             "path": str(Path("/workspace") / resolved.relative_to(base)),
             "expected_name": expected_name,
+            "strict_cache_contract": strict_cache_contract,
             "authored": authored,
             "integrations": dict(available_integrations)
             if available_integrations is not None

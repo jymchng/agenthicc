@@ -40,7 +40,6 @@ from typing import TYPE_CHECKING
 
 from agenthicc.workflows.authoring.budget import RepairBudget
 from agenthicc.workflows.create_workflow.authoring import AuthoringLease, PackageManifest
-from agenthicc.workflows.create_workflow.plan import PhasePlan
 
 if TYPE_CHECKING:
     from lauren_ai._memory import ShortTermMemory
@@ -103,12 +102,7 @@ class CreateWorkflowContext:
 
     intent: str
     run_id: str
-    design: str = (
-        ""  # approved design text (the rendered phase plan plus summary), set after DESIGN
-    )
-    # The structured phases the design phase edits with tools; checkpointed so an
-    # interrupted design resumes with the phases already agreed (PRD-272).
-    phase_plan: PhasePlan = dataclasses.field(default_factory=PhasePlan)
+    design: str = ""  # approved design text, set after DESIGN
     workflow_name: str = ""  # lower_snake_case slug of the workflow being authored
     generated_path: str = ""  # workflow package path written during GENERATE
     generation_summary: str = ""  # agent's summary of what it generated
@@ -153,13 +147,7 @@ class CreateWorkflowContext:
     @property
     def summary(self) -> str:
         if self.state is CreateWorkflowState.COMPLETE:
-            text = f"Validated workflow {self.workflow_name!r}. {self.validation_summary}".strip()
-            accepted = self.publication.get("accepted_warnings")
-            if isinstance(accepted, list) and accepted:
-                text += f"\nAccepted warnings ({len(accepted)}):\n" + "\n".join(
-                    f"- {item}" for item in accepted if isinstance(item, str)
-                )
-            return text
+            return f"Validated workflow {self.workflow_name!r}. {self.validation_summary}".strip()
         return self.fail_reason or self.suggestion
 
     @property

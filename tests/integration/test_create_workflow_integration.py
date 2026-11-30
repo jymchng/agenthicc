@@ -39,7 +39,6 @@ from agenthicc.workflows.create_workflow import (
 from agenthicc.workflows.create_workflow.inspection_tools import make_inspection_tools
 from agenthicc.workflows.loader import load_builtin_workflows, load_python_workflows
 from agenthicc.workflows.registry import build_workflow_registry
-from tests.workflow_templates import finalize_sample_design, write_package
 
 pytestmark = pytest.mark.integration
 
@@ -104,7 +103,7 @@ class DocReview(WorkflowPlugin):
 '''
 
 _BROKEN_SOURCE = '''\
-"""First attempt: the plugin is named for a different workflow, so it is unloadable."""
+"""doc_review — first attempt with a dangling edge."""
 
 from __future__ import annotations
 
@@ -112,10 +111,10 @@ from agenthicc.workflows.plugin import PhaseSpec, WorkflowPlugin
 
 
 class DocReview(WorkflowPlugin):
-    name = "other_review"
+    name = "doc_review"
     description = "Draft a document, then review it."
     mode_bindings = []
-    phases = [PhaseSpec(name="draft")]
+    phases = [PhaseSpec(name="draft", next="reviewww")]
 '''
 
 
@@ -200,9 +199,7 @@ def _authoring_turn(
     async def run_turn(_text: str, **kwargs: object) -> None:
         tools = _by_name(kwargs["tools"])
         if "finalize_design" in tools:
-            await finalize_sample_design(
-                kwargs["tools"], phases=("draft", "review"), workflow_name="doc_review"
-            )
+            await _call(kwargs["tools"], "finalize_design", "draft → review", "doc_review")
         elif "mark_generation_complete" in tools:
             await _call(kwargs["tools"], "write_file", "runner.py", sources.pop(0))
             await _call(
@@ -362,21 +359,23 @@ async def test_cache_stable_template_round_trips_through_real_validator(tmp_path
     """The authoring inspection surface produces a strict-valid custom runner."""
     template = await _call(make_inspection_tools(), "show_workflow_template")
     assert isinstance(template, dict)
-    files = template["files"]
-    assert isinstance(files, dict)
+    source = template["source"]
+    assert isinstance(source, str)
 
-    package = write_package(tmp_path / ".agenthicc" / "workflows" / "release_check", files)
+    package = tmp_path / ".agenthicc" / "workflows" / "release_check"
+    package.mkdir(parents=True)
+    entry = package / "runner.py"
+    entry.write_text(source, encoding="utf-8")
 
     report = validate_workflow_file(
         str(package),
         expected_name="release_check",
         root=tmp_path,
+        strict_cache_contract=True,
     )
     assert report.ok, report.render()
     assert report.cache_contract == "contract-native"
     assert report.phase_names == ("plan", "verify", "report")
-    assert report.categories["layout"] == "pass"
-    assert report.warnings == ()
 
 
 async def test_generated_workflow_does_not_shadow_the_builtins(
@@ -411,9 +410,7 @@ async def test_authoring_new_workflow_uses_no_design_approval(tmp_path: Path, pr
     runner = _runner(tmp_path, processor, approval_svc=approval, app=app)
 
     async def run_turn(_text: str, **kwargs: object) -> None:
-        result = await finalize_sample_design(
-            kwargs["tools"], phases=("draft", "review"), workflow_name="doc_review"
-        )
+        result = await _call(kwargs["tools"], "finalize_design", "draft → review", "doc_review")
         assert isinstance(result, dict) and result["ok"] is True
 
     runner._run_turn = run_turn  # type: ignore[method-assign]
@@ -555,7 +552,6 @@ def test_validation_reimports_after_the_file_is_repaired(tmp_path: Path) -> None
     path.write_text(_BROKEN_SOURCE, encoding="utf-8")
     first = validate_workflow_file(str(path), expected_name="doc_review", root=tmp_path)
     assert not first.ok
-    assert any("other_review" in error for error in first.errors)
 
     path.write_text(_GENERATED_SOURCE, encoding="utf-8")
     second = validate_workflow_file(str(path), expected_name="doc_review", root=tmp_path)
