@@ -232,6 +232,7 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-24 — A retried file-changing worker gets a fresh worktree (implemented)](subagents-nov/SUBAGENT-24-fresh-worktree-for-a-retried-worker.md)
 - [SUBAGENT-25 — Git-ignored files and a trusted setup step in pool worktrees (implemented)](subagents-nov/SUBAGENT-25-pool-worktree-bootstrap.md)
 - [SUBAGENT-26 — A pool's and a worker's token and cost total in the subagent panel](subagents-nov/SUBAGENT-26-pool-token-and-cost-total-in-the-subagent-panel.md)
+- [SUBAGENT-27 — Continue a finished worker with its history (implemented)](subagents-nov/SUBAGENT-27-continue-a-finished-worker.md)
 - [SUBAGENT-28 — Per-task model and effort (issue #61)](subagents-nov/SUBAGENT-28-per-task-model-and-effort.md)
 - [SUBAGENT-29 — Task dependencies inside one pool (issue #62)](subagents-nov/SUBAGENT-29-task-dependencies-in-a-pool.md)
 - [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)

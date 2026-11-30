@@ -1201,6 +1201,7 @@ def make_spawn_subagents_tool(
         conversation_journal,
         collect_wait_max_s=_settings.collect_wait_max_s,
         owner=owner_lineage[-1] if owner_lineage else "",
+        current_policy=lambda: scoped_selection().policy,
     )
     # The shared agent-turn runner already injects this factory into every
     # workflow. Attach the durable worktree worker alongside the existing

@@ -26,6 +26,7 @@ from agenthicc.tools.capabilities import tool_control
 
 if TYPE_CHECKING:
     from agenthicc.memory.journal import ConversationJournal
+    from agenthicc.subagents.policy import SubagentExecutionPolicy
     from agenthicc.runners.agent_turn_context import TurnInputReason
     from agenthicc.subagents.directory import PoolDirectory
     from agenthicc.subagents.phase import PhaseOwner
@@ -1281,6 +1282,7 @@ def make_parent_communication_tools(
     *,
     collect_wait_max_s: float = DEFAULT_COLLECT_WAIT_MAX_S,
     owner: str = "",
+    current_policy: "Callable[[], SubagentExecutionPolicy | None] | None" = None,
 ) -> list[object]:
     """Build the tools through which an agent controls the pools it spawned.
 
@@ -1288,6 +1290,10 @@ def make_parent_communication_tools(
     or ``""`` for the session's main agent. A worker's tools reach only pools
     whose lineage contains it — its own descendants — never a sibling's or
     its parent's pools (SUBAGENT-11 goal 8).
+
+    *current_policy* returns the calling agent's effective policy now. A
+    continued worker may not exceed it, so ``continue_subagent`` narrows the
+    worker's own policy by it (SUBAGENT-27).
     """
     from lauren_ai._tools import tool
 
@@ -1602,6 +1608,88 @@ def make_parent_communication_tools(
             "error": result.error,
         }
 
+    @tool_control
+    @tool()
+    async def continue_subagent(pool_id: str, worker_id: str, message: str) -> dict[str, object]:
+        """Give a finished worker a follow-up; it resumes its own conversation.
+
+        The worker keeps everything it read, ran and said, and runs another
+        attempt with *message* as its next instruction, so a reviewer's findings
+        go back to the implementer that knows the code instead of to a new
+        worker that must rediscover it. It works after success, failure or a
+        stop, once the pool has finished. It is a new attempt: it counts in the
+        worker's attempts and turns, its evidence is its own, and it runs under
+        the pool's policy narrowed by yours. Only finished pools you still
+        hold can be continued: the most recent 32 of this session, never one
+        from before a restart. This call waits for the attempt to finish.
+
+        Args:
+            pool_id: The ``pool_id`` of the finished pool.
+            worker_id: The finished worker to continue.
+            message: The follow-up instruction, at most 16 KB.
+        """
+        if not isinstance(message, str) or not message.strip():
+            raise CommunicationError("message must be a non-empty string")
+        if len(message.encode("utf-8")) > MAX_MESSAGE_BYTES:
+            raise CommunicationError(f"message exceeds {MAX_MESSAGE_BYTES} bytes")
+
+        def refused(code: str, reason: str) -> dict[str, object]:
+            return {
+                "ok": False,
+                "pool_id": pool_id,
+                "worker_id": worker_id,
+                "error_code": code,
+                "error": reason,
+            }
+
+        handle = registry.get(pool_id)
+        if handle is None:
+            if owner or not _journal_holds_pool(journal, pool_id, current_phase_owner()):
+                raise CommunicationError("unknown subagent pool for this session")
+            return refused(
+                "pool_not_held",
+                f"pool {pool_id} is no longer held in this session: only the "
+                f"{MAX_FINISHED_POOL_HANDLES} most recent finished pools stay continuable, "
+                "and none survives a restart. Spawn a new worker and give it what it needs.",
+            )
+        if not _in_scope(handle):
+            raise CommunicationError("unknown subagent pool for this session")
+        pool = handle.pool
+        if pool is None:
+            return refused("pool_not_continuable", "the pool cannot be continued")
+        refusal = pool.continue_refusal(worker_id)
+        if refusal is not None:
+            return refused(refusal.code, refusal.reason)
+        from agenthicc.subagents.pool import SubagentAdmissionError, evidence_footer
+
+        try:
+            result = await pool.continue_worker(
+                worker_id,
+                message,
+                policy=current_policy() if current_policy is not None else None,
+            )
+        except SubagentAdmissionError as exc:
+            return refused("isolation_unavailable", str(exc))
+        if result is None:
+            late = pool.continue_refusal(worker_id)
+            return refused(
+                late.code if late is not None else "not_started",
+                late.reason if late is not None else "the continuation did not start",
+            )
+        lifecycle = pool.lifecycle(worker_id)
+        return {
+            "ok": result.ok,
+            "pool_id": pool_id,
+            "worker_id": worker_id,
+            "attempt": lifecycle.attempt if lifecycle is not None else 1,
+            "continued": True,
+            "results": result.text,
+            "evidence": evidence_footer(result),
+            "error": result.error,
+            "error_code": result.error_code,
+            "stop_reason": result.stop_reason,
+        }
+
     return [
         answer_subagent,
         send_subagent_message,
@@ -1609,7 +1697,22 @@ def make_parent_communication_tools(
         list_subagent_pools,
         stop_subagents,
         retry_subagent,
+        continue_subagent,
     ]
+
+
+def _journal_holds_pool(
+    journal: "ConversationJournal | None", pool_id: str, phase_owner: "PhaseOwner | None"
+) -> bool:
+    """Whether this conversation's journal records *pool_id* (it may no longer be held)."""
+    from agenthicc.subagents.phase import phase_pool_matches
+
+    if journal is None:
+        return False
+    return any(
+        item.get("pool_id") == pool_id and phase_pool_matches(item, phase_owner)
+        for item in journal.fold_subagent_pool_lifecycle()
+    )
 
 
 def _running_pool_payload(handle: PoolHandle, *, timed_out: bool) -> dict[str, object]:
@@ -1678,6 +1781,10 @@ def _finished_pool_payload(handle: PoolHandle) -> dict[str, object]:
     result = task.result()
     if not isinstance(result, AggregatedResult):
         return {"ok": True, "status": "completed", "pool_id": handle.pool_id, "results": result}
+    if handle.pool is not None and handle.pool.aggregate is not None:
+        # A retry or a continuation replaced a worker's result since the pool
+        # first finished; the first aggregate would show the older one.
+        result = handle.pool.aggregate
     return {
         "ok": result.failed == 0,
         "status": "completed",

@@ -806,6 +806,7 @@ available control-plane operations are:
 | `list_subagent_pools` | main | List this conversation's pools with status and worker counts |
 | `stop_subagents` | main → pool | Stop one worker (abort) or a whole pool (drain) |
 | `retry_subagent` | main → pool | Re-run one failed or cancelled worker of a finished pool |
+| `continue_subagent` | main → pool | Give a finished worker a follow-up; it resumes its own conversation |
 
 Parent-directed status updates reach the foreground agent as untrusted worker
 data. A foreground spawn includes them in its tool result. A background pool
@@ -1239,6 +1240,42 @@ The default is `queue` in the terminal and `fail` in other runners.
   `subagents.max_active_pools` (a retry reactivates its pool), a worker that
   succeeded or never started, an unknown worker, and a retry whose worktree
   cannot be made, each with its reason.
+
+- `continue_subagent(pool_id, worker_id, message)` gives a finished worker a
+  follow-up. Where a retry starts over from the task text, a continuation
+  resumes the worker's own conversation: everything it read, ran and said, with
+  `message` as its next instruction. Use it to send a reviewer's findings back to
+  the implementer that wrote the code instead of spawning a worker that must
+  rediscover it. It works after success, failure or a stop, once the pool has
+  finished, and waits for the attempt to end like `retry_subagent` does.
+
+  A continuation is a new attempt of the same worker, built by the same
+  constructor as a retry, so it keeps the pool's model, depth, event sinks and
+  usage run. It counts: the attempt number rises, the worker's `turns` add up
+  across its life (a worker has no turn limit, but any limit would see every
+  turn), its spend lands in the same ledger run, and the panel and the worker
+  transcript show it (`attempt N: continues its conversation`, then the
+  follow-up as the attempt's prompt). Its evidence is its own: a mutating role
+  that only talks in a continuation fails with `missing_mutation`, like any
+  attempt. Its policy is the pool's, narrowed by the policy of the agent that
+  continues it, so a parent that has since lost a capability (for instance by
+  switching to Plan) does not hand it to its worker, and one that gained a
+  capability does not widen it. A worker that ran in a git worktree
+  is continued in a new worktree cut from the parent's current state, as a
+  retry is (SUBAGENT-24), and its changes are applied back the same way; one
+  that shared the workspace keeps sharing it.
+
+  It refuses, with an `error_code` and a reason, a pool still running
+  (`pool_running`), an unknown worker (`unknown_worker`), a worker not yet
+  finished (`worker_not_finished`), a pinned workflow worker
+  (`workflow_worker`), a worker that never ran and so has no conversation
+  (`no_history`), and a continuation that would exceed `subagents.max_active_pools`
+  (`active_pool_limit`). How long a worker stays continuable is the
+  finished-pool handle limit below: a worker's conversation lives in the
+  session's memory, trimmed to the worker's context window, so a pool that has
+  been dropped from the 32 most recent finished pools, or that was finished
+  before a restart, answers `pool_not_held` and says so. Spawn a new worker and
+  give it the context it needs.
 
 Retryability does not depend on which pool the TUI panel shows: the
 conversation registry keeps every live pool and the 32 most recent finished

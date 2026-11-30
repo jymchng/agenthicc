@@ -85,6 +85,14 @@ Rules the pool enforces:
   and resumption stay in `workflows/`.
 - **Policy only narrows.** `subagents/policy.py` snapshots the effective policy
   at spawn. Mode, phase, skill, type and depth restrictions apply.
+- **Continuing a finished worker.** `continue_subagent` runs a new attempt of a
+  finished worker on its own conversation. Each worker keeps a `WorkerHistory`
+  (its short-term memory, trimmed to its window) after every run;
+  `SubagentPool.continue_worker` builds the attempt with the retry constructor,
+  restores that history into the new worker and narrows the pool's policy by the
+  continuing parent's current one. It is bounded by the finished-pool handles
+  (`MAX_FINISHED_POOL_HANDLES`) and by the process: no history is rebuilt from
+  transcripts, which are redacted, truncated display records.
 - **Limits.** `SubagentSettings` in `config.py` bounds depth, tasks,
   concurrency, active pools and workers, and sets `spawn_mode` and `isolation`.
 

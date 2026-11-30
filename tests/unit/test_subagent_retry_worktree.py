@@ -1,4 +1,7 @@
-"""SUBAGENT-24: a retried file-changing worker gets a fresh worktree, like its first attempt."""
+"""SUBAGENT-24: a retried file-changing worker gets a fresh worktree, like its first attempt.
+
+SUBAGENT-27: a continued worker is isolated by the same rule.
+"""
 
 from __future__ import annotations
 
@@ -277,3 +280,70 @@ async def test_a_retry_worktree_is_prepared_from_the_project_like_the_first_atte
 
     assert retried is not None and retried.ok is True
     assert all(".env" in names for _, names in transport.seen["BETA"])  # both attempts
+
+
+async def test_a_continued_isolated_worker_runs_in_a_fresh_worktree_of_the_current_state(
+    repo: Path,
+) -> None:
+    transport = _ByTask(
+        {
+            "ALPHA": [_write("alpha.py", "ALPHA\n", "a"), _final("Wrote alpha.py.")],
+            "BETA": [_write("beta.py", "BETA\n", "b"), _final("Wrote beta.py.")],
+        }
+    )
+    pool = _pool(repo, transport, ["ALPHA", "BETA"])  # auto + two writers: both isolated
+    first = await pool.run()
+    assert first.succeeded == 2
+    transport.add("ALPHA", _write("more.py", "MORE\n", "c"), _final("Wrote more.py."))
+
+    continued = await pool.continue_worker("ALPHA", "now add more.py")
+
+    assert continued is not None and continued.ok is True
+    first_root, _ = transport.seen["ALPHA"][0]
+    continue_root, continue_files = transport.seen["ALPHA"][-1]
+    # A lone continuation in "auto" mode is not a pool of two, yet it still gets
+    # a worktree, because its first attempt had one: never the parent's workspace.
+    assert repo not in {first_root, continue_root}
+    assert continue_root != first_root
+    assert {"alpha.py", "beta.py"} <= continue_files  # cut from the parent's current state
+    assert (repo / "more.py").read_text() == "MORE\n"
+    assert continued.integration == "applied"
+    assert _worktrees(repo) == [str(repo)]
+    assert active_pool(pool.pool_id) is None
+
+
+async def test_a_continued_shared_worker_stays_shared(repo: Path) -> None:
+    transport = _ByTask({"ALPHA": [_write("alpha.py", "A\n", "a"), _final("Wrote alpha.py.")]})
+    pool = _pool(repo, transport, ["ALPHA"])  # auto + one worker: the first attempt ran shared
+    assert (await pool.run()).succeeded == 1
+    transport.add("ALPHA", _write("more.py", "M\n", "b"), _final("Wrote more.py."))
+
+    continued = await pool.continue_worker("ALPHA", "now add more.py")
+
+    assert continued is not None and continued.ok is True
+    assert {root for root, _ in transport.seen["ALPHA"]} == {repo}
+    assert _worktrees(repo) == [str(repo)]
+
+
+async def test_a_continuation_that_cannot_get_its_worktree_is_refused_not_run_shared(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = _ByTask(
+        {
+            "ALPHA": [_write("alpha.py", "A\n", "a"), _final("Wrote alpha.py.")],
+            "BETA": [_write("beta.py", "B\n", "b"), _final("Wrote beta.py.")],
+        }
+    )
+    pool = _pool(repo, transport, ["ALPHA", "BETA"])
+    assert (await pool.run()).succeeded == 2
+    calls = len(transport.calls)
+    attempt = pool.lifecycle("BETA").attempt  # type: ignore[union-attr]
+    monkeypatch.setattr("agenthicc.subagents.isolation.git_repository_for", lambda root: None)
+
+    with pytest.raises(SubagentAdmissionError, match="the continuation needs its own worktree"):
+        await pool.continue_worker("BETA", "again")
+
+    assert len(transport.calls) == calls  # no worker ran in the shared workspace
+    assert pool.lifecycle("BETA").attempt == attempt  # type: ignore[union-attr]
+    assert active_pool(pool.pool_id) is None
+    assert _worktrees(repo) == [str(repo)]

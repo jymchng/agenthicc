@@ -6370,6 +6370,10 @@ class SubagentPool:
     def request_stop(self, worker_id: str, *, mode: WorkerStopMode = "abort", source: str, reason: str) -> WorkerStopRequest | None: ...
     def request_pool_stop(self, *, mode: WorkerStopMode = "abort", source: str, reason: str) -> tuple[WorkerLifecycle, ...]: ...
     async def retry_worker(self, worker_id: str) -> SubagentResult | None: ...
+    def continue_refusal(self, worker_id: str) -> ContinuationRefusal | None: ...
+    async def continue_worker(self, worker_id: str, message: str, *, policy: SubagentExecutionPolicy | None = None) -> SubagentResult | None: ...
+    @property
+    def aggregate(self) -> AggregatedResult | None: ...
     def lifecycle(self, worker_id: str) -> WorkerLifecycle | None: ...
     def dismiss_worker(self, worker_id: str) -> bool: ...
 
@@ -6393,7 +6397,15 @@ attempt for one failed or cancelled worker after the pool has finished; it never
 reruns successful siblings and preserves attempt history. The attempt is isolated as
 its first attempt was: a worker that ran in a git worktree is retried in a new
 worktree cut from the parent's current state, and a retry that cannot get that
-worktree raises `SubagentAdmissionError` instead of running in the shared workspace. `active_pool` returns running pools; `retryable_pool` retains the finished
+worktree raises `SubagentAdmissionError` instead of running in the shared workspace.
+`continue_worker` (SUBAGENT-27) runs a new attempt of any finished worker on its
+own conversation (`WorkerHistory`), with *message* as the next user turn, isolated
+the same way as a retry; it refuses, returning
+`None`, for the reasons `continue_refusal` names (`pool_running`,
+`unknown_worker`, `worker_not_finished`, `workflow_worker`, `no_history`,
+`active_pool_limit`). Its *policy* argument, the continuing parent's current
+policy, can only narrow the pool's. `aggregate` is the pool's latest aggregate,
+which a retry or continuation replaces. `active_pool` returns running pools; `retryable_pool` retains the finished
 TUI pool while a failed worker can be retried. Worker transcripts are written
 under `transcript_root`, by default `<session dir>/subagents` beside the
 conversation journal.
@@ -6412,11 +6424,43 @@ class WorkerLifecycle:  # agenthicc.subagents.pool
     undelivered_messages: int = 0
     cleanup_error: str = ""
     previous_attempts: tuple[SubagentResult, ...] = ()
+    continued: bool = False
 ```
 
 Authoritative immutable control state for one worker, distinct from its panel
 status. It records stop requests, cleanup outcomes, partial results, message
-acknowledgements, and retry history.
+acknowledgements, and retry history. `continued` is true while the current
+attempt resumes its worker's conversation (SUBAGENT-27).
+
+### WorkerHistory
+
+```python
+@dataclass(frozen=True, slots=True)
+class WorkerHistory:  # agenthicc.subagents.pool
+    messages: tuple[object, ...]
+    summary: str | None
+    turns: int
+    @classmethod
+    def capture(cls, memory: ShortTermMemory, window_tokens: int, turns: int) -> WorkerHistory: ...
+    def restore_into(self, memory: ShortTermMemory) -> None: ...
+```
+
+A worker's private conversation after a run, trimmed to its memory window and
+kept on the worker (`SubagentWorker.history`) so a later attempt can resume it
+with `SubagentWorker.resume`. `restore_into` copies the messages into a fresh
+memory and closes any tool call a stopped worker left without a result.
+
+### ContinuationRefusal
+
+```python
+@dataclass(frozen=True, slots=True)
+class ContinuationRefusal:  # agenthicc.subagents.pool
+    code: str
+    reason: str
+```
+
+Why `SubagentPool.continue_refusal(worker_id)` says a worker cannot be continued:
+a stable `code` and a sentence the parent model reads.
 
 ### WorkerLifecyclePhase
 
@@ -6827,6 +6871,22 @@ async def retry_subagent(pool_id: str, worker_id: str) -> dict[str, object]: ...
 
 Re-run a failed or cancelled worker of a finished pool. Refusal reasons come
 from `SubagentPool.retry_refusal(worker_id)`.
+
+### continue_subagent
+
+```python
+async def continue_subagent(pool_id: str, worker_id: str, message: str) -> dict[str, object]: ...
+```
+
+Give a finished worker a follow-up; it resumes its own conversation as a new
+attempt and the call waits for it. Returns `ok`, `attempt`, `continued`,
+`results`, `evidence`, `error`, `error_code` and `stop_reason`. A refusal returns
+`ok: False` with `error_code` (`pool_running`, `unknown_worker`,
+`worker_not_finished`, `workflow_worker`, `no_history`, `active_pool_limit`,
+`isolation_unavailable`, `pool_not_continuable`, or `pool_not_held` for a pool
+dropped from the `MAX_FINISHED_POOL_HANDLES` (32) most recent finished pools or
+finished before a restart) and a reason. The worker's policy is the pool's
+narrowed by the caller's current policy.
 
 ### ExecSettings
 

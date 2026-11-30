@@ -100,6 +100,7 @@ if TYPE_CHECKING:
     from agenthicc.subagents.workflow_task import WorkflowTaskRefusal, WorkflowTaskSelection
     from agenthicc.subagents.workflow_worker import WorkflowWorkerReceipt
     from lauren_ai._agents._runner import AgentRunnerBase
+    from lauren_ai._memory import ShortTermMemory
     from lauren_ai._transport import TokenUsage
     from agenthicc.config import ExecutionSettings, SubagentSettings
     from agenthicc.kernel.processor import EventProcessor
@@ -127,6 +128,8 @@ __all__ = [
     "SubagentResult",
     "SubagentTask",
     "SubagentWorker",
+    "ContinuationRefusal",
+    "WorkerHistory",
     "WorkerLifecycle",
     "WorkerLifecyclePhase",
     "WorkerState",
@@ -372,6 +375,9 @@ class WorkerLifecycle:
     undelivered_messages: int = 0
     cleanup_error: str = ""
     previous_attempts: tuple[SubagentResult, ...] = ()
+    #: Whether the current attempt resumed its worker's own conversation
+    #: (SUBAGENT-27) instead of starting from the task text.
+    continued: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1373,6 +1379,56 @@ def _completion_text(completion: object) -> str:
 # ── worker ────────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True, slots=True)
+class WorkerHistory:
+    """A finished worker's private conversation, kept so the worker can be continued.
+
+    ``messages`` are lauren-ai provider messages (dicts and typed message
+    objects), so they are held as ``object``: nothing here reads their shape,
+    it only hands them back to a fresh :class:`ShortTermMemory`. The history is
+    trimmed to the worker's memory window before it is kept, so what a finished
+    pool holds is what the worker's next request would have carried anyway.
+    """
+
+    messages: tuple[object, ...]
+    summary: str | None
+    #: Provider turns the worker used across every run so far.
+    turns: int
+
+    @classmethod
+    def capture(cls, memory: ShortTermMemory, window_tokens: int, turns: int) -> WorkerHistory:
+        """Keep *memory*, cut to *window_tokens*, as an independent copy."""
+        memory.trim_to_fit(window_tokens)
+        # ``snapshot`` is a deep copy typed ``Any`` by lauren-ai: a dict with
+        # ``messages`` and ``summary``; its ``tool_exchange`` is not kept.
+        snapshot = cast("Mapping[str, object]", memory.snapshot())
+        messages = snapshot.get("messages")
+        summary = snapshot.get("summary")
+        return cls(
+            messages=tuple(cast("list[object]", messages)) if isinstance(messages, list) else (),
+            summary=summary if isinstance(summary, str) else None,
+            turns=turns,
+        )
+
+    def restore_into(self, memory: ShortTermMemory) -> None:
+        """Replace *memory*'s content with a copy of this history, then heal it.
+
+        A worker that was stopped or timed out mid tool exchange left a call
+        without its result; ``ensure_valid`` closes it with an explicit error
+        result so the provider accepts the next request.
+        """
+        memory.restore({"messages": deepcopy(list(self.messages)), "summary": self.summary})
+        memory.ensure_valid()
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuationRefusal:
+    """Why a worker cannot be continued, with a stable code for the caller."""
+
+    code: str
+    reason: str
+
+
 class SubagentWorker:
     """Executes one SubagentTask using an isolated AgentRunnerBase instance."""
 
@@ -1620,6 +1676,23 @@ class SubagentWorker:
         self._last_completed_text = ""
         #: The tool a model still wrote as text after one correction, if any.
         self._unexecuted_tool_call = ""
+        #: This worker's conversation after its last run (SUBAGENT-27).
+        self._history: WorkerHistory | None = None
+        #: A finished worker's conversation this attempt resumes, if it does.
+        self._resumed: WorkerHistory | None = None
+
+    @property
+    def history(self) -> WorkerHistory | None:
+        """The conversation a later attempt can resume; ``None`` before the worker ran."""
+        return self._history
+
+    def resume(self, history: WorkerHistory) -> None:
+        """Start from *history* instead of from an empty conversation.
+
+        The worker is otherwise built like any attempt, so its policy, tools
+        and workspace are the pool's; only the conversation carries over.
+        """
+        self._resumed = history
 
     def _transport(self) -> object:
         """The transport this worker calls: its profile's, else the parent's."""
@@ -1945,7 +2018,7 @@ class SubagentWorker:
         self._successful_executions.clear()
         self._blocked_calls.clear()
         self._changed_paths.clear()
-        self._turns = 0
+        self._turns = self._resumed.turns if self._resumed is not None else 0
         self._limit_stop = ""
         self._result_value = None
         self._result_text = ""
@@ -2438,6 +2511,8 @@ class SubagentWorker:
             memory = _ObservedMemory(max_tokens=self._memory_tokens)
         else:
             memory = ShortTermMemory(max_tokens=self._memory_tokens)
+        if self._resumed is not None:
+            self._resumed.restore_into(memory)
         result: dict[str, str] = {"text": ""}
         from dataclasses import fields as dataclass_fields
 
@@ -2667,6 +2742,9 @@ class SubagentWorker:
         finally:
             if usage_tracker is not None:
                 usage_tracker.finalize("completed" if result["text"] else "failed")
+            # Kept whatever the outcome, so a stopped or failed worker can be
+            # continued as well as a successful one (SUBAGENT-27).
+            self._history = WorkerHistory.capture(memory, self._memory_tokens, self._turns)
         return result["text"]
 
 
@@ -3003,6 +3081,8 @@ class SubagentPool:
         self._attempt_runners: dict[str, Callable[[SubagentWorker], Awaitable[SubagentResult]]] = {}
         self._lifecycles: dict[str, WorkerLifecycle] = {}
         self._results: dict[str, SubagentResult] = {}
+        #: The pool's latest aggregate: its first run's, then each later attempt's.
+        self._aggregate: AggregatedResult | None = None
         self._unwatch_usage: Callable[[], None] | None = None
         self._background_requested = asyncio.Event()
         self.detach_available = True
@@ -3013,6 +3093,15 @@ class SubagentPool:
     def state(self) -> SubagentPoolState:
         """The pool's latest snapshot."""
         return self._state
+
+    @property
+    def aggregate(self) -> AggregatedResult | None:
+        """The aggregate of the pool's latest results, once it has finished.
+
+        A retry or a continuation replaces one worker's result, so this, not
+        the aggregate the first run returned, is what a later reader sees.
+        """
+        return self._aggregate
 
     def request_background(self) -> bool:
         """Detach the active pool from its parent tool call (Ctrl+B)."""
@@ -3205,12 +3294,15 @@ class SubagentPool:
         spec: SubagentTypeSpec,
         index: int,
         progress: _WorkerProgress,
+        *,
+        policy: SubagentExecutionPolicy | None = None,
     ) -> SubagentWorker:
         """Build one worker attempt under the pool's immutable policy.
 
-        The first attempt and every retry use this one constructor, so a retry
-        runs on the same model, budget scope, depth and event sinks as the
-        attempt it repeats.
+        The first attempt, every retry and every continuation use this one
+        constructor, so a later attempt runs on the same model, budget scope,
+        depth and event sinks as the attempt it repeats. *policy* replaces the
+        pool's own only with a narrower one (see :meth:`continue_worker`).
         """
         worker_type = WorkflowWorker if task.workflow is not None else SubagentWorker
         worker = worker_type(
@@ -3229,7 +3321,7 @@ class SubagentPool:
             provider_options=self._provider_options,
             approval_svc=self._approval_svc,
             workspace_access=self._workspace_access,
-            policy=self._policy,
+            policy=policy if policy is not None else self._policy,
             # The type's own declared policy narrows the inherited one. The
             # first-attempt constructor used to omit it, so a type declared
             # read-only ran with its parent's capabilities until a retry.
@@ -3298,22 +3390,147 @@ class SubagentPool:
         """Retry one failed or cancelled worker without rerunning its siblings."""
         if self.retry_refusal(worker_id):
             return None
+        task = self._task_for(worker_id)
+        task = await self._isolate_attempt(task, attempt="retry")
+        return await self._run_new_attempt(worker_id, task)
+
+    async def _isolate_attempt(
+        self, task: SubagentTask, *, attempt: Literal["retry", "continuation"]
+    ) -> SubagentTask:
+        """Give a retry or continuation the worktree its first attempt had (SUBAGENT-24).
+
+        A pinned workflow worker, or a worker that ran in a git worktree, gets a
+        new worktree cut from the parent's current workspace, whatever the pool's
+        size now. A worker that shared the workspace keeps sharing it. A worktree
+        that cannot be made raises :class:`SubagentAdmissionError` before any
+        state changes. Returns *task* bound to the pool's current task entry, with
+        its own description (a continuation's message) kept.
+        """
+        if task.workflow is None and task.task_id not in self._isolated_tasks:
+            return task
+        _ACTIVE_POOLS[self.pool_id] = self
+        try:
+            await self._prepare_isolation((task,), retry=True, attempt=attempt)
+        except BaseException:
+            await self._release_isolation()
+            _ACTIVE_POOLS.pop(self.pool_id, None)
+            raise
+        return replace(self._task_for(task.task_id), task_description=task.task_description)
+
+    def continue_refusal(self, worker_id: str) -> ContinuationRefusal | None:
+        """Why ``continue_worker(worker_id, ...)`` would refuse, or ``None`` when it may run.
+
+        Pure, like :meth:`retry_refusal`. Unlike a retry, a continuation is
+        allowed after success: it is a follow-up, not a repeat.
+        """
+        if self.pool_id in _ACTIVE_POOLS or self._state.active:
+            return ContinuationRefusal(
+                "pool_running",
+                "the pool is still running; a worker can be continued after it finishes",
+            )
+        lifecycle = self._lifecycles.get(worker_id)
+        previous = self._results.get(worker_id)
+        worker = self._workers.get(worker_id)
+        if lifecycle is None or previous is None or worker is None:
+            return ContinuationRefusal(
+                "unknown_worker", f"unknown worker {worker_id!r} in pool {self.pool_id}"
+            )
+        if lifecycle.phase in {"pending", "running", "waiting", "requested", "cancelling"}:
+            return ContinuationRefusal(
+                "worker_not_finished",
+                f"the worker is {lifecycle.phase}; only a finished worker is continued",
+            )
+        task = next((item for item in self._tasks if item.task_id == worker_id), None)
+        if task is None or isinstance(worker, WorkflowWorker) or task.workflow is not None:
+            return ContinuationRefusal(
+                "workflow_worker",
+                "a pinned workflow worker has no conversation to continue; retry it instead",
+            )
+        if (
+            worker.history is None
+            or self._attempt_runners.get(worker_id) is None
+            or worker_id not in self._worker_specs
+            or worker_id not in self._worker_indices
+            or worker_id not in self._progress
+        ):
+            return ContinuationRefusal(
+                "no_history",
+                "the worker never ran, so it has no conversation to continue; "
+                "retry it or spawn a new one",
+            )
+        admission = self._admission_refusal()
+        if admission:
+            return ContinuationRefusal(
+                "active_pool_limit",
+                f"a continuation would exceed the active-pool limit: {admission}",
+            )
+        return None
+
+    async def continue_worker(
+        self,
+        worker_id: str,
+        message: str,
+        *,
+        policy: SubagentExecutionPolicy | None = None,
+    ) -> SubagentResult | None:
+        """Run another attempt of a finished worker on its own conversation (SUBAGENT-27).
+
+        The worker is built exactly as a retry builds one, so it keeps the
+        pool's model, depth, event sinks and policy; the only thing carried over
+        is the conversation, to which *message* is added as the next user turn.
+        It is a new attempt: it counts in the worker's attempt history, its
+        turns add to the worker's total, its spend lands under the same ledger
+        run, and its evidence (tool calls, changed paths) is its own, so a
+        mutating role that only talks in this attempt fails ``missing_mutation``
+        like any other attempt. *policy*, the continuing parent's current
+        policy, can only narrow the pool's: the worker never gains a capability
+        its parent has since lost. Returns ``None`` when it refuses; the pure
+        :meth:`continue_refusal` says why.
+        """
+        if self.continue_refusal(worker_id) is not None:
+            return None
+        previous_worker = self._workers[worker_id]
+        history = previous_worker.history
+        assert history is not None  # continue_refusal checked it
+        base = self._task_for(worker_id)
+        task = replace(base, task_description=message)
+        # A continuation is isolated as the worker's first attempt was, exactly
+        # as a retry is. It runs before anything changes, so a refusal leaves
+        # the worker as it was.
+        task = await self._isolate_attempt(task, attempt="continuation")
+        effective = (
+            self._policy.restrict_by(policy)
+            if self._policy is not None and policy is not None
+            else self._policy
+        )
+        return await self._run_new_attempt(
+            worker_id, task, resume=history, policy=effective, continued=True
+        )
+
+    def _task_for(self, worker_id: str) -> SubagentTask:
+        return next(item for item in self._tasks if item.task_id == worker_id)
+
+    async def _run_new_attempt(
+        self,
+        worker_id: str,
+        task: SubagentTask,
+        *,
+        resume: WorkerHistory | None = None,
+        policy: SubagentExecutionPolicy | None = None,
+        continued: bool = False,
+    ) -> SubagentResult:
+        """Run the next attempt of one worker of a finished pool.
+
+        Shared by :meth:`retry_worker` and :meth:`continue_worker`: it bumps the
+        attempt, builds the worker with :meth:`_make_worker`, runs it through
+        the pool's own attempt runner and republishes the pool's aggregate.
+        """
         lifecycle = self._lifecycles[worker_id]
         previous = self._results[worker_id]
         runner = self._attempt_runners[worker_id]
-        task = next(item for item in self._tasks if item.task_id == worker_id)
         spec = self._worker_specs[worker_id]
         index = self._worker_indices[worker_id]
         progress = self._progress[worker_id]
-        if task.workflow is not None or worker_id in self._isolated_tasks:
-            _ACTIVE_POOLS[self.pool_id] = self
-            try:
-                await self._prepare_isolation((task,), retry=True)
-            except BaseException:
-                await self._release_isolation()
-                _ACTIVE_POOLS.pop(self.pool_id, None)
-                raise
-            task = next(item for item in self._tasks if item.task_id == worker_id)
 
         lifecycle = replace(
             lifecycle,
@@ -3324,12 +3541,15 @@ class SubagentPool:
             undelivered_messages=0,
             cleanup_error="",
             previous_attempts=(*lifecycle.previous_attempts, previous),
+            continued=continued,
         )
         self._set_lifecycle(lifecycle)
         self._stop_events[worker_id] = asyncio.Event()
         if self._communication is not None:
             self._communication = self._communication.for_retry(worker_id)
-        worker = self._make_worker(task, spec, index, progress)
+        worker = self._make_worker(task, spec, index, progress, policy=policy)
+        if resume is not None:
+            worker.resume(resume)
         self._workers[worker_id] = worker
         if self._transcript_root is not None:
             self._transcripts = self._open_transcripts(self._transcript_root)
@@ -3351,7 +3571,11 @@ class SubagentPool:
             TranscriptEvent(
                 "attempt_started",
                 time.time(),
-                text=f"attempt {lifecycle.attempt}",
+                text=(
+                    f"attempt {lifecycle.attempt}: continues its conversation"
+                    if continued
+                    else f"attempt {lifecycle.attempt}"
+                ),
                 phase="pending",
                 attempt=lifecycle.attempt,
             ),
@@ -3392,6 +3616,7 @@ class SubagentPool:
                     result if item.task_id == worker_id else item for item in ordered_results
                 ]
             aggregate = self._with_usage(_aggregate(self.pool_id, ordered_results, self._registry))
+            self._aggregate = aggregate
             self._state = replace(self._state, finished_at=time.time())
             self._publish()
             await self._emit_pool_completed(aggregate)
@@ -3516,7 +3741,11 @@ class SubagentPool:
         )
 
     async def _prepare_isolation(
-        self, selected: Sequence[SubagentTask] | None = None, *, retry: bool = False
+        self,
+        selected: Sequence[SubagentTask] | None = None,
+        *,
+        retry: bool = False,
+        attempt: Literal["retry", "continuation"] = "retry",
     ) -> None:
         """Give each file-changing worker its own git worktree (SUBAGENT-15).
 
@@ -3525,7 +3754,7 @@ class SubagentPool:
         repository, otherwise running shared (and saying so in the digest);
         ``worktree`` isolates even one worker and refuses the pool when it cannot.
 
-        A *retry* (SUBAGENT-24) prepares a worktree for exactly the selected
+        A *retry* (SUBAGENT-24), and a continuation (SUBAGENT-27), prepares a worktree for exactly the selected
         workers whose first attempt had one, whatever the pool's size now, from a
         fresh snapshot of the parent's current workspace. It never falls back to
         the shared workspace: a worktree that cannot be made refuses the retry.
@@ -3607,7 +3836,7 @@ class SubagentPool:
                     )
             if retry and ordinary:
                 raise SubagentAdmissionError(
-                    f"the retry needs its own worktree, as the first attempt had, but {reason}"
+                    f"the {attempt} needs its own worktree, as the first attempt had, but {reason}"
                 )
             if mode == "worktree":
                 if ordinary:
@@ -4138,6 +4367,7 @@ class SubagentPool:
         if self._isolation_note:
             digest = replace(digest, text=f"{digest.text}\n\n=== Note ===\n{self._isolation_note}")
         aggregated = self._with_usage(digest)
+        self._aggregate = aggregated
         await self._emit_pool_completed(aggregated)
         # The finished pool stays on the panel while it has rows to show.
         self._state = replace(self._state, finished_at=time.time())
@@ -4491,6 +4721,11 @@ class SubagentPool:
         await self._emit_kernel_event(event)
         self._append_scroll_event(event)
 
+    def _continued_field(self, worker_id: str) -> dict[str, object]:
+        """``{"continued": True}`` while the worker's attempt resumes its conversation."""
+        lifecycle = self._lifecycles.get(worker_id)
+        return {"continued": True} if lifecycle is not None and lifecycle.continued else {}
+
     def _routing_fields(self, task: SubagentTask) -> dict[str, object]:
         """The model, effort and provider *task* runs with, as its worker resolves them."""
         spec = self._worker_specs.get(task.task_id)
@@ -4534,6 +4769,7 @@ class SubagentPool:
                     **self._display_fields(
                         "task", worker._task.task_description, _MAX_DISPLAY_TASK_CHARS
                     ),
+                    **self._continued_field(worker._task.task_id),
                 },
             )
         )
@@ -4559,6 +4795,7 @@ class SubagentPool:
             ),
             "done": self._state.done,
             "total": self._state.total,
+            **self._continued_field(result.task_id),
         }
         if result.integration:
             fields.update(
