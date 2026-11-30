@@ -10,7 +10,6 @@ related_prds:
   - PRD-190 # OpenAI-compatible reasoning_content round-trip
   - PRD-196 # Resume after permanent provider errors
   - PRD-222 # Scoped server authentication and authorization
-  - PRD-237 # Provider routing, budgets and fallback
   - PRD-266 # Endpoint-derived model autocompletion
   - PRD-267 # --effort and /effort (mapped onto the Responses `reasoning` field here)
 tags:
@@ -26,8 +25,8 @@ tags:
 # PRD-268 — Use a ChatGPT Plan (Including Its Codex Allowance) Through Sign in with ChatGPT
 
 **Related documents:** [PRD index](README.md) ·
-[PRD-162 — provider profiles](prd-162-provider-connection-profiles-and-modal-endpoints.md) ·
-[PRD-267 — `--effort`](prd-267-effort-cli-flag-and-slash-command.md)
+PRD-162 (provider profiles) and PRD-267 (`--effort`), both pruned from this directory and
+available in git history
 
 ## 1. Summary
 
@@ -421,7 +420,7 @@ accepted shape.
   no tool that forwards raw requests).
 - **No pooling or rotation.** One account is active per process. A usage-limit error never
   selects another account or a different provider.
-- **No silent billing change.** `chatgpt` is excluded from PRD-237 fallback chains. On
+- **No silent billing change.** agenthicc has no provider fallback, and any future one must exclude `chatgpt`. On
   `subscription_sharing_usage_limit_exceeded` the turn stops and the notice offers
   "Manage usage" and, as an explicit choice, `/model` to pick an API-key provider.
 
@@ -898,9 +897,9 @@ Everything the earlier record listed as blocked is built, against the fake serve
 | Token shapes (a JWT, a bearer credential) redacted in `config` output and the session export | `config.py` (`_redact_value`), `tui/runtime/session_export.py` |
 | Replaced, not layered: `test_chatgpt_api_key_provider.py` (it exercised the Chat Completions transport only to watch the credential hand-off) is superseded by `test_chatgpt_transport.py` | `tests/integration/` |
 
-No automatic fallback exists to exclude `chatgpt` from: PRD-237 is a proposal with no code, and
-nothing in the retry or failure path ever changes provider, account or billing route. The rule is
-recorded in PRD-237's cross-reference and in the guide (D-8).
+No automatic fallback exists to exclude `chatgpt` from: nothing in the retry or failure path ever
+changes provider, account or billing route. The rule is recorded in the guide (D-8) so that any
+future routing or fallback feature starts from it.
 
 ### 17.3 Deviations and additions the PRD did not spell out
 

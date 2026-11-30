@@ -758,7 +758,7 @@ project information that cannot be identified reliably by generic redaction.
 
 Never delete the entire home or workspace directory to clear a session. Remove
 one identified session directory or use a future retention command once the
-storage lifecycle work in PRD-138 P1.3 is implemented.
+storage lifecycle work is implemented.
 
 ## Background-session registry
 

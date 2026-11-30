@@ -2162,7 +2162,7 @@ This preserves unaffected route/asset research while forcing dependent work to
 be revalidated.
 
 The research-fidelity contract is implemented in
-[PRD-178](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-178-reconstruct-site-ui-fidelity-research.md). It
+PRD-178. It
 requires the opening research phases to account for every in-scope
 route/surface, viewport, visual state, interaction trace, responsive rule, and
 asset before implementation begins, with a tool-controlled completeness gate.
@@ -2249,4 +2249,4 @@ Current implementation caveats to account for when authoring workflows:
   `runner_factory()` hook, and restart the session after changing the file.
 
 The known workflow correctness findings are retained in
-`docs/reference/workflow-review.md` and prioritized in PRD-138 P1.1.
+`docs/reference/workflow-review.md`.

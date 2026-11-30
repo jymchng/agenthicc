@@ -12,7 +12,7 @@ related_prds:
 
 # SUBAGENT-23 — Tell a worker how much nesting depth it has left
 
-Implements proposal E4 of [SUBAGENT-20](SUBAGENT-20-capability-gaps-and-enhancements.md),
+Implements proposal E4 of SUBAGENT-20,
 tracked as [issue #57](https://github.com/jymchng/agenthicc/issues/57), which
 the owner labelled `should-implement`.
 

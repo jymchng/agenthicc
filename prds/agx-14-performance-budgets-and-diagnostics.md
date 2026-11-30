@@ -182,6 +182,6 @@ tolerance:
 
 ## Sources
 
-- PRD-176 latency budgets: [prd-176](prd-176-fast-progressive-startup.md)
-- PRD-209 interactive latency targets: [prd-209](prd-209-low-latency-agents-tui.md)
-- PRD-250 two-directional type ratchet: [prd-250](prd-250-code-quality-evaluation-and-improvement-programme.md)
+- PRD-176 latency budgets
+- PRD-209 interactive latency targets
+- PRD-250 two-directional type ratchet

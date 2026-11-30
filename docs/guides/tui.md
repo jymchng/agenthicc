@@ -1610,5 +1610,5 @@ reactive store, not the kernel state.
 `TUISession` and workflow runners emit kernel events for durable domain changes
 and update reactive signals for immediate presentation. If a change survived in
 the session but not after restart, it was written to the reactive side.
-Consolidating this boundary is tracked as PRD-138 P0.3, so state which model is
+Consolidating this boundary is open work, so state which model is
 authoritative and how replay behaves before adding a field to either.

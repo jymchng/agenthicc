@@ -220,8 +220,8 @@ after the documentation campaign's navigation fixes:
    mechanically re-checked: 21 of 33 remain open, 7 are resolved, and 2 need
    targeted revalidation. Treat that page's prose as the original record and its
    status table as current.
-8. PRD-138 P0.2 still owns the decision to implement a supported server API or
-   to remove compatibility-only API configuration and historical references.
+8. The decision to implement a supported server API or to remove
+   compatibility-only API configuration and historical references is still open.
 
 ## How to use this document
 

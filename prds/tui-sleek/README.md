@@ -6,11 +6,10 @@ These PRDs redesign agenthicc's interactive screen so that it is quieter, more c
 - Claude Code 2.1.318, OpenAI Codex 0.166.0 and OpenCode 1.15.11, run in the same 120×40 pane;
 - Qoder and DeepSeek Harness, from their documentation.
 
-Start with the study, [TUX-00](TUX-00-study-sleek-ergonomic-tui.md). It holds the screenshots (`screens/`), the 21 findings (F1–F21) with their `file:line` evidence, the comparison table and the design principles.
+The study behind them (TUX-00: the screenshots, the 21 findings F1–F21 with their `file:line` evidence, the comparison table and the design principles) is no longer kept here. The screenshots it used stay in `screens/`, and the PRDs below cite the findings by number.
 
 | PRD | Title | Fixes | Priority |
 |---|---|---|---|
-| [TUX-00](TUX-00-study-sleek-ergonomic-tui.md) | Study | — (evidence, comparison, routing) | — |
 | [TUX-01](TUX-01-design-tokens-and-themes.md) | Design tokens, themes and glyphs | F1 244 colour literals; F2 light terminals; F4 tofu glyphs | P0 (foundation) |
 | [TUX-02](TUX-02-layout-and-status-line.md) | Screen layout and one status line | F5 five status rows; F6 repeated info; F8 two hint rows | P0 |
 | [TUX-03](TUX-03-welcome-and-first-run.md) | Welcome header and first run | F7 placeholder card; missing-key onboarding | P1 |

@@ -16,7 +16,7 @@ related_prds:
 
 # SUBAGENT-31 — No subagent time cap
 
-Supersedes [SUBAGENT-21](SUBAGENT-21-role-timeout-when-a-spawn-gives-none.md).
+Supersedes SUBAGENT-21.
 Owner decision, final: subagents have **no time cap at all and no per-role time
 cap**. A worker runs until it finishes, fails, or is stopped on purpose.
 
@@ -157,7 +157,7 @@ superseded. `CHANGELOG.md` is left for the owner's single changelog change.
 ## Relation to other work
 
 Continues the removal of the turn, tool-call, iteration and budget limits
-([SUBAGENT-06](../SUBAGENT-06-pool-budgets-and-limits.md), now only admission
+(SUBAGENT-06, now only admission
 limits). Supersedes SUBAGENT-21, which cannot stand beside it. The branch
 `feat/subagent-no-time-cap` implemented the same removal on an older base; this
 PRD applies it on top of the SUBAGENT-21 merge, which also removes what

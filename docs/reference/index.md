@@ -62,4 +62,4 @@ set of `### Symbol` headings to remain a superset of `agenthicc.__all__` and
 `agenthicc.kernel.__all__`.
 
 There is no REST API reference because `src/agenthicc/api/` is absent; see
-[API status](api.md). That product decision is tracked in PRD-138.
+[API status](api.md). That product decision is still open.

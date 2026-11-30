@@ -31,4 +31,4 @@ contracts.
 Older versions of this file described a prompt-toolkit `TranscriptModel`,
 `render_frame_ansi`, and `TUIEventAdapter`. Those modules are not present in the
 current source tree. This pointer remains so direct links fail safely while the
-repository finishes the documentation migration in PRD-138.
+repository finishes the documentation migration.

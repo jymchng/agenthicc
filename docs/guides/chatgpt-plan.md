@@ -41,9 +41,9 @@ names, context windows and supported reasoning levels; `/model chatgpt` opens th
 - It never reads the Codex CLI's `~/.codex/auth.json`, never uses the Codex OAuth client,
   and never calls ChatGPT's `backend-api`: requests go to `https://api.openai.com/v1`.
 - It never switches silently between your plan and an API key, never rotates or pools
-  accounts, and never falls back to another provider when the plan runs out. `chatgpt` is
-  never a fallback source or target (PRD-237). When a limit is reached the turn stops and you
-  may choose another provider with `/model` yourself.
+  accounts, and never falls back to another provider when the plan runs out. agenthicc has no
+  provider fallback at all, so `chatgpt` can be neither a fallback source nor a target. When a
+  limit is reached the turn stops and you may choose another provider with `/model` yourself.
 - It never sends your plan token anywhere else: a `base_url` or an `Authorization` header in
   the configuration is refused for this provider rather than ignored.
 - It never stores a token in `agenthicc.toml`, the conversation journal, the kernel event
