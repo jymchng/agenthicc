@@ -787,7 +787,7 @@ async def test_a_retry_that_cannot_isolate_is_reported_to_the_model_with_its_rea
         raise SubagentAdmissionError("the retry needs its own worktree, as the first attempt had")
 
     try:
-        first = await spawn(tasks=[{"type": "researcher", "task": "a"}], timeout_s=30)  # type: ignore[operator]
+        first = await spawn(tasks=[{"type": "researcher", "task": "a"}])  # type: ignore[operator]
         assert first["failed"] == 1
         monkeypatch.setattr(SubagentPool, "retry_worker", refuse)
 
