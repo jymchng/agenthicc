@@ -5328,6 +5328,7 @@ class SubagentSettings:
     spawn_mode: SpawnMode = "background"
     on_clarification: Literal["queue", "fail"] | None = None
     isolation: Literal["auto", "worktree", "shared"] = "auto"
+    worktree_bootstrap: bool = True
 
     def on_clarification_for(self, *, interactive: bool) -> Literal["queue", "fail"]: ...
     depth_limits: Mapping[int, SubagentDepthLimit]
@@ -6382,7 +6383,10 @@ cancels a worker immediately and retains completed-turn text as partial output;
 `drain` lets a running worker finish and keeps queued workers from starting.
 `stop_worker` is the user-panel abort shorthand. `retry_worker` starts another
 attempt for one failed or cancelled worker after the pool has finished; it never
-reruns successful siblings and preserves attempt history. `active_pool` returns running pools; `retryable_pool` retains the finished
+reruns successful siblings and preserves attempt history. The attempt is isolated as
+its first attempt was: a worker that ran in a git worktree is retried in a new
+worktree cut from the parent's current state, and a retry that cannot get that
+worktree raises `SubagentAdmissionError` instead of running in the shared workspace. `active_pool` returns running pools; `retryable_pool` retains the finished
 TUI pool while a failed worker can be retried. Worker transcripts are written
 under `transcript_root`, by default `<session dir>/subagents` beside the
 conversation journal.

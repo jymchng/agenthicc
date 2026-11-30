@@ -1343,6 +1343,11 @@ class SubagentSettings:
     #: workspace is a git repository; ``worktree`` always does (and refuses the
     #: pool when it cannot); ``shared`` keeps every worker in one directory.
     isolation: Literal["auto", "worktree", "shared"] = "auto"
+    #: Prepare each pool worktree from the project (SUBAGENT-25): copy the
+    #: git-ignored files ``.worktreeinclude`` lists and run the *trusted* setup
+    #: steps of ``.agenthicc/environment.toml``. ``False`` leaves a worktree as
+    #: a bare checkout, the SUBAGENT-15 behaviour.
+    worktree_bootstrap: bool = True
     depth_limits: Mapping[int, SubagentDepthLimit] = field(default_factory=dict)
     depth_tiers: Mapping[int, Mapping[str, SubagentDepthTier]] = field(default_factory=dict)
 
@@ -1405,6 +1410,8 @@ class SubagentSettings:
             raise ValueError("subagents.on_clarification must be 'queue' or 'fail'")
         if self.isolation not in {"auto", "worktree", "shared"}:
             raise ValueError("subagents.isolation must be 'auto', 'worktree' or 'shared'")
+        if not isinstance(self.worktree_bootstrap, bool):
+            raise ValueError("subagents.worktree_bootstrap must be a boolean")
         if (
             isinstance(self.stop_grace_s, bool)
             or not isinstance(self.stop_grace_s, (int, float))
@@ -2222,6 +2229,7 @@ class AgenthiccConfig:
                 "spawn_mode": self.subagents.spawn_mode,
                 "on_clarification": self.subagents.on_clarification,
                 "isolation": self.subagents.isolation,
+                "worktree_bootstrap": self.subagents.worktree_bootstrap,
                 "depth_limits": {
                     str(depth): {
                         key: value
@@ -3039,6 +3047,9 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
     isolation = subagent_data.get("isolation", "auto")
     if not isinstance(isolation, str) or isolation not in {"auto", "worktree", "shared"}:
         raise ValueError("subagents.isolation must be 'auto', 'worktree' or 'shared'")
+    worktree_bootstrap = subagent_data.get("worktree_bootstrap", True)
+    if not isinstance(worktree_bootstrap, bool):
+        raise ValueError("subagents.worktree_bootstrap must be a boolean")
     collect_wait_max_s = subagent_data.get("collect_wait_max_s", 60.0)
     if isinstance(collect_wait_max_s, bool) or not isinstance(collect_wait_max_s, (int, float)):
         raise ValueError("subagents.collect_wait_max_s must be a number")
@@ -3061,6 +3072,7 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         spawn_mode=spawn_mode,
         on_clarification=cast(Literal["queue", "fail"] | None, on_clarification),
         isolation=cast(Literal["auto", "worktree", "shared"], isolation),
+        worktree_bootstrap=worktree_bootstrap,
     )
 
     workflow_options = _section(data.get("workflows"))

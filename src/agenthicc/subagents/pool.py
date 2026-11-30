@@ -2820,6 +2820,10 @@ class SubagentPool:
         #: Per-worker git worktrees for this pool, when it uses them (SUBAGENT-15).
         self._isolation: PoolIsolation | None = None
         self._workspaces: dict[str, WorkerWorkspace] = {}
+        #: Workers whose first attempt ran in a worktree of its own, kept for the
+        #: pool's life so a retry prepares isolation exactly as that attempt did
+        #: (SUBAGENT-24).
+        self._isolated_tasks: set[str] = set()
         self._isolation_note = ""
         self._tasks = tasks
         from agenthicc.workflows.stack_tools import current_workflow_tools
@@ -3173,10 +3177,10 @@ class SubagentPool:
         spec = self._worker_specs[worker_id]
         index = self._worker_indices[worker_id]
         progress = self._progress[worker_id]
-        if task.workflow is not None:
+        if task.workflow is not None or worker_id in self._isolated_tasks:
             _ACTIVE_POOLS[self.pool_id] = self
             try:
-                await self._prepare_isolation((task,))
+                await self._prepare_isolation((task,), retry=True)
             except BaseException:
                 await self._release_isolation()
                 _ACTIVE_POOLS.pop(self.pool_id, None)
@@ -3379,13 +3383,20 @@ class SubagentPool:
             for tool in tools
         )
 
-    async def _prepare_isolation(self, selected: Sequence[SubagentTask] | None = None) -> None:
+    async def _prepare_isolation(
+        self, selected: Sequence[SubagentTask] | None = None, *, retry: bool = False
+    ) -> None:
         """Give each file-changing worker its own git worktree (SUBAGENT-15).
 
         ``subagents.isolation``: ``shared`` never isolates; ``auto`` isolates when
         two or more workers can change files and the workspace is a git
         repository, otherwise running shared (and saying so in the digest);
         ``worktree`` isolates even one worker and refuses the pool when it cannot.
+
+        A *retry* (SUBAGENT-24) prepares a worktree for exactly the selected
+        workers whose first attempt had one, whatever the pool's size now, from a
+        fresh snapshot of the parent's current workspace. It never falls back to
+        the shared workspace: a worktree that cannot be made refuses the retry.
         """
         settings = self._subagent_settings
         mode = settings.isolation if settings is not None else "auto"
@@ -3393,14 +3404,25 @@ class SubagentPool:
         required = [
             task for task in tasks if task.workflow is not None and task.workflow.requires_worktree
         ]
-        ordinary = [
-            task
-            for task in tasks
-            if task.workflow is None
-            and task.workflow_refusal is None
-            and self._can_change_workspace(task)
-        ]
-        if mode == "shared" or (mode == "auto" and len(ordinary) < 2):
+        if retry:
+            ordinary = [
+                task
+                for task in tasks
+                if task.workflow is None
+                and task.workflow_refusal is None
+                and task.task_id in self._isolated_tasks
+            ]
+        else:
+            ordinary = [
+                task
+                for task in tasks
+                if task.workflow is None
+                and task.workflow_refusal is None
+                and self._can_change_workspace(task)
+            ]
+            if mode == "auto" and len(ordinary) < 2:
+                ordinary = []
+        if mode == "shared":
             ordinary = []
         working = [*required, *ordinary]
         if not working:
@@ -3425,6 +3447,7 @@ class SubagentPool:
                         session_id=self._conversation_id,
                         pool_id=self.pool_id,
                         worktree_root=root / ".agenthicc" / "worktrees" if required else None,
+                        bootstrap=settings.worktree_bootstrap if settings is not None else True,
                     )
                     workspaces = await created.prepare([task.task_id for task in working])
                     isolation = created
@@ -3444,6 +3467,10 @@ class SubagentPool:
                             task.workflow.definition.name, "workflow_workspace_unavailable", reason
                         ),
                     )
+            if retry and ordinary:
+                raise SubagentAdmissionError(
+                    f"the retry needs its own worktree, as the first attempt had, but {reason}"
+                )
             if mode == "worktree":
                 if ordinary:
                     raise SubagentAdmissionError(f"subagents.isolation is 'worktree' but {reason}")
@@ -3453,6 +3480,9 @@ class SubagentPool:
             )
             return
         self._isolation, self._workspaces = isolation, workspaces
+        self._isolated_tasks.update(workspaces)
+        if not retry and isolation.notes:
+            self._isolation_note = " ".join(filter(None, (self._isolation_note, *isolation.notes)))
 
     async def _release_isolation(self) -> None:
         """Remove this pool's worktrees, keeping those holding unapplied work."""

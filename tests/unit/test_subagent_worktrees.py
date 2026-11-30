@@ -85,6 +85,7 @@ async def _spawn(
     isolation: str = "auto",
     tool_names: frozenset[str] | None = None,
     registry: SubagentTypeRegistry | None = None,
+    bootstrap: bool = True,
 ) -> dict[str, object]:
     state = AppState.create()
     state.active_mode.set(build_default_registry().get("Yolo"))
@@ -104,7 +105,7 @@ async def _spawn(
         ),
         app_state=state,
         workspace_access=policy,
-        subagent_settings=SubagentSettings(isolation=isolation),
+        subagent_settings=SubagentSettings(isolation=isolation, worktree_bootstrap=bootstrap),
         registry=registry,
     )
     token = set_current_workspace_access(policy)
@@ -484,3 +485,79 @@ async def test_a5_parallel_workers_with_only_command_or_git_write_tools_are_isol
     )
     assert result["ok"] is True
     assert len(roots) == 2 and repo not in roots
+
+
+# ── SUBAGENT-25: the project's ignored files and setup reach the worktree ────
+
+
+def _project_with_env(repo: Path) -> None:
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / ".worktreeinclude").write_text("# what the tests need\n.env\n")
+    (repo / ".env").write_text("TOKEN=abc\n")
+
+
+def _copy_env_and_write_beta(transport: MockTransport) -> None:
+    transport.queue_tool_use(
+        "run_bash", {"command": "cat .env > copied.txt || true"}, tool_use_id="a"
+    )
+    transport.queue_tool_use("write_file", {"path": "beta.py", "content": "B\n"}, tool_use_id="b")
+    transport.queue_response(_final("done"))
+    transport.queue_response(_final("done"))
+
+
+async def test_a_worker_in_a_worktree_can_use_a_listed_git_ignored_file(repo: Path) -> None:
+    _project_with_env(repo)
+    transport = MockTransport()
+    _copy_env_and_write_beta(transport)
+
+    result = await _spawn(repo, transport, _two_implementers())
+
+    assert result["ok"] is True
+    assert (repo / "copied.txt").read_text() == "TOKEN=abc\n"  # the worker saw .env
+    assert (repo / ".env").read_text() == "TOKEN=abc\n"
+    assert _worktrees(repo) == [str(repo)]
+
+
+async def test_worktree_bootstrap_off_gives_a_worker_a_bare_checkout(repo: Path) -> None:
+    _project_with_env(repo)
+    transport = MockTransport()
+    _copy_env_and_write_beta(transport)
+
+    result = await _spawn(repo, transport, _two_implementers(), bootstrap=False)
+
+    assert result["ok"] is True
+    assert (repo / "copied.txt").read_text() == ""  # no .env in the worktree
+
+
+async def test_an_untrusted_environment_manifest_is_reported_in_the_digest(repo: Path) -> None:
+    (repo / ".agenthicc").mkdir()
+    (repo / ".agenthicc" / "environment.toml").write_text(
+        'version = 1\n\n[[setup]]\nid = "install"\ncommand = "echo hi"\n'
+    )
+    transport = MockTransport()
+    transport.queue_tool_use("write_file", {"path": "alpha.py", "content": "A\n"}, tool_use_id="a")
+    transport.queue_tool_use("write_file", {"path": "beta.py", "content": "B\n"}, tool_use_id="b")
+    transport.queue_response(_final("done"))
+    transport.queue_response(_final("done"))
+
+    result = await _spawn(repo, transport, _two_implementers())
+
+    text = str(result["results"])
+    assert result["ok"] is True  # still isolated and applied
+    assert "applied to your workspace" in text
+    assert "=== Note ===" in text and "not trusted" in text
+    assert "agenthicc worktrees trust . --confirm" in text
+
+
+def test_the_bootstrap_setting_is_validated_and_loaded(tmp_path: Path) -> None:
+    from agenthicc.config import load_config
+
+    assert SubagentSettings().worktree_bootstrap is True
+    with pytest.raises(ValueError, match=r"subagents\.worktree_bootstrap"):
+        SubagentSettings(worktree_bootstrap="yes")  # type: ignore[arg-type]
+    config = tmp_path / "agenthicc.toml"
+    config.write_text("[subagents]\nworktree_bootstrap = false\n", encoding="utf-8")
+    assert load_config(config_path=str(config)).subagents.worktree_bootstrap is False
+    config.write_text('[subagents]\nworktree_bootstrap = "no"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"subagents\.worktree_bootstrap"):
+        load_config(config_path=str(config))

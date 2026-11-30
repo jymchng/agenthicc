@@ -317,6 +317,8 @@ stop_grace_s = 5.0          # cleanup grace for cancelled workers
 collect_wait_max_s = 60.0   # cap for collect_subagent_results(wait=true), at most 3600
 spawn_mode = "background"   # background | foreground
 isolation = "auto"          # auto | worktree | shared: give each file-changing worker its own git worktree
+worktree_bootstrap = true   # prepare those worktrees from .worktreeinclude and the trusted
+                            # setup steps of .agenthicc/environment.toml; false = bare checkout
 # on_clarification = "queue" # backgrounded worker questions: queue | fail;
                             # unset: queue in the TUI, fail when headless/background
 
