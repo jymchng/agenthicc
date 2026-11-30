@@ -72,6 +72,33 @@ The TUX PRDs (in `tui-sleek/`) redesign the interactive screen. They come from a
 
 Order: TUX-01 first (tokens), then TUX-04 and TUX-02, then TUX-08 with TUX-06, then TUX-07, TUX-05 and TUX-03, and TUX-09 and TUX-10 last.
 
+### UXR series — a UX review of the interactive TUI (proposed)
+
+The UXR PRDs (in `tui-ux-review/`) come from running agenthicc in tmux through
+the journeys of one real session (a goal_flow run interrupted with Esc, then
+repeated failing turns) against a scripted provider, at six terminal sizes, with
+`NO_COLOR`, an ASCII locale and non-terminal streams. Each observation is marked
+VERIFIED (seen on screen, with the steps) or LEAD (suspected from source, with
+what would confirm it). The session's content is private and is not quoted. The
+series finds what the TUX redesign left unwired or never covered; UXR-01 lists
+what already works and what the review could not examine.
+
+- [UXR-01 — Series overview, method and evidence](tui-ux-review/UXR-01-series-overview-and-evidence.md)
+- [UXR-02 — Transient notices reach the screen, through one channel (P0)](tui-ux-review/UXR-02-transient-notices-reach-the-screen.md)
+- [UXR-03 — Show the answer as it is written (P0)](tui-ux-review/UXR-03-show-the-answer-as-it-is-written.md)
+- [UXR-04 — Say what Esc and Ctrl+C will do, and what state they left (P0)](tui-ux-review/UXR-04-say-what-esc-and-ctrl-c-will-do.md)
+- [UXR-05 — Chrome that stays true: banner, modes, title, exit and resize (P1)](tui-ux-review/UXR-05-chrome-that-stays-true.md)
+- [UXR-06 — A failed provider call says why and when it stops (P1)](tui-ux-review/UXR-06-failed-provider-calls-say-why.md)
+- [UXR-07 — A resumed session says where you are (P1)](tui-ux-review/UXR-07-the-resumed-session-says-where-you-are.md)
+- [UXR-08 — Start-up says what it is doing and says no to terminals it cannot serve (P1)](tui-ux-review/UXR-08-start-up-and-terminals-it-cannot-serve.md)
+- [UXR-09 — Tool rows and approvals tell the truth (P2)](tui-ux-review/UXR-09-tool-rows-and-approvals-tell-the-truth.md)
+- [UXR-10 — Use the whole screen; take the session with you (P2)](tui-ux-review/UXR-10-use-the-screen-and-take-the-session-with-you.md)
+
+Order: UXR-02 first (UXR-04, UXR-05 and UXR-08 reuse its channel); then UXR-03
+and the crash and silent-exit parts of UXR-08; then UXR-04 and UXR-05 (whose
+resize part can ship alone); UXR-06 and UXR-07; UXR-09 and UXR-10 last. The
+series holds ten PRDs, so the newest-ten rule prunes nothing.
+
 ### SUBAGENT series — subagent management
 
 The SUBAGENT documents (prefix `SUBAGENT-`, separate from the numbered sequence)
