@@ -15,7 +15,7 @@ touches a real agenthicc sign-in.
 HOW TO RUN IT (one eligible ChatGPT account, your own machine, a browser)
 =================================================================================
 
-    uv sync --extra dev --extra chatgpt --inexact
+    uv sync --extra dev --inexact
 
 1. Sign in. A browser opens (or print the URL with ``--no-browser`` and paste the callback)::
 
