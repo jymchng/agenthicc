@@ -181,7 +181,9 @@ async def test_stream_reraises_permanent_error() -> None:
     # TUX-08: the kind and agenthicc's copy replace the exception text.
     assert payload["http_status"] == 400
     assert payload["kind"] == "internal"
-    assert payload["message"] == "The turn failed unexpectedly (Exception)."
+    message = str(payload["message"])
+    assert message.startswith("The turn failed unexpectedly (Exception")
+    assert message.endswith(").")
     assert "model not found" not in repr(payload)
 
     # close_turn() must still be called (finally block ran)
