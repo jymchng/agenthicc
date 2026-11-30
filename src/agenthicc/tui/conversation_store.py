@@ -302,6 +302,9 @@ class ConversationStore:
         self.session_id: Signal[str] = Signal("", name="session_id")
         self.current_directory: Signal[str] = Signal(os.getcwd(), name="current_directory")
         self.model_name: Signal[str] = Signal("", name="model_name")
+        #: The session's resolved reasoning effort in its stored form (PRD-278);
+        #: empty when none is set.
+        self.effort: Signal[str] = Signal("", name="effort")
         # TUX-02: the composer frame's title and the status line's context meter.
         self.session_title: Signal[str] = Signal("", name="session_title")
         """The session's title: the first prompt, cut as AGX-05 cuts a

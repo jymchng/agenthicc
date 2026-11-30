@@ -196,14 +196,6 @@ def _result_field(result: object, field_name: str, default: object = None) -> ob
     return getattr(result, field_name, default)
 
 
-def _extract_text_content(result: object) -> str:
-    """Extract a plain-text summary from an MCP result (used for error messages)."""
-    content = _result_field(result, "content", [])
-    if not isinstance(content, Sequence) or isinstance(content, (str, bytes)):
-        return str(content) if content else str(result)
-    return " ".join(str(_result_field(b, "text", b)) for b in content) if content else str(result)
-
-
 # ---------------------------------------------------------------------------
 # McpToolBridge
 # ---------------------------------------------------------------------------

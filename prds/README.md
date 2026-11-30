@@ -136,7 +136,7 @@ against the current source before implementing them.
 - [PRD-275 — What goal_flow Should Do When a Phase Keeps Ending Without Its Transition (implemented)](prd-275-goal-flow-attempt-policy.md)
 - [PRD-276 — create_workflow Validation Has One Mode, and It Advises (proposed)](prd-276-create-workflow-single-mode-advisory-validation.md)
 - [PRD-277 — Fold Provider Retries into One Live, Animated Line (proposed)](prd-277-live-retry-line.md)
-- [PRD-278 — Show the Reasoning Effort in the Status Line When One Is in Force (proposed)](prd-278-effort-indicator.md)
+- [PRD-278 — Show the Reasoning Effort in the Status Line When One Is in Force (implemented)](prd-278-effort-indicator.md)
 - [PRD-279 — Close the Gaps in Workflow and Turn Resumability (proposed)](prd-279-resumability-gaps.md)
 
 ### AGX series — Agents experience (in progress)
@@ -225,6 +225,7 @@ carries an implementation-status section with per-goal evidence.
 - [SUBAGENT-17 — Non-blocking subagents in workflow phases](subagents-nov/SUBAGENT-17-non-blocking-workflow-subagents.md)
 - [SUBAGENT-18 — Parent tool parity for all subagent types](subagents-nov/SUBAGENT-18-parent-tool-parity-for-all-subagent-types.md)
 - [SUBAGENT-19 — Background session handoff with live subagents](subagents-nov/SUBAGENT-19-live-subagent-background-handoff.md)
+- [SUBAGENT-20 — Capability gaps and proposed enhancements, with evidence from five other harnesses (study)](subagents-nov/SUBAGENT-20-capability-gaps-and-enhancements.md)
 - [SUBAGENT series — coverage and scope audit (historical)](SUBAGENT-series-audit.md)
 - [SUBAGENT series — closure audit, criterion by criterion (2026-11-04)](SUBAGENT-series-closure-audit.md)
 

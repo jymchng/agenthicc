@@ -394,10 +394,6 @@ class CoverageMatrix:
             limitations=(reason,),
         )
 
-    def waive(self, cell_id: str, reason: str) -> CoverageCell:
-        """Record an explicit user-approved scope exception."""
-        return self.record(cell_id, status=CoverageStatus.WAIVED.value, limitations=(reason,))
-
     def mark_not_applicable(self, cell_id: str, reason: str) -> CoverageCell:
         """Record a deliberate, reasoned exclusion from the research scope."""
         return self.record(

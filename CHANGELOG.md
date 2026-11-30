@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trying, skip the goal, or stop. Unattended sessions and unanswered questions pause as before.
 - **The stop reason says how far the run got** (`…; goals: 3 verified, 1 active, 2 pending`).
 
+### Added — the reasoning effort beside the model (PRD-278)
+
+- **An effort indicator.** The status line, the welcome banner and the screen-reader status
+  show the session's resolved reasoning effort after the model (`opus-4.8 · high`) when one is
+  in force. It is hidden when the effort is unset or `none`, uses the warning tone for `xhigh`
+  and `max`, and updates as soon as `/effort` changes it.
+
 ### Fixed — a workflow that gives up now says why (PRD-274)
 
 - **A durable stop message.** When a workflow's runner returns a failed state (for example a
@@ -29,6 +36,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A truthful pause notice.** It no longer says "non-retryable provider error … fix the
   provider/model configuration" when no provider error occurred.
 - **Visible retries.** `goal_flow` shows each retried attempt (`⟳ implement: attempt 3 of 5; …`).
+
+### Removed — code no session could reach (ARCH-01)
+
+- **Unreachable modules.** `tools/tui_screenshot.py` (a tool no tool list offered), the S3 and
+  Pyodide filesystem backends with the router that would have selected them (nothing installed
+  it; filesystem tools always use the local backend built from the workspace policy), and the
+  unused `tui/menu.py` and `tui/reactive.py`. No tool, command, workflow, event or configuration
+  key changed.
+- **Unreferenced functions.** Twenty-three functions and methods with no caller, test or
+  documentation.
+- **`coverage.json`** is no longer tracked.
 
 ### Changed — a backgrounded command tells the agent it will be notified (PRD-270)
 

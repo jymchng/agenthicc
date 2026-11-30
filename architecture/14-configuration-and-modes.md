@@ -57,9 +57,15 @@ session index helpers), `project_bootstrap.py` (`agenthicc init` and `/init`),
 
 ## Modes
 
-A mode shapes what the agent may do. `modes/` defines the types (`Mode`,
-`ModeRegistry`, `ModeManager`); `tui/runtime/mode_manager.py` holds the
-canonical runtime modes used by interactive and headless sessions alike.
+A mode shapes what the agent may do. `tui/runtime/mode_manager.py` holds the
+runtime's own types (`RuntimeMode`, `ModeRegistry`, `ModeManager`) and the
+canonical modes, used by interactive and headless sessions alike.
+
+The `modes/` package is an older, parallel set of types. The runtime uses only
+`modes/plugin_loader.py` and the `Mode` dataclass that a mode plugin exports,
+and adapts each one to a `RuntimeMode`. `modes/manager.py`, `modes/registry.py`
+and `modes/builtin.py` are imported by tests only (see
+[prds/ARCH-02](prds/ARCH-02-one-implementation-per-concept.md)).
 
 | Mode | Effect on side-effecting tools |
 |---|---|

@@ -7,7 +7,7 @@ import datetime
 import re
 import shutil
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -1115,9 +1115,3 @@ class FsToolKit:
             GetFileInfoTool(),
             PatchFileTool(),
         ]
-
-    def all_agent_tools(self) -> list[Callable[..., object]]:
-        """Return every @tool()-decorated filesystem agent tool."""
-        from agenthicc.tools.fs.agent_tools import FS_AGENT_TOOLS
-
-        return FS_AGENT_TOOLS

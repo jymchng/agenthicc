@@ -5,13 +5,12 @@ NOTE: no ``from __future__ import annotations`` — @tool() inspects real annota
 """
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
 
 import agenthicc.tools.fs.agent_tools as _at
-from agenthicc.tools.fs.linux import LinuxFilesystemBackend
-from agenthicc.tools.fs.router import BackendRouter
 
 pytestmark = pytest.mark.unit
 
@@ -21,15 +20,17 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 
 
-def _configure(tmp_path):
-    """Point the module-level router at tmp_path for this test."""
-    router = BackendRouter(LinuxFilesystemBackend(tmp_path))
-    _at._router = router
+_ORIGIN = os.getcwd()
 
 
-def _reset_router():
-    """Remove router override so later tests are isolated."""
-    _at._router = None
+def _enter(tmp_path):
+    """Make tmp_path the working directory: with no session policy, the tools use it as root."""
+    os.chdir(tmp_path)
+
+
+def _leave():
+    """Restore the working directory so later tests are isolated."""
+    os.chdir(_ORIGIN)
 
 
 # ---------------------------------------------------------------------------
@@ -38,7 +39,7 @@ def _reset_router():
 
 
 async def test_grep_files_on_a_file_finds_matches(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "code.py"
         f.write_text("def foo():\n    pass\n")
@@ -47,11 +48,11 @@ async def test_grep_files_on_a_file_finds_matches(tmp_path):
         assert result["total_matches"] == 1
         assert result["matches"][0]["line_number"] == 1
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_grep_files_on_a_file_case_insensitive(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "upper.py"
         f.write_text("DEF FOO():\n    pass\n")
@@ -59,11 +60,11 @@ async def test_grep_files_on_a_file_case_insensitive(tmp_path):
         assert result["ok"] is True
         assert result["total_matches"] == 1
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_grep_files_on_a_file_context_lines(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "ctx.txt"
         f.write_text("line1\nline2\nTARGET\nline4\nline5\n")
@@ -73,17 +74,17 @@ async def test_grep_files_on_a_file_context_lines(tmp_path):
         match = result["matches"][0]
         assert match["context_before"] == ["line2"] and match["context_after"] == ["line4"]
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_grep_files_on_a_missing_file(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         missing = str(tmp_path / "no_such_file.py")
         result = await _at.grep_files("pattern", path=missing)
         assert result["ok"] is False and result["error_code"] == "not_found"
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +93,7 @@ async def test_grep_files_on_a_missing_file(tmp_path):
 
 
 async def test_apply_diff_add_line(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "add.py"
         f.write_text("line1\nline2\n")
@@ -102,11 +103,11 @@ async def test_apply_diff_add_line(tmp_path):
         assert result["hunks_applied"] == 1
         assert "line3" in f.read_text()
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_apply_diff_remove_line(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "remove.py"
         f.write_text("line1\nline2\nline3\n")
@@ -115,11 +116,11 @@ async def test_apply_diff_remove_line(tmp_path):
         assert result["ok"] is True
         assert "line2" not in f.read_text()
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_apply_diff_bad_context_fails(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "bad_ctx.py"
         f.write_text("alpha\nbeta\n")
@@ -128,11 +129,11 @@ async def test_apply_diff_bad_context_fails(tmp_path):
         result = await _at.apply_diff(str(f), diff)
         assert result["ok"] is False
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_apply_diff_partial_allowed(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "partial.py"
         f.write_text("good\nextra\n")
@@ -151,7 +152,7 @@ async def test_apply_diff_partial_allowed(tmp_path):
         assert result["hunks_applied"] == 1
         assert result["hunks_failed"] == 1
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +161,7 @@ async def test_apply_diff_partial_allowed(tmp_path):
 
 
 async def test_checksum_sha256(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "hello.txt"
         content = b"hello"
@@ -171,11 +172,11 @@ async def test_checksum_sha256(tmp_path):
         assert result["digest"] == expected
         assert result["algorithm"] == "sha256"
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_checksum_md5(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "md5test.txt"
         content = b"hello md5"
@@ -186,7 +187,7 @@ async def test_checksum_md5(tmp_path):
         assert result["digest"] == expected
         assert result["algorithm"] == "md5"
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +196,7 @@ async def test_checksum_md5(tmp_path):
 
 
 async def test_truncate_file(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "trunc.txt"
         f.write_text("hello world")
@@ -204,7 +205,7 @@ async def test_truncate_file(tmp_path):
         assert result["new_size"] == 5
         assert f.read_bytes() == b"hello"
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +214,7 @@ async def test_truncate_file(tmp_path):
 
 
 async def test_touch_creates_new_file(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         target = str(tmp_path / "new.txt")
         result = await _at.touch_file(target)
@@ -221,11 +222,11 @@ async def test_touch_creates_new_file(tmp_path):
         assert result["created"] is True
         assert (tmp_path / "new.txt").exists()
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_touch_existing_updates_mtime(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         f = tmp_path / "existing.txt"
         f.write_text("data")
@@ -233,17 +234,17 @@ async def test_touch_existing_updates_mtime(tmp_path):
         assert result["ok"] is True
         assert result["created"] is False
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_touch_no_create_fails(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         missing = str(tmp_path / "missing.txt")
         result = await _at.touch_file(missing, create=False)
         assert result["ok"] is False
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +253,7 @@ async def test_touch_no_create_fails(tmp_path):
 
 
 async def test_batch_read_all_ok(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         file_names = ["a.txt", "b.txt", "c.txt"]
         for name in file_names:
@@ -263,11 +264,11 @@ async def test_batch_read_all_ok(tmp_path):
         assert result["succeeded"] == 3
         assert result["failed"] == 0
     finally:
-        _reset_router()
+        _leave()
 
 
 async def test_batch_read_partial(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         (tmp_path / "exists.txt").write_text("hello")
         paths = [str(tmp_path / "exists.txt"), str(tmp_path / "missing.txt")]
@@ -276,7 +277,7 @@ async def test_batch_read_partial(tmp_path):
         assert result["succeeded"] == 1
         assert result["failed"] == 1
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +286,7 @@ async def test_batch_read_partial(tmp_path):
 
 
 async def test_batch_write_all(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         files = [
             {"path": str(tmp_path / "w1.txt"), "content": "alpha"},
@@ -298,7 +299,7 @@ async def test_batch_write_all(tmp_path):
         for item in files:
             assert Path(item["path"]).read_text() == item["content"]
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +308,7 @@ async def test_batch_write_all(tmp_path):
 
 
 async def test_batch_delete_all(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         names = ["del1.txt", "del2.txt", "del3.txt"]
         for n in names:
@@ -318,7 +319,7 @@ async def test_batch_delete_all(tmp_path):
         for p in paths:
             assert not Path(p).exists()
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +328,7 @@ async def test_batch_delete_all(tmp_path):
 
 
 async def test_batch_move(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         for n in ["mv1.txt", "mv2.txt"]:
             (tmp_path / n).write_text("data")
@@ -342,7 +343,7 @@ async def test_batch_move(tmp_path):
             assert not Path(m["source"]).exists()
             assert Path(m["destination"]).exists()
     finally:
-        _reset_router()
+        _leave()
 
 
 # ---------------------------------------------------------------------------
@@ -351,7 +352,7 @@ async def test_batch_move(tmp_path):
 
 
 async def test_batch_copy(tmp_path):
-    _configure(tmp_path)
+    _enter(tmp_path)
     try:
         for n in ["cp1.txt", "cp2.txt"]:
             (tmp_path / n).write_text("copy me")
@@ -366,4 +367,4 @@ async def test_batch_copy(tmp_path):
             assert Path(c["source"]).exists(), "original should still exist"
             assert Path(c["destination"]).exists(), "copy should have been created"
     finally:
-        _reset_router()
+        _leave()

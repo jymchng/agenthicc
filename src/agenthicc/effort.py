@@ -31,6 +31,8 @@ __all__ = [
     "EffortResolution",
     "EffortSource",
     "EffortState",
+    "effort_indicator",
+    "effort_is_costly",
     "parse_effort",
     "provider_effort",
     "rank",
@@ -115,6 +117,32 @@ def parse_effort(text: str) -> str:
     if CUSTOM_CHARSET.fullmatch(trimmed) is not None:
         raise EffortError(f"unknown effort {trimmed!r}; effort must be one of {_vocabulary()}")
     raise EffortError(f"effort must be one of {_vocabulary()}")
+
+
+#: Indicator text is cut to this many characters, so a custom string cannot crowd a line.
+_INDICATOR_MAX: Final[int] = 24
+#: From this rung up an effort is costly enough to be shown in the warning tone.
+_COSTLY_FROM: Final[str] = "xhigh"
+
+
+def effort_indicator(stored: str) -> str:
+    """What a status surface shows for the stored effort, or ``""`` to show nothing (PRD-278).
+
+    Nothing is shown when no effort is set and when it is the rung ``none``:
+    neither is a setting the user needs reminding of.  A ladder value is shown
+    as written; a custom value keeps its ``custom:`` marker and is bounded.
+    """
+    if not stored or stored == "none":
+        return ""
+    if len(stored) > _INDICATOR_MAX:
+        return stored[: _INDICATOR_MAX - 1] + "…"
+    return stored
+
+
+def effort_is_costly(stored: str) -> bool:
+    """Whether *stored* is a ladder rung at or above ``xhigh``."""
+    position = rank(stored)
+    return position is not None and position >= _RANKS[_COSTLY_FROM]
 
 
 def provider_effort(stored: str) -> str:

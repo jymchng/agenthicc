@@ -367,16 +367,6 @@ class AgentMessageBroker:
         broker.directory = self.directory
         return broker
 
-    async def unregister_worker(self, worker_id: str, *, reason: str = "worker_lost") -> None:
-        """Remove a worker and resolve its unanswered questions as orphaned."""
-        async with self._lock:
-            self._members.discard(worker_id)
-            for question in self._questions.values():
-                if question.envelope.sender == worker_id and question.status == "pending":
-                    self._finish_question_locked(question, "", "orphaned")
-            self._record("agent_message_rejected", {"sender": worker_id, "reason": reason})
-            self._record("agent_pool_member", {"worker_id": worker_id, "state": "removed"})
-
     async def send(
         self,
         *,
