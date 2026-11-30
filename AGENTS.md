@@ -1,8 +1,7 @@
 # AGENTS.md — Agent guidance for agenthicc
 
 This is the operational companion to [CLAUDE.md](CLAUDE.md). Follow the
-repository's current source tree, not historical PRD examples. The repository
-improvement backlog is [`PRD-138`](prds/prd-138-repository-improvement-roadmap.md).
+repository's current source tree, not historical PRD examples.
 
 > **Delivery rule for every agent and every change.** Work on your own git
 > branch in your own git worktree, never in the shared checkout. Push the

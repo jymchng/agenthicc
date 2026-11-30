@@ -103,8 +103,7 @@ Public exports also need the LLM documentation check defined in `noxfile.py`:
 uv run nox -s llms_check
 ```
 
-The embedded checker and Nox install paths are being made reproducible as part
-of PRD-138 P0.5.
+The embedded checker and Nox install paths are being made reproducible.
 
 ## Performance budgets
 

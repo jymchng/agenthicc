@@ -10,8 +10,7 @@
 > which has since been removed. Line numbers are from the working tree at the
 > date of the snapshot and drift as the file changes; treat a line number as a
 > starting point, not as a guarantee.
-> Re-check each item against the current branch before implementing it. The
-> prioritized repository roadmap is [PRD-138](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-138-repository-improvement-roadmap.md).
+> Re-check each item against the current branch before implementing it.
 
 **Package:** `src/agenthicc/workflows/`
 **Scope:** Original audit of 17 source files; current package contains 21 Python files

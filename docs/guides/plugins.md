@@ -333,7 +333,7 @@ session-scoped manager. `mcp doctor` never invokes a tool merely to test
 connectivity.
 
 The unified, digest-bound trust contract is implemented (PRD-250 S-02); the
-long-term extension SDK and generated catalog remain PRD-138 P1.6/P2.4 work.
+long-term extension SDK and generated catalog remain future work.
 
 ## Try it
 

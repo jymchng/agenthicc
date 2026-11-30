@@ -74,7 +74,7 @@ The repository already has a convention for this. Every other PRD reference in
 `docs/` uses an absolute GitHub URL:
 
 ```markdown
-[PRD-138](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-138-repository-improvement-roadmap.md)
+[PRD-NNN](https://github.com/agenthicc/agenthicc/blob/main/prds/prd-NNN-title.md)
 ```
 
 That absolute form appears as a rendered link **four** times in the
