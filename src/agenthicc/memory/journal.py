@@ -1032,38 +1032,6 @@ class ConversationJournal:
                     pending.pop(exchange_id, None)
         return frozenset(value for call_hashes in pending.values() for value in call_hashes)
 
-    def fold_tool_exchange_recoveries(self) -> list[dict[str, object]]:
-        """Return valid durable tool-recovery receipts in journal order.
-
-        Older journals do not have ``event_id``.  They remain readable; only
-        records with the new stable identity participate in replay
-        deduplication.  A malformed trailing record is treated as an
-        interrupted append, matching the normal journal folding contract.
-        """
-        self._drain()
-        if not self._path.exists():
-            return []
-        records: list[dict[str, object]] = []
-        with self._path.open("r", encoding="utf-8") as fh:
-            for raw in fh:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    break
-                if not isinstance(entry, dict):
-                    continue
-                if (
-                    entry.get("kind") == "tool_exchange_aborted"
-                    and entry.get("repaired") is True
-                    and isinstance(entry.get("event_id"), str)
-                    and entry["event_id"]
-                ):
-                    records.append({str(key): value for key, value in entry.items()})
-        return records
-
     # ── subagent output durability ──────────────────────────────────────────
 
     def subagent_worker_result(

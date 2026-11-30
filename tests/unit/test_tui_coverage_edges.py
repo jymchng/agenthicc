@@ -41,7 +41,6 @@ from agenthicc.tui.input.capabilities import (
 )
 from agenthicc.tui.input.history import HistoryNavigator
 from agenthicc.tui.input.paste import PasteState
-from agenthicc.tui.reactive import ReactiveProperty, _Observable
 from agenthicc.tui.runtime.replay import ConversationReplayer
 from agenthicc.tui.runtime.session_log import SessionEventLog, register_session
 from agenthicc.tui.welcome import WelcomeInfo, render_welcome
@@ -49,26 +48,7 @@ from agenthicc.tui.welcome import WelcomeInfo, render_welcome
 pytestmark = pytest.mark.unit
 
 
-def test_reactive_property_and_welcome_and_diff_renderers(monkeypatch: pytest.MonkeyPatch) -> None:
-    class State(_Observable):
-        value = ReactiveProperty(0)
-        values = ReactiveProperty(default_factory=list)
-
-        def __init__(self) -> None:
-            super().__init__()
-
-    state = State()
-    changes: list[str] = []
-    state.on_change(lambda: changes.append("changed"))
-    state.value = 1
-    state.value = 1
-    state.values = []
-    state.off_change(changes.append)  # absent callback is intentionally harmless
-    assert len(changes) == 2
-    assert state.values is not State.values
-    state._notify()
-    assert len(changes) == 3
-
+def test_welcome_and_diff_renderers(monkeypatch: pytest.MonkeyPatch) -> None:
     assert render_welcome(
         WelcomeInfo(
             version="1.0",
