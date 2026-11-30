@@ -707,8 +707,8 @@ config key); nothing else in this table is enforced by convention.
 | Concurrent background terminals | `4` (`8` per project) | `src/agenthicc/background/settings.py:33-34` |
 | Terminal stored output | `64_000` bytes (floor `1024`) | `src/agenthicc/background/settings.py:35`; `src/agenthicc/background/terminals.py:74,531` |
 | Terminal record retention | `30` days | `src/agenthicc/background/settings.py:38`; pruned via `src/agenthicc/background/terminals.py:421` |
-| Background session idle wait for a terminal | `3600` s (`1` to `604800`) | `src/agenthicc/background/settings.py` (`DEFAULT_TERMINAL_HOLD_MAX_S`, `terminal_hold_max_s`) |
-| Wake turns for finished terminals per background session | `50` (`1` to `10000`) | `src/agenthicc/background/settings.py` (`DEFAULT_TERMINAL_HOLD_MAX_WAKES`, `terminal_hold_max_wakes`) |
+| Background session idle wait for a terminal or subagent pool | `3600` s (`1` to `604800`) | `src/agenthicc/background/settings.py` (`DEFAULT_IDLE_HOLD_MAX_S`, `idle_hold_max_s`) |
+| Wake turns for finished terminals and pools per background session | `50` (`1` to `10000`) | `src/agenthicc/background/settings.py` (`DEFAULT_IDLE_HOLD_MAX_WAKES`, `idle_hold_max_wakes`) |
 
 Two bounds deserve a caveat:
 

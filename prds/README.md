@@ -104,7 +104,7 @@ series holds ten PRDs, so the newest-ten rule prunes nothing.
 The SUBAGENT documents (prefix `SUBAGENT-`, separate from the numbered sequence)
 come from a cross-harness study of how coding agents define, run and govern
 subagents. SUBAGENT-01 to SUBAGENT-21, the research report and the series
-audits are no longer kept here; SUBAGENT-22 to SUBAGENT-34 (in `subagents-nov/`)
+audits are no longer kept here; SUBAGENT-22 to SUBAGENT-35 (in `subagents-nov/`)
 remain. Each document carries an implementation-status section with per-goal
 evidence.
 
@@ -119,6 +119,7 @@ evidence.
 - [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)
 - [SUBAGENT-31 — No subagent time cap (implemented; supersedes SUBAGENT-21)](subagents-nov/SUBAGENT-31-no-subagent-time-cap.md)
 - [SUBAGENT-34 — Subagent start and stop hooks (implemented; issue #63)](subagents-nov/SUBAGENT-34-subagent-start-and-stop-hooks.md)
+- [SUBAGENT-35 — A background session stays alive for its subagent pools and wakes the agent when one finishes (implemented; issue #68)](subagents-nov/SUBAGENT-35-wake-background-runners-for-pools.md)
 
 ### COMM series — agent communication across boundaries
 
@@ -133,7 +134,7 @@ audit names the source that proves it.
 - [COMM-03 — Deliver parent and peer mail to a worker at a tool boundary (implemented)](agent-comms-nov/COMM-03-tool-boundary-delivery-to-workers.md)
 - [COMM-04 — Address workers across pools and nesting levels (implemented)](agent-comms-nov/COMM-04-cross-pool-and-nested-worker-addressing.md)
 - [COMM-05 — Let an agent message another agenthicc session (implemented; on by default)](agent-comms-nov/COMM-05-model-facing-inter-session-messaging.md)
-- [COMM-06 — A background session stays alive, idle, for its terminals and wakes the agent when one ends (implemented)](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md)
+- [COMM-06 — A background session stays alive, idle, for its terminals and wakes the agent when one ends (implemented; extended to pools by SUBAGENT-35)](agent-comms-nov/COMM-06-idle-worker-wakes-on-terminal-completion.md)
 
 ### MCP series — MCP capabilities in agenthicc (proposed)
 

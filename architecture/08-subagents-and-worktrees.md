@@ -142,6 +142,18 @@ Delivery happens at a turn's tool boundary ([05](05-agent-turn.md)). When no
 turn is running, `TUISession` schedules a wake turn, unless a wake is paused,
 a resume is pending, the workflow is paused, or recovery records are open.
 
+A background session wakes the same way, without a UI (SUBAGENT-35). A pool is
+non-blocking only in a turn that binds a task owner, a journal and a notice source
+(`spawn_mode.resolve_spawn_mode`). `TUISession` binds them for a direct turn. `run_worker`
+binds them for every turn of a background session, and only when
+`[background] idle_hold_enabled` is on, together with the hold that keeps the worker
+alive for the pool (`background/idle_hold.py`, [11](11-background-sessions-and-terminals.md)):
+when the agent ends its turn the worker waits for the pool's task, then runs a wake turn
+(`_run_direct_turn(wake_key=…)`) that delivers the pending notices through
+`deliver_session_background_notices`. `--headless` binds none of them, so its pools are
+foreground, and a pool a workflow phase owns is delivered by the phase host, never by the
+hold.
+
 Inside a workflow phase, `PhaseSubagentHost`
 (`runners/workflow_phase_subagents.py`) binds a phase-scoped source and keeps
 the phase alive until its pools are collected.

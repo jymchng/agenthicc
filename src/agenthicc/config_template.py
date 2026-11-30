@@ -305,12 +305,17 @@ def build_commented_config_template() -> str:
     _field(lines, "terminal_retention_days", 30)
     _field(
         lines,
-        "terminal_hold_enabled",
+        "idle_hold_enabled",
         True,
-        "stay alive, idle, for a one-shot terminal the agent started, and wake it when it ends",
+        "stay alive, idle, for a terminal or subagent pool the agent started, and wake it when it ends",
     )
-    _field(lines, "terminal_hold_max_s", 3_600.0, "longest idle wait for the next terminal to end")
-    _field(lines, "terminal_hold_max_wakes", 50, "most wake turns for finished terminals")
+    _field(
+        lines,
+        "idle_hold_max_s",
+        3_600.0,
+        "longest idle wait for the next terminal or pool to finish",
+    )
+    _field(lines, "idle_hold_max_wakes", 50, "most wake turns for finished terminals and pools")
     _section(lines, "background.manager")
     _field(lines, "refresh_interval_s", 0.25, "stat interval without native change notification")
     _field(lines, "maintenance_interval_s", 5.0, "probe interval for unwatchable workers")

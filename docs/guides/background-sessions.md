@@ -918,9 +918,9 @@ terminal_max_output_bytes = 64000
 terminal_wall_timeout_s = 0.0
 terminal_cancel_grace_s = 5.0
 terminal_retention_days = 30
-terminal_hold_enabled = true   # stay alive, idle, for a one-shot terminal the agent started
-terminal_hold_max_s = 3600.0   # longest idle wait for the next terminal to end (1 to 604800)
-terminal_hold_max_wakes = 50   # most wake turns for finished terminals (1 to 10000)
+idle_hold_enabled = true   # stay alive, idle, for a one-shot terminal or subagent pool the agent started
+idle_hold_max_s = 3600.0   # longest idle wait for the next terminal or pool to finish (1 to 604800)
+idle_hold_max_wakes = 50   # most wake turns for finished terminals and pools (1 to 10000)
 
 [background.manager]
 refresh_interval_s = 0.25
@@ -1040,21 +1040,29 @@ Use `lifecycle="service"` for development servers and an explicit loopback
 successful finite command. See the [reliable command execution guide](./command-execution.md)
 for build, environment, timeout, readiness, and workflow-gate examples.
 
-### A background session waits for its terminals
+### A background session waits for its terminals and pools
 
-When an agent in a background session ends its turn while a one-shot terminal it
-started still runs, the worker does not finish. It stays `running`, shows the
-activity `Idle, waiting for terminal term-… (label)` (in `agents list`, the hub and
-`agents status`), and keeps its worker slot and heartbeat. When the terminal ends
-the worker wakes the agent with the terminal's outcome and output tail, then goes
-idle again or finishes. A service never holds the session open, and cancelling or
-deleting the session ends the hold at once. The hold is bounded by
-`terminal_hold_max_s`, `terminal_hold_max_wakes` and the session's `wall_timeout_s`;
-when a bound runs out the session stops the terminals, leaves a note in the
-conversation, and finishes `completed` with the exit reason `terminal_hold_expired`.
-Set `terminal_hold_enabled = false` to finish with the turn as before. The
+When an agent in a background session ends its turn while a one-shot terminal or a
+subagent pool it started still runs, the worker does not finish. It stays `running`,
+shows the activity `Idle, waiting for terminal term-… (label)` or `Idle, waiting for
+subagent pool 1a2b3c4d (2 workers)` (in `agents list`, the hub and `agents status`),
+and keeps its worker slot and heartbeat. When the terminal ends the worker wakes the
+agent with the terminal's outcome and output tail; when a pool's worker finishes it
+wakes the agent with the pool's notice, and the agent collects the result with
+`collect_subagent_results`. It then goes idle again or finishes. A service never holds
+the session open, and cancelling or deleting the session ends the hold at once and
+cancels the pools. The hold is bounded by `idle_hold_max_s`, `idle_hold_max_wakes` and
+the session's `wall_timeout_s`; when a bound runs out the session stops the terminals,
+cancels the pools, leaves a note in the conversation for each, and finishes `completed`
+with the exit reason `idle_hold_expired`. A pool that needs longer than an hour needs a
+larger `idle_hold_max_s`.
+Set `idle_hold_enabled = false` to finish with the turn as before (and to have
+`spawn_subagents` block the turn). `--headless` runs do not hold: they have no session
+record to show or end a wait, so their pools stay foreground. The
 [command execution guide](./command-execution.md#a-background-session-waits-for-its-terminals)
-has the details and what the agent's receipt says.
+has the terminal details and what the agent's receipt says, and the
+[subagents guide](subagents.md#background-pools-in-a-background-session) has the pool
+details.
 
 While the TUI awaits a handle, its status line shows elapsed time, the running
 terminal count, the command label, and `/ps`, `/stop`, and `Esc` controls.
