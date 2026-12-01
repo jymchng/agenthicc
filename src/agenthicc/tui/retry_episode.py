@@ -169,7 +169,9 @@ def retry_cause(kind: str, payload: Mapping[str, object]) -> RetryCause:
     found = _status_cause(status)
     if found is not None:
         return found
-    if status is not None and status > 0:
+    # Only a failing status names the cause. A stream that broke after a 200 response
+    # started has the status of the response, not of the failure: its reason says what it was.
+    if status is not None and status >= 400:
         return RetryCause.UNKNOWN
     return _REASON_CAUSES.get(_str(payload, "reason"), RetryCause.UNKNOWN)
 

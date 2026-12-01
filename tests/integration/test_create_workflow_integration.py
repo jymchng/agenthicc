@@ -504,7 +504,7 @@ async def test_per_phase_model_reaches_the_turn(tmp_path: Path, processor) -> No
         seen[str(kwargs["phase_name"])] = kwargs["model_override"]
         tools = _by_name(kwargs["tools"])
         if "mark_generation_complete" in tools:
-            await _call(kwargs["tools"], "mark_generation_complete", "wrote it", "x.py")
+            await _call(kwargs["tools"], "mark_generation_complete", "wrote it")
 
     runner._run_turn = run_turn  # type: ignore[method-assign]
     from agenthicc.workflows.create_workflow.state import CreateWorkflowContext

@@ -40,6 +40,7 @@ __all__ = [
     "failure_host",
     "failure_payload",
     "failure_reason",
+    "is_transient_provider_error",
     "plan_error",
     "plan_failure_detail",
     "reported_failure",
@@ -132,6 +133,12 @@ _TYPE_CODES: Mapping[str, FailureKind] = {
     "rate_limit_error": FailureKind.RATE_LIMITED,
     "rate_limit_exceeded": FailureKind.RATE_LIMITED,
     "overloaded_error": FailureKind.OVERLOADED,
+    # The provider's own account of a failure on its side: Anthropic's ``api_error``
+    # (HTTP 500) and ``timeout_error`` (504), and OpenAI's ``server_error``. A stream that
+    # breaks after the response began carries them in an ``error`` event under HTTP 200.
+    "api_error": FailureKind.OVERLOADED,
+    "server_error": FailureKind.OVERLOADED,
+    "timeout_error": FailureKind.TIMEOUT,
     "not_found_error": FailureKind.MODEL_NOT_FOUND,
     "model_not_found": FailureKind.MODEL_NOT_FOUND,
     "insufficient_quota": FailureKind.BILLING,
@@ -272,6 +279,30 @@ def _status_kind(status: int, exc: BaseException) -> FailureKind | None:
     if status == 400:
         return _prefix_kind(exc)
     return status_failure_kind(status)
+
+
+#: The provider error types that name a failure on the provider's side that a later request can
+#: get past (Anthropic's documented error types and OpenAI's ``server_error``).
+_TRANSIENT_PROVIDER_TYPES = frozenset(
+    {"api_error", "overloaded_error", "timeout_error", "rate_limit_error", "server_error"}
+)
+
+
+def is_transient_provider_error(exc: BaseException) -> bool:
+    """Whether the provider itself reported a failure of its side that a retry can get past.
+
+    Read from the provider's structured error (``body["error"]["type"]``), which is how a stream
+    that breaks after the response began reports it: an ``error`` event under HTTP 200, so the
+    status says nothing. A permanent client error (a 4xx other than 408, 425 and 429) is never
+    transient, whatever type it names.
+    """
+    for item in _chain(exc):
+        if not set(_identifiers(item)) & _TRANSIENT_PROVIDER_TYPES:
+            continue
+        status = _status(item)
+        if status is None or not 400 <= status < 500 or status in {408, 425, 429}:
+            return True
+    return False
 
 
 def _type_kind(exc: BaseException) -> FailureKind | None:

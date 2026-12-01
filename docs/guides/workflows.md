@@ -271,6 +271,25 @@ expected_tool=)` at the top of each attempt, and
 `fail_reason`. A runner that sets any other `fail_reason` text still gets the
 error row, with that text.
 
+### A phase turn that errors pauses in that phase
+
+A model turn that raises (a provider outage, a dropped connection, a rejected
+request) is not a failed phase. The built-in `code_plan` and `create_workflow`
+runners let the error propagate, so the session pauses the run **in the phase
+that was running** and a later `/workflow resume`, or an ordinary message such as
+`continue`, runs that phase again. The error is retried first, inside the turn,
+when it is transient: a stream that breaks after the response began (a gateway
+that drops its upstream connection reports `api_error` in an `error` event under
+HTTP 200) is retried like a 5xx, with the backoff and attempt limit of
+`[execution] transport_max_retries`, and the retry line names the cause
+(`Connection interrupted`) instead of an unknown one. A permanent error
+(`invalid_request_error`, a rejected key) is not retried and pauses at once.
+
+A runner that returned a terminal `FAILED` state for such an error left a run that
+said `paused` but had no phase to re-enter, so resuming it finished in a second
+and did nothing. A phase now returns `FAILED` only for a failure that no retry of
+the same phase can change, such as an exhausted repair budget.
+
 ### How `goal_flow` spends its attempts
 
 `goal_flow` tells two kinds of unfinished attempt apart by what the runtime saw

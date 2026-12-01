@@ -134,7 +134,9 @@ async def test_individual_phase_success_rejection_exit_and_summary_error() -> No
         raise RuntimeError("summary unavailable")
 
     runner._run_turn = broken_turn  # type: ignore[method-assign]
-    assert await runner._summarize(ctx) is CodePlanState.FAILED
+    # A turn error propagates: the run is paused in SUMMARIZE and resumed into it.
+    with pytest.raises(RuntimeError, match="summary unavailable"):
+        await runner._summarize(ctx)
     assert "summary unavailable" in ctx.fail_reason
 
 
@@ -401,7 +403,8 @@ async def test_code_plan_phase_retry_exhaustion_and_permanent_errors() -> None:
         (runner._execute, CodePlanContext("intent", "run", plan="plan")),
         (runner._review, CodePlanContext("intent", "run")),
     ):
-        assert await method(context) is CodePlanState.FAILED
+        with pytest.raises(RuntimeError, match="permanently unavailable"):
+            await method(context)
         assert "RuntimeError" in context.fail_reason
 
 

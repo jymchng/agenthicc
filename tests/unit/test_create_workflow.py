@@ -1789,7 +1789,9 @@ async def test_design_finalization_on_a_later_attempt_still_advances() -> None:
     assert ctx.artifacts["design"].metadata["attempts"] == 2
 
 
-async def test_design_fails_fast_on_a_permanent_turn_error() -> None:
+async def test_design_propagates_a_permanent_turn_error_without_retrying() -> None:
+    # The error reaches the failure finalizer with the run still in DESIGN, so the run is
+    # paused there and resumed into it; a FAILED state would have nothing to resume into.
     runner = _runner(max_attempts=5)
     ctx = _ctx()
     calls = {"n": 0}
@@ -1799,7 +1801,8 @@ async def test_design_fails_fast_on_a_permanent_turn_error() -> None:
         raise RuntimeError("transport is gone")
 
     runner._run_turn = turn  # type: ignore[method-assign]
-    assert await runner._design(ctx) is CreateWorkflowState.FAILED
+    with pytest.raises(RuntimeError, match="transport is gone"):
+        await runner._design(ctx)
     assert calls["n"] == 1
     assert ctx.fail_reason == "RuntimeError: transport is gone"
 
@@ -2198,7 +2201,7 @@ async def test_generate_retries_then_fails_without_completion(tmp_path: Path) ->
     assert "generate" not in ctx.artifacts
 
 
-async def test_generate_fails_fast_on_a_permanent_turn_error(tmp_path: Path) -> None:
+async def test_generate_propagates_a_permanent_turn_error(tmp_path: Path) -> None:
     runner = _validating_runner(tmp_path)
     ctx = _ctx()
     ctx.workflow_name = "demo"
@@ -2207,7 +2210,8 @@ async def test_generate_fails_fast_on_a_permanent_turn_error(tmp_path: Path) -> 
         raise OSError("disk full")
 
     runner._run_turn = turn  # type: ignore[method-assign]
-    assert await runner._generate(ctx) is CreateWorkflowState.FAILED
+    with pytest.raises(OSError, match="disk full"):
+        await runner._generate(ctx)
     assert ctx.fail_reason == "OSError: disk full"
 
 
@@ -2319,7 +2323,7 @@ async def test_validate_fails_when_package_changes_after_generation(tmp_path: Pa
     assert "Canonical package ownership check failed" in ctx.fail_reason
 
 
-async def test_validate_fails_fast_on_a_permanent_turn_error(tmp_path: Path) -> None:
+async def test_validate_propagates_a_permanent_turn_error(tmp_path: Path) -> None:
     runner = _validating_runner(tmp_path)
     ctx = _authoring_context(tmp_path)
 
@@ -2327,7 +2331,8 @@ async def test_validate_fails_fast_on_a_permanent_turn_error(tmp_path: Path) -> 
         raise RuntimeError("model refused")
 
     runner._run_turn = turn  # type: ignore[method-assign]
-    assert await runner._validate(ctx) is CreateWorkflowState.FAILED
+    with pytest.raises(RuntimeError, match="model refused"):
+        await runner._validate(ctx)
     assert ctx.fail_reason == "RuntimeError: model refused"
 
 
@@ -2354,7 +2359,7 @@ async def test_summarize_completes_and_records_the_artifact() -> None:
     assert artifact.content == "imports cleanly"
 
 
-async def test_summarize_turn_error_returns_failure_for_resume_finalizer() -> None:
+async def test_summarize_turn_error_propagates_to_the_resume_finalizer() -> None:
     runner = _runner()
     ctx = _generated_ctx()
 
@@ -2362,7 +2367,8 @@ async def test_summarize_turn_error_returns_failure_for_resume_finalizer() -> No
         raise RuntimeError("summary model down")
 
     runner._run_turn = turn  # type: ignore[method-assign]
-    assert await runner._summarize(ctx) is CreateWorkflowState.FAILED
+    with pytest.raises(RuntimeError, match="summary model down"):
+        await runner._summarize(ctx)
     assert "summary model down" in ctx.fail_reason
     assert "summarize" not in ctx.artifacts
 
