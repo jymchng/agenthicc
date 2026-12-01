@@ -34,6 +34,7 @@ from agenthicc.runners.failure_kinds import (
     failure_copy,
     failure_host,
     failure_payload,
+    is_transient_provider_error,
     plan_error,
     plan_failure_detail,
 )
@@ -501,6 +502,11 @@ def _is_transient_network_error(exc: BaseException) -> bool:
         pass
     status = _http_status_code(exc)
     if status in {408, 425, 429} or (status is not None and 500 <= status < 600):
+        return True
+    # A stream that breaks after the response began reports the failure in an ``error`` event
+    # under HTTP 200; the provider's own error type says it is transient (a dropped gateway
+    # connection is ``api_error``).
+    if is_transient_provider_error(exc):
         return True
     for candidate in (exc, exc.__cause__, exc.__context__):
         if candidate is None:
@@ -3869,7 +3875,7 @@ class AgentTurnRunner:
             cause=retry_cause(kind, payload),
             provider=self._retry_provider(),
             status_code=status
-            if isinstance(status, int) and not isinstance(status, bool)
+            if isinstance(status, int) and not isinstance(status, bool) and status >= 400
             else None,
         )
 

@@ -981,7 +981,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             except Exception as exc:
                 ctx.fail_reason = f"{type(exc).__name__}: {exc}"
                 log.error("_design turn error on attempt %d: %s", attempt, exc)
-                return CreateWorkflowState.FAILED
+                raise
 
             # Exit takes priority — check before design finalization.
             if exit_event.is_set():
@@ -1261,7 +1261,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             except Exception as exc:
                 ctx.fail_reason = f"{type(exc).__name__}: {exc}"
                 log.error("_generate turn error on attempt %d: %s", attempt, exc)
-                return CreateWorkflowState.FAILED
+                raise
 
             if generate_event.is_set():
                 summary = generate_data.get("summary", "")
@@ -1546,7 +1546,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
             except Exception as exc:
                 ctx.fail_reason = f"{type(exc).__name__}: {exc}"
                 log.error("_validate turn error on attempt %d: %s", attempt, exc)
-                return CreateWorkflowState.FAILED
+                raise
 
             if not validate_event.is_set():
                 continue
@@ -1673,7 +1673,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
         return CreateWorkflowState.SUMMARIZE
 
     async def _summarize(self, ctx: CreateWorkflowContext) -> CreateWorkflowState:
-        """Run a read-only summary turn, returning FAILED if that turn errors."""
+        """Run a read-only summary turn; an error leaves the run paused here, to be resumed."""
         self._set_phase("summarize", _PHASE_INDEX["summarize"], ctx)
         ctx.command_outcomes.clear()
 
@@ -1701,7 +1701,7 @@ class CreateWorkflowRunner(BaseWorkflowRunner):
         except Exception as exc:
             log.error("_summarize error: %s", exc)
             ctx.fail_reason = f"{type(exc).__name__}: {exc}"
-            return CreateWorkflowState.FAILED
+            raise
 
         ctx.add_artifact(
             PhaseArtifact(

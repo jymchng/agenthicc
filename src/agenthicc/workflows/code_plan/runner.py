@@ -536,11 +536,13 @@ class CodePlanRunner(BaseWorkflowRunner):
                 raise
             except Exception as exc:
                 # A turn error is already retry-exhausted at the provider-step
-                # boundary. Preserve its diagnostic and stop this phase so the
-                # session owner can checkpoint the active typed context.
+                # boundary. Keep its diagnostic and let it propagate: ``run()``
+                # hands it to the failure finalizer with the context still on this
+                # phase, so the run is paused here and ``resume()`` re-enters it. A
+                # terminal FAILED state would leave nothing to resume into.
                 ctx.fail_reason = self._record_turn_failure(exc)
                 log.error("_plan turn error on attempt %d: %s", attempt, exc)
-                return CodePlanState.FAILED
+                raise
 
             # Exit takes priority — check before plan finalization.
             if exit_event.is_set():
@@ -612,7 +614,7 @@ class CodePlanRunner(BaseWorkflowRunner):
                 # session owner finalizes the already-attached context.
                 ctx.fail_reason = self._record_turn_failure(exc)
                 log.error("_execute turn error on attempt %d: %s", attempt, exc)
-                return CodePlanState.FAILED
+                raise
 
             command_error = self._command_gate_error(ctx.command_outcomes)
             if command_error is not None:
@@ -684,7 +686,7 @@ class CodePlanRunner(BaseWorkflowRunner):
                 # session owner finalizes the already-attached context.
                 ctx.fail_reason = self._record_turn_failure(exc)
                 log.error("_review turn error on attempt %d: %s", attempt, exc)
-                return CodePlanState.FAILED
+                raise
 
             if review_event.is_set():
                 action_value = review_data.get("action", "reject")
@@ -701,7 +703,7 @@ class CodePlanRunner(BaseWorkflowRunner):
         return CodePlanState.FAILED
 
     async def _summarize(self, ctx: CodePlanContext) -> CodePlanState:
-        """Run the summary turn, returning FAILED if that turn errors."""
+        """Run the summary turn; an error leaves the run paused here, to be resumed."""
         from agenthicc.workflows.code_plan.phase_tools import make_questions_tool
 
         self._set_phase("summarize", 3, ctx)
@@ -729,7 +731,7 @@ class CodePlanRunner(BaseWorkflowRunner):
         except Exception as exc:
             log.error("_summarize error: %s", exc)
             ctx.fail_reason = self._record_turn_failure(exc)
-            return CodePlanState.FAILED
+            raise
         return CodePlanState.COMPLETE
 
     # ── public extension API (PRD-114) ────────────────────────────────────────

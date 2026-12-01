@@ -331,7 +331,7 @@ def _perm_exc(status: int = 400) -> Exception:
 
 @pytest.mark.unit
 async def test_plan_exits_immediately_on_permanent_error() -> None:
-    """_plan() returns FAILED on the first attempt when _run_turn raises 4xx."""
+    """_plan() raises on the first attempt when _run_turn raises 4xx: no retry, run paused here."""
     runner = _make_runner()
     ctx = _make_ctx()
 
@@ -343,9 +343,9 @@ async def test_plan_exits_immediately_on_permanent_error() -> None:
         raise _perm_exc(400)
 
     with patch.object(runner, "_run_turn", side_effect=fake_run_turn):
-        result = await runner._plan(ctx)
+        with pytest.raises(Exception, match="400 bad request"):
+            await runner._plan(ctx)
 
-    assert result is CodePlanState.FAILED
     assert run_turn_call_count == 1  # only ONE attempt, not 10
     assert "TransportError" in ctx.fail_reason
     assert "400" in ctx.fail_reason
@@ -360,7 +360,8 @@ async def test_plan_sets_fail_reason_to_exception_message() -> None:
         raise _perm_exc(401)
 
     with patch.object(runner, "_run_turn", side_effect=fake_run_turn):
-        await runner._plan(ctx)
+        with pytest.raises(Exception, match="401"):
+            await runner._plan(ctx)
 
     assert ctx.fail_reason != ""
     assert "401" in ctx.fail_reason or "TransportError" in ctx.fail_reason
@@ -380,9 +381,9 @@ async def test_execute_exits_immediately_on_permanent_error() -> None:
         raise _perm_exc(403)
 
     with patch.object(runner, "_run_turn", side_effect=fake_run_turn):
-        result = await runner._execute(ctx)
+        with pytest.raises(Exception, match="403"):
+            await runner._execute(ctx)
 
-    assert result is CodePlanState.FAILED
     assert run_turn_call_count == 1
     assert "403" in ctx.fail_reason or "TransportError" in ctx.fail_reason
 
@@ -402,9 +403,9 @@ async def test_review_exits_immediately_on_permanent_error() -> None:
         raise _perm_exc(422)
 
     with patch.object(runner, "_run_turn", side_effect=fake_run_turn):
-        result = await runner._review(ctx)
+        with pytest.raises(Exception, match="422"):
+            await runner._review(ctx)
 
-    assert result is CodePlanState.FAILED
     assert run_turn_call_count == 1
     assert ctx.fail_reason != ""
 
