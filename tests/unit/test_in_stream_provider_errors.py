@@ -129,3 +129,50 @@ async def test_a_permanent_in_stream_error_is_not_retried() -> None:
         )
 
     assert attempts == [1]
+
+
+# ── the one exception-chain walker ───────────────────────────────────────────
+
+
+def test_the_chain_reaches_the_sdk_error_after_a_runner_replaced_the_raise_chain() -> None:
+    from agenthicc.runners.failure_kinds import exception_chain
+
+    wrapped = _stream_error("api_error")
+    sdk = wrapped.cause
+    assert sdk is not None
+
+    class _Interrupted(Exception):
+        """Stands in for lauren-ai's ``_StreamAttemptInterrupted``."""
+
+    try:
+        try:
+            raise _Interrupted("attempt interrupted") from wrapped
+        except _Interrupted as interrupted:
+            raise wrapped from interrupted  # what lauren-ai's stream loop does
+    except TransportError as raised:
+        error = raised
+
+    # Python's own chain no longer holds the SDK error; lauren-ai's attribute does.
+    assert error.__cause__ is not sdk and error.__context__ is not sdk
+    chain = exception_chain(error)
+    assert chain[0] is error and sdk in chain
+    assert len(chain) == len({id(item) for item in chain})  # a cycle is walked once
+    assert is_transient_provider_error(error)
+    assert classify_turn_failure(error) is FailureKind.OVERLOADED
+
+
+def test_the_chain_is_bounded_and_ignores_a_cause_that_is_not_an_exception() -> None:
+    from agenthicc.runners.failure_kinds import exception_chain
+
+    class _Odd(Exception):
+        cause = "not an exception"
+
+    head: BaseException = _Odd("0")
+    current = head
+    for index in range(1, 20):
+        nxt = RuntimeError(str(index))
+        current.__cause__ = nxt
+        current = nxt
+
+    chain = exception_chain(head)
+    assert chain[0] is head and len(chain) == 8

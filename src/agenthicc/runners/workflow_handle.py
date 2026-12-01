@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
+from agenthicc.runners.failure_kinds import exception_chain
 from agenthicc.runners.failure_trace import record_advisory_failure
 from agenthicc.runners.session_conversation import SessionConversation
 from agenthicc.runners.workflow_checkpoint_store import WorkflowCheckpointStore
@@ -93,18 +94,8 @@ class WorkflowFailureDisposition:
 
 
 def _exception_chain(error: object) -> tuple[BaseException, ...]:
-    """Return an exception/cause/context chain without following cycles."""
-    if not isinstance(error, BaseException):
-        return ()
-    result: list[BaseException] = []
-    current: BaseException | None = error
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen and len(result) < 8:
-        seen.add(id(current))
-        result.append(current)
-        cause = current.__cause__
-        current = cause if cause is not None else current.__context__
-    return tuple(result)
+    """The chain of *error* when it is an exception (a failure may also be a plain message)."""
+    return exception_chain(error) if isinstance(error, BaseException) else ()
 
 
 def _failure_status_code(error: object) -> int | None:

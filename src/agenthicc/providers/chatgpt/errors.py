@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping
 from typing import Final
 
+from agenthicc.runners.failure_kinds import exception_chain
+
 __all__ = [
     "ChatGPTAuthError",
     "ChatGPTLoginError",
@@ -135,18 +137,6 @@ def _names(exc: BaseException) -> set[str]:
     return {cls.__name__ for cls in type(exc).__mro__}
 
 
-def _chain(exc: BaseException) -> tuple[BaseException, ...]:
-    found: list[BaseException] = []
-    pending: list[BaseException | None] = [exc]
-    while pending and len(found) < 8:
-        item = pending.pop(0)
-        if item is None or any(item is seen for seen in found):
-            continue
-        found.append(item)
-        pending.extend((item.__cause__, item.__context__))
-    return tuple(found)
-
-
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -205,7 +195,7 @@ def plan_error_of(exc: BaseException) -> ChatGPTPlanError | None:
     eligibility and unavailability codes come from OpenAI's errors page; the usage-limit body
     was never observed live.
     """
-    chain = _chain(exc)
+    chain = exception_chain(exc)
     for item in chain:
         if isinstance(item, ChatGPTAuthError):
             return _auth_failure(item)
