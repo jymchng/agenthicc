@@ -294,26 +294,33 @@ def _chatgpt_endpoint(
 ) -> tuple[EndpointIdentity, _Request]:
     """Identity and request of the signed-in ChatGPT plan account (PRD-268 section 6.5).
 
-    The request carries no credential: the token is read, refreshed under the account lock,
-    only when the request is about to be sent (:meth:`ModelCatalog._fetch`).
+    The request carries no credential: the token (and, for a device-code account, the account
+    id header) is read, refreshed under the account lock, only when the request is about to
+    be sent (:meth:`ModelCatalog._fetch`).
     """
-    from agenthicc.providers.chatgpt import models as chatgpt_models
     from agenthicc.providers.chatgpt.state import chatgpt_status, store_for_home
-
-    models_url = chatgpt_models.MODELS_URL  # read now, so a test can point it at a fake server
 
     if not credential_state(cfg, "chatgpt", "", env).usable:
         raise ModelCatalogError("not_signed_in")
     client_id = chatgpt_status(store_for_home(None)).client_id
+    request = _chatgpt_request(client_id)
     identity = EndpointIdentity(
         key=f"{CHATGPT_KEY}:{client_id}",
         profile="",
         provider="chatgpt",
-        host=urlsplit(models_url).hostname or "",
+        host=urlsplit(request.url).hostname or "",
         credential_source=f"chatgpt:{client_id}",
         account=client_id,
     )
-    return identity, _Request(url=models_url, headers={}, params={})
+    return identity, request
+
+
+def _chatgpt_request(client_id: str) -> _Request:
+    """The credential-free model-list request of the account *client_id* (its own route)."""
+    from agenthicc.providers.chatgpt.policy import route_for
+
+    route = route_for(client_id)  # read now, so a test can point the route at a fake server
+    return _Request(url=route.models_url, headers={}, params=dict(route.models_query))
 
 
 def resolve_endpoint(cfg: AgenthiccConfig, endpoint: str) -> tuple[EndpointIdentity, _Request]:
@@ -480,19 +487,28 @@ async def fetch_chatgpt_models(
     """The signed-in account's listed models (PRD-268 section 6.5).
 
     The bearer token is obtained here, through the account's serialized refresh, and lives
-    only in the request headers of this call. Raises :class:`ModelCatalogError`.
+    only in the request headers of this call, with the route's account headers (a device-code
+    account's ``chatgpt-account-id``). Raises :class:`ModelCatalogError`.
     """
     from agenthicc.providers.chatgpt.credentials import ChatGPTCredentials
     from agenthicc.providers.chatgpt.errors import ChatGPTAuthError
     from agenthicc.providers.chatgpt.models import ModelListShapeError, parse_models
+    from agenthicc.providers.chatgpt.policy import route_for
     from agenthicc.providers.chatgpt.state import store_for_home
 
+    store = store_for_home(None)
     try:
-        token = await ChatGPTCredentials(store_for_home(None), account).access_token()
+        token = await ChatGPTCredentials(store, account).access_token()
+        record = store.load(account)  # after the refresh: it may have rotated the ID token
+        if record is None:
+            raise ChatGPTAuthError("Not signed in to ChatGPT.", code="signed_out")
+        account_headers = route_for(account).headers(record.id_token)
     except ChatGPTAuthError:
         raise ModelCatalogError("not_signed_in") from None
     authorised = _Request(
-        url=request.url, headers={"Authorization": f"Bearer {token}"}, params=request.params
+        url=request.url,
+        headers={"Authorization": f"Bearer {token}", **account_headers},
+        params=request.params,
     )
     payload = await fetch_json(authorised, client_factory=client_factory)
     try:
@@ -506,16 +522,15 @@ async def fetch_chatgpt_models(
 
 
 async def list_chatgpt_models(
-    account: str, *, url: str | None = None, client_factory: ClientFactory | None = None
+    account: str, *, client_factory: ClientFactory | None = None
 ) -> tuple[ChatGPTModel, ...]:
     """The signed-in account's listed models, for a caller with no configuration (``provider login``).
 
-    *url* defaults to OpenAI's models endpoint; a test points it at a fake server.
+    The endpoint is the account kind's own (:func:`agenthicc.providers.chatgpt.policy.route_for`).
     """
-    from agenthicc.providers.chatgpt import models as chatgpt_models
-
-    request = _Request(url=url or chatgpt_models.MODELS_URL, headers={}, params={})
-    return await fetch_chatgpt_models(request, account, client_factory=client_factory)
+    return await fetch_chatgpt_models(
+        _chatgpt_request(account), account, client_factory=client_factory
+    )
 
 
 # ── the cache ─────────────────────────────────────────────────────────────────

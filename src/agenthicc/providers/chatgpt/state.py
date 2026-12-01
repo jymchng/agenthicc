@@ -3,9 +3,9 @@
 A pure read of the credential store: no request is sent and no token leaves the record.
 Pre-flight, ``/model`` and ``provider status`` ask this one function, so they cannot
 disagree. The four states are the PRD's: ``signed_out``, ``signed_in``,
-``plan_usage_disabled`` and ``reauthentication_required``; a fifth,
-``inference_not_wired``, is a device-code sign-in (Codex's client) while no inference route
-exists for its token (:mod:`agenthicc.providers.chatgpt.gate`). It is never usable.
+``plan_usage_disabled`` and ``reauthentication_required``. A device-code sign-in (Codex's
+client) is an account like any other; only its inference route differs
+(:mod:`agenthicc.providers.chatgpt.policy`).
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from agenthicc.providers.chatgpt import gate
 from agenthicc.providers.chatgpt.errors import ChatGPTStoreError
 from agenthicc.providers.chatgpt.oauth import is_device_client
 from agenthicc.providers.chatgpt.store import ChatGPTStore, default_root
@@ -46,8 +45,6 @@ class ChatGPTSignIn(StrEnum):
     SIGNED_IN = "signed_in"
     PLAN_USAGE_DISABLED = "plan_usage_disabled"
     REAUTHENTICATION_REQUIRED = "reauthentication_required"
-    #: A device-code sign-in whose token has no inference route yet (fail closed).
-    INFERENCE_NOT_WIRED = "inference_not_wired"
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,14 +107,6 @@ def chatgpt_status(store: ChatGPTStore) -> ChatGPTStatus:
         return ChatGPTStatus(ChatGPTSignIn.SIGNED_OUT, client_id, email, consent)
     if not record.plan_usage_enabled:
         return ChatGPTStatus(ChatGPTSignIn.PLAN_USAGE_DISABLED, client_id, email, consent)
-    if record.is_device_code and not gate.DEVICE_CODE_INFERENCE_WIRED:
-        return ChatGPTStatus(
-            ChatGPTSignIn.INFERENCE_NOT_WIRED,
-            client_id,
-            email,
-            consent,
-            gate.DEVICE_CODE_INFERENCE_REFUSAL,
-        )
     return ChatGPTStatus(ChatGPTSignIn.SIGNED_IN, client_id, email, consent)
 
 

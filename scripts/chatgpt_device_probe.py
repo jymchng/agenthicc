@@ -8,6 +8,13 @@ resulting token work?** Codex sends it to ``chatgpt.com/backend-api/codex``; age
 ``chatgpt`` provider sends SIWC tokens to ``api.openai.com/v1``. This script tries both with
 one tiny request each and reports what OpenAI said.
 
+The owner ran it on 2026-12-01 (PRD-268 section 17): the token works only on the codex route,
+which agenthicc now uses for device-code accounts. Re-run it to check that the route still
+works, and to verify the one thing that run could not: the codex model list, which needs a
+``client_version`` query parameter (``agenthicc.providers.chatgpt.models.CODEX_CLIENT_VERSION``,
+a value nobody has verified). The route constants come from ``providers.chatgpt.policy`` and
+``providers.chatgpt.models``, so this script tests what the product sends.
+
 This is a policy decision by the repository owner (PRD-268 D-1 chose official SIWC and ruled
 out Codex's client id and ``backend-api``; the owner overrode it for the device flow). It uses
 Codex's public client id, so OpenAI sees an unofficial client using Codex's registration.
@@ -31,9 +38,9 @@ Steps (each is reported with its HTTP status and OpenAI's own error code, if any
 3. ``POST {issuer}/oauth/token`` (form): ``authorization_code`` grant with
    ``redirect_uri={issuer}/deviceauth/callback`` and the PKCE verifier OpenAI returned.
 4. List models and send one streaming ``/responses`` request to each of:
-   ``https://api.openai.com/v1`` (the SIWC route agenthicc uses today) and
-   ``https://chatgpt.com/backend-api/codex`` (the route Codex uses, with the
-   ``chatgpt-account-id`` header from the ID token's ``https://api.openai.com/auth`` claim).
+   ``https://api.openai.com/v1`` (the SIWC route) and ``https://chatgpt.com/backend-api/codex``
+   (the route Codex uses, with the ``chatgpt-account-id`` header from the ID token's
+   ``https://api.openai.com/auth`` claim and the ``client_version`` query on its model list).
 
 Steps 1 to 3 are agenthicc's own device-code sign-in
 (``agenthicc.providers.chatgpt.device``, used by ``agenthicc provider login chatgpt
@@ -54,15 +61,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlencode
 
 import httpx
 
-from agenthicc.providers.chatgpt import oauth
-from agenthicc.providers.chatgpt.device import (
-    account_id_of,
-    complete_device_login,
-    request_device_code,
-)
+from agenthicc.providers.chatgpt import oauth, policy
+from agenthicc.providers.chatgpt.device import complete_device_login, request_device_code
 from agenthicc.providers.chatgpt.errors import ChatGPTAuthError
 
 __all__ = [
@@ -74,8 +78,6 @@ __all__ = [
 ]
 
 CODEX_CLIENT_ID: Final = oauth.CODEX_CLIENT_ID
-PUBLIC_API_BASE: Final = "https://api.openai.com/v1"
-CODEX_BASE: Final = "https://chatgpt.com/backend-api/codex"
 _REQUEST_TIMEOUT_S: Final = 60.0
 
 _JWT = re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}")
@@ -152,9 +154,9 @@ def _probe_body(model: str) -> dict[str, object]:
 
 
 async def _first_models(
-    client: httpx.AsyncClient, url: str, headers: Mapping[str, str]
+    client: httpx.AsyncClient, url: str, headers: Mapping[str, str], params: Mapping[str, str]
 ) -> tuple[ProbeResult, list[str]]:
-    response = await client.get(url, headers=headers)
+    response = await client.get(url, headers=headers, params=params)
     body = _json_or_empty(response)
     slugs: list[str] = []
     if isinstance(body, Mapping):
@@ -167,7 +169,8 @@ async def _first_models(
                         slugs.append(slug)
     code, param, message = _error_fields(body)
     detail = f"{len(slugs)} listed model(s)" if response.is_success else message
-    return ProbeResult(f"GET {url}", response.status_code, code, param, detail), slugs
+    step = f"GET {url}" + (f"?{urlencode(params)}" if params else "")
+    return ProbeResult(step, response.status_code, code, param, detail), slugs
 
 
 async def _stream_once(
@@ -208,18 +211,27 @@ async def probe_routes(
     """
     results: list[ProbeResult] = []
     bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
-    account = account_id_of(tokens["id_token"])
-    codex_headers = {**bearer, "chatgpt-account-id": account, "originator": "agenthicc"}
+    account = oauth.account_id_of(tokens["id_token"])
+    # The two routes exactly as the product builds them (policy.route_for): the SIWC route
+    # with the bearer alone, the codex route with Codex's headers and models query.
+    public = policy.route_for("")
+    codex = policy.route_for(oauth.CODEX_CLIENT_ID)
+    codex_headers = {
+        **bearer,
+        "chatgpt-account-id": account,
+        "originator": policy.CODEX_ORIGINATOR,
+    }
+    routes = ((public, bearer), (codex, codex_headers))
     chosen = model
-    for base, headers in ((PUBLIC_API_BASE, bearer), (CODEX_BASE, codex_headers)):
-        listing, slugs = await _first_models(client, f"{base}/models", headers)
+    for route, headers in routes:
+        listing, slugs = await _first_models(client, route.models_url, headers, route.models_query)
         results.append(listing)
         if not chosen and slugs:
             chosen = slugs[0]
     if not chosen:
         raise ChatGPTAuthError("No model was listed; pass --model <slug>.")
-    for base, headers in ((PUBLIC_API_BASE, bearer), (CODEX_BASE, codex_headers)):
-        results.append(await _stream_once(client, f"{base}/responses", headers, chosen))
+    for route, headers in routes:
+        results.append(await _stream_once(client, f"{route.base_url}/responses", headers, chosen))
     if not account:
         results.append(ProbeResult("ID token", 0, detail="no chatgpt_account_id claim was found"))
     return results, chosen
@@ -239,8 +251,8 @@ def build_report(results: list[ProbeResult], *, model: str, secrets: tuple[str, 
     for item in results:
         status = str(item.status) if item.status else "-"
         lines.append(f"| {item.step} | {status} | {item.code} | {item.param} | {item.detail} |")
-    public = [item for item in results if item.step.endswith(f"{PUBLIC_API_BASE}/responses")]
-    codex = [item for item in results if item.step.endswith(f"{CODEX_BASE}/responses")]
+    public = [item for item in results if item.step.endswith(f"{policy.API_BASE_URL}/responses")]
+    codex = [item for item in results if item.step.endswith(f"{policy.CODEX_BASE_URL}/responses")]
     lines += ["", "Verdict:"]
     for name, found in (("api.openai.com/v1", public), ("chatgpt.com/backend-api/codex", codex)):
         if not found:

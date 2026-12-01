@@ -21,9 +21,7 @@ Failure handling follows the PRD exactly:
   refresh token may already be dead), and this object refuses to use it again.
 
 A device-code account (Codex's client) refreshes through the same code with Codex's request
-shape (:func:`oauth.refresh_tokens`), and :meth:`ChatGPTCredentials.access_token` refuses to
-hand its token out while the route gate is closed
-(:data:`agenthicc.providers.chatgpt.gate.DEVICE_CODE_INFERENCE_WIRED`).
+shape (:func:`oauth.refresh_tokens`).
 
 Nothing here logs a token.
 """
@@ -37,10 +35,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
-from agenthicc.providers.chatgpt import gate, oauth
+from agenthicc.providers.chatgpt import oauth
 from agenthicc.providers.chatgpt.errors import (
     ChatGPTAuthError,
-    ChatGPTInferenceNotWiredError,
     ChatGPTPersistError,
     ChatGPTReauthenticationRequired,
     ChatGPTRefreshError,
@@ -144,13 +141,7 @@ class ChatGPTCredentials:
         return login_command(self._client_id)
 
     async def access_token(self) -> str:
-        """A valid access token, refreshed under the account lock when due.
-
-        :raises ChatGPTInferenceNotWiredError: for a device-code account while no inference
-            route exists for its token; nothing is read, refreshed or returned then.
-        """
-        if oauth.is_device_client(self._client_id) and not gate.DEVICE_CODE_INFERENCE_WIRED:
-            raise ChatGPTInferenceNotWiredError()
+        """A valid access token, refreshed under the account lock when due."""
         record = self._usable(self._load())
         if not self._due(record):
             return record.access_token

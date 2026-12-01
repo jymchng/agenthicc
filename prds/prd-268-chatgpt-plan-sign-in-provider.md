@@ -1158,3 +1158,57 @@ OpenAI does not refuse this client to a program other than Codex.
 
 Run `uv run python scripts/chatgpt_device_probe.py` on the VPS and paste its table here. Wiring an
 inference route is a separate change that starts from that answer.
+
+### 17.10 Device-code route: the owner's probe answer and what was wired (2026-12-01)
+
+The owner ran `scripts/chatgpt_device_probe.py` live on 2026-12-01 (model `gpt-6-luna`) and reported
+this table; it answers the open question of §17.8 and §17.9.
+
+| Request | HTTP | Answer |
+|---|---|---|
+| `GET https://api.openai.com/v1/models` | 403 | missing scope `api.model.read` |
+| `GET https://chatgpt.com/backend-api/codex/models` | 400 | `invalid_request_error`: the `client_version` query parameter is required (field missing in query) |
+| `POST https://api.openai.com/v1/responses` | 401 | missing scope `api.responses.write` |
+| `POST https://chatgpt.com/backend-api/codex/responses` | 200 | stream ended with `response.completed` |
+
+The accepted request carried `Authorization: Bearer <access token>`, `chatgpt-account-id: <the ID
+token's "https://api.openai.com/auth" claim, chatgpt_account_id>`, `originator: agenthicc`, and the body
+`{model, instructions, input: [{type: "message", role: "user", content: [{type: "input_text", ...}]}],
+store: false, stream: true}`.
+
+**Answer.** A device-code token works only on `https://chatgpt.com/backend-api/codex` (Codex's route),
+never on `api.openai.com/v1`. The owner then ordered the device-code credential wired to inference
+(a change of §17.8's "deliberately not built"; it also supersedes D-1's "never `backend-api`" for this
+flow, which the owner already overrode for the sign-in itself).
+
+**What was wired** (the gate is deleted, not flipped: `DEVICE_CODE_INFERENCE_WIRED`,
+`DEVICE_CODE_INFERENCE_REFUSAL`, `DEVICE_CODE_PROBE_COMMAND`, `ChatGPTSignIn.INFERENCE_NOT_WIRED` and
+`ChatGPTInferenceNotWiredError` no longer exist):
+
+- `providers/chatgpt/policy.py` holds one `ChatGPTRoute` per account kind (`route_for(client_id)`): base
+  URL, models endpoint and query, omit set and headers. A loopback account keeps
+  `https://api.openai.com/v1`, no extra headers, `SIWC_OMIT`. A device-code account sends to
+  `https://chatgpt.com/backend-api/codex` with `chatgpt-account-id` (from its stored ID token, via
+  `oauth.account_id_of`, moved from `device.py`) and `originator: agenthicc`, and omits
+  `SIWC_OMIT | {max_output_tokens}`. A device-code record with no account id fails closed with one
+  line telling the user to sign in again.
+- The model list of a device-code account is `GET https://chatgpt.com/backend-api/codex/models?client_version=...`
+  with the bearer and `chatgpt-account-id` (`models.CODEX_MODELS_URL`, `models.CODEX_CLIENT_VERSION`);
+  the parser reads the shape tolerantly; a failure is the existing non-fatal one-line message because
+  `model = "<slug>"` can always be set.
+- `provider login chatgpt --device-code` lists the models and prints the select line like the loopback
+  login; `provider status chatgpt`, pre-flight, `/model` and the model catalog treat the account as any
+  signed-in one. The probe script imports its routes from `policy` and sends `client_version`.
+- User guide: `docs/guides/chatgpt-headless-login.md`.
+
+**Still not verified** (nothing below ran against OpenAI): the codex model list's answer shape and which
+`client_version` value the server wants (the probe's call failed on its absence; `1.0.0` is a guess);
+that `max_output_tokens` and `temperature` are rejected on the codex route (from Codex's source and
+community reports, not from a probe; the product never sends them); the full agent loop (tool calls,
+multi-turn, compaction, subagents) on the codex route, exercised only against the fake server in
+`tests/chatgpt_fake_server.py` after one live streaming request; refresh of a device-code token against
+the real endpoint; whether the codex route requires `instructions` (agenthicc always sends a system
+prompt as `instructions`); that the body lauren-ai's `openai_responses` transport builds is accepted there
+(the probe's accepted body used typed `{type: "message", content: [{type: "input_text"}]}` items; lauren-ai
+sends `{role, content: "text"}` items and `strict: false` on each function tool, which the loopback route
+accepted on 2026-11-30 but the codex route has not been shown to); OpenAI's stance on third-party use of Codex's client registration and route.

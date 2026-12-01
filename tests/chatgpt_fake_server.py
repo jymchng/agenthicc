@@ -20,6 +20,14 @@ grant at the same path, which rejects a ``resource`` field. Its tokens carry no 
 (the access token is a JWT with ``exp``), its refresh failures use Codex's nested error shape
 and HTTP 401, and its ID token has the audience of Codex's client, no nonce and the
 ``https://api.openai.com/auth`` account claim.
+
+A device-code token works only on the codex route, as the owner's live probe (2026-12-01) found:
+``/v1/models`` answers 403 and ``/v1/responses`` 401 (``missing scope``) for it, while
+``/backend-api/codex/responses`` accepts it. The fake serves that route the way the probe and
+Codex's source describe it: the bearer must be a device-code access token, ``chatgpt-account-id``
+must name the account, ``GET /backend-api/codex/models`` needs the ``client_version`` query, and a
+request carrying ``max_output_tokens`` or ``temperature`` is refused. Only the accepted request
+and the missing-``client_version`` refusal are live observations; the rest is the fake's own rule.
 """
 
 from __future__ import annotations
@@ -100,6 +108,14 @@ class FakeSIWC:
     models_body: dict[str, object] | None = None
     #: Scripted ``POST /v1/responses`` replies, consumed in order (the last one repeats).
     responses_script: list[Reply] = field(default_factory=list)
+    #: The same for the codex route (``POST /backend-api/codex/responses``).
+    codex_responses_script: list[Reply] = field(default_factory=list)
+    #: ``GET /backend-api/codex/models`` answer; the default is the same shape as ``/v1/models``.
+    codex_models_body: dict[str, object] | None = None
+    #: Answer the codex model list with this ``(status, body)`` instead.
+    codex_models_failure: tuple[int, dict[str, object]] | None = None
+    #: The account id the codex route accepts in ``chatgpt-account-id``.
+    codex_account_id: str = CODEX_ACCOUNT_ID
     #: Device-code knobs. ``device_enabled`` false answers the user-code request with 404.
     device_enabled: bool = True
     #: Polls answered 403/404 (alternating) before the approval is granted.
@@ -127,7 +143,14 @@ class FakeSIWC:
         self.jwks_fetches = 0
         self.response_requests: list[dict[str, object]] = []
         self.response_bearers: list[str] = []
+        self.response_headers: list[dict[str, str]] = []
         self.models_bearers: list[str] = []
+        #: Codex route: request bodies, headers (lower-cased names) and the models queries.
+        self.codex_response_requests: list[dict[str, object]] = []
+        self.codex_response_headers: list[dict[str, str]] = []
+        self.codex_models_headers: list[dict[str, str]] = []
+        self.codex_models_queries: list[dict[str, str]] = []
+        self._codex_access_tokens: set[str] = set()
         self.refresh_grants = 0
         self.device_usercode_requests: list[dict[str, object]] = []
         self.device_poll_requests: list[dict[str, object]] = []
@@ -160,6 +183,8 @@ class FakeSIWC:
         app.router.add_get("/.well-known/openid-configuration", self._discovery)
         app.router.add_get("/v1/models", self._models)
         app.router.add_post("/v1/responses", self._responses)
+        app.router.add_get("/backend-api/codex/models", self._codex_models)
+        app.router.add_post("/backend-api/codex/responses", self._codex_responses)
         self._server = TestServer(app, host="127.0.0.1")
         await self._server.start_server()
         self.issuer = str(self._server.make_url("")).rstrip("/")
@@ -188,7 +213,7 @@ class FakeSIWC:
         if nonce is not None:
             claims["nonce"] = self.id_token_nonce if self.id_token_nonce is not None else nonce
         if client_id == CODEX_CLIENT_ID:
-            claims["https://api.openai.com/auth"] = {"chatgpt_account_id": CODEX_ACCOUNT_ID}
+            claims["https://api.openai.com/auth"] = {"chatgpt_account_id": self.codex_account_id}
         signer = self.other_key if self.sign_with_other_key else self.key
         return jwt.encode(claims, signer, algorithm="RS256", headers={"kid": KEY_ID})
 
@@ -326,13 +351,17 @@ class FakeSIWC:
 
     def _codex_access_token(self) -> str:
         if self.codex_opaque_access_token:
-            return self._next("opaque-at")
+            token = self._next("opaque-at")
+            self._codex_access_tokens.add(token)
+            return token
         claims = {
             "iss": self.issuer,
             "jti": self._next("at"),
             "exp": int(time.time()) + self.codex_access_token_lifetime_s,
         }
-        return jwt.encode(claims, self.key, algorithm="RS256", headers={"kid": KEY_ID})
+        token = jwt.encode(claims, self.key, algorithm="RS256", headers={"kid": KEY_ID})
+        self._codex_access_tokens.add(token)
+        return token
 
     def _codex_tokens(self) -> dict[str, object]:
         refresh = self._next("rt")
@@ -432,21 +461,97 @@ class FakeSIWC:
         """The base URL standing in for ``https://api.openai.com/v1``."""
         return f"{self.issuer}/v1"
 
+    @property
+    def codex_base(self) -> str:
+        """The base URL standing in for ``https://chatgpt.com/backend-api/codex``."""
+        return f"{self.issuer}/backend-api/codex"
+
+    def _bearer_is_device_token(self, request: web.Request) -> bool:
+        return request.headers.get("Authorization", "").removeprefix("Bearer ") in (
+            self._codex_access_tokens
+        )
+
+    def _refuse_device_token(self, request: web.Request, status: int) -> web.Response | None:
+        """The public API refuses a device-code token (the live probe: 403 models, 401 responses)."""
+        if self._bearer_is_device_token(request):
+            return web.json_response(
+                {"error": {"code": "missing_scope", "message": "missing scope"}}, status=status
+            )
+        return None
+
     async def _models(self, request: web.Request) -> web.Response:
+        refused = self._refuse_device_token(request, 403)
+        if refused is not None:
+            return refused
         self.models_bearers.append(request.headers.get("Authorization", ""))
         body = self.models_body if self.models_body is not None else default_models_body()
         return web.json_response(body)
 
     async def _responses(self, request: web.Request) -> web.StreamResponse:
+        refused = self._refuse_device_token(request, 401)
+        if refused is not None:
+            return refused
         self.response_bearers.append(request.headers.get("Authorization", ""))
+        self.response_headers.append({k.lower(): v for k, v in request.headers.items()})
         body: dict[str, object] = await request.json()
         self.response_requests.append(body)
-        script = self.responses_script
-        reply = (
-            script[min(len(self.response_requests), len(script)) - 1]
-            if script
-            else text_reply("ok")
+        return await self._scripted(
+            request, self.responses_script, len(self.response_requests), "ok"
         )
+
+    def _codex_refusal(self, request: web.Request) -> web.Response | None:
+        """A refusal of the codex route's headers, or ``None`` when the request is acceptable."""
+        if not self._bearer_is_device_token(request):
+            return web.json_response({"detail": "Unauthorized"}, status=401)
+        if request.headers.get("chatgpt-account-id") != self.codex_account_id:
+            return web.json_response(
+                {"detail": "Forbidden: unknown chatgpt-account-id"}, status=403
+            )
+        return None
+
+    async def _codex_models(self, request: web.Request) -> web.Response:
+        self.codex_models_headers.append({k.lower(): v for k, v in request.headers.items()})
+        self.codex_models_queries.append(dict(request.query))
+        refused = self._codex_refusal(request)
+        if refused is not None:
+            return refused
+        if "client_version" not in request.query:  # observed live (2026-12-01)
+            return web.json_response(
+                {
+                    "error": {
+                        "type": "invalid_request_error",
+                        "message": "client_version query parameter is required",
+                    }
+                },
+                status=400,
+            )
+        if self.codex_models_failure is not None:
+            status, failure = self.codex_models_failure
+            return web.json_response(failure, status=status)
+        body = (
+            self.codex_models_body if self.codex_models_body is not None else default_models_body()
+        )
+        return web.json_response(body)
+
+    async def _codex_responses(self, request: web.Request) -> web.StreamResponse:
+        self.codex_response_headers.append({k.lower(): v for k, v in request.headers.items()})
+        refused = self._codex_refusal(request)
+        if refused is not None:
+            return refused
+        body: dict[str, object] = await request.json()
+        self.codex_response_requests.append(body)
+        for name in ("max_output_tokens", "temperature"):
+            if name in body:  # the fake's rule; Codex's source and the community, not a probe
+                return web.json_response({"detail": f"Unsupported parameter: {name}"}, status=400)
+        return await self._scripted(
+            request, self.codex_responses_script, len(self.codex_response_requests), "ok"
+        )
+
+    async def _scripted(
+        self, request: web.Request, script: list[Reply], count: int, default_text: str
+    ) -> web.StreamResponse:
+        """Answer with the *count*-th scripted reply (the last one repeats)."""
+        reply = script[min(count, len(script)) - 1] if script else text_reply(default_text)
         if reply.status != 200:
             return web.Response(
                 status=reply.status,

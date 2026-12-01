@@ -15,12 +15,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from agenthicc.providers.chatgpt import device, gate, oauth
-from agenthicc.providers.chatgpt.errors import (
-    ChatGPTAuthError,
-    ChatGPTInferenceNotWiredError,
-    ChatGPTLoginError,
-)
+from agenthicc.providers.chatgpt import device, oauth
+from agenthicc.providers.chatgpt.errors import ChatGPTAuthError, ChatGPTLoginError
 from agenthicc.providers.chatgpt.state import (
     DEVICE_LOGIN_COMMAND,
     LOGIN_COMMAND,
@@ -234,9 +230,10 @@ async def test_an_exchange_without_any_expiry_is_malformed_and_stores_nothing() 
 
 
 def test_the_account_id_comes_from_the_id_token_claim() -> None:
-    assert device.account_id_of(ID_TOKEN) == "acct-123"
-    assert device.account_id_of("not-a-jwt") == ""
-    assert device.account_id_of(_jwt({"sub": "x"})) == ""
+    assert oauth.account_id_of(ID_TOKEN) == "acct-123"
+    assert oauth.account_id_of("not-a-jwt") == ""
+    assert oauth.account_id_of(_jwt({"sub": "x"})) == ""
+    assert oauth.account_id_of(_jwt({oauth.AUTH_CLAIM: {"chatgpt_account_id": 5}})) == ""
 
 
 # -- Codex's endpoints and client ---------------------------------------------------------
@@ -346,62 +343,43 @@ def test_login_commands_follow_the_account() -> None:
     assert DEVICE_LOGIN_COMMAND == "agenthicc provider login chatgpt --device-code"
 
 
-# -- the refusal: fail closed while no inference route exists --------------------------------
+# -- a device account is an account like any other -----------------------------------------------
 
 
-def test_a_device_record_is_not_usable_while_the_route_gate_is_closed(tmp_path: Path) -> None:
+def test_a_device_record_is_signed_in_and_usable(tmp_path: Path) -> None:
     store = store_for_home(tmp_path)
     store.save(_record(oauth.CODEX_CLIENT_ID))
     store.set_active(oauth.CODEX_CLIENT_ID)
     status = chatgpt_status(store)
-    assert status.state is ChatGPTSignIn.INFERENCE_NOT_WIRED and not status.usable
+    assert status.state is ChatGPTSignIn.SIGNED_IN and status.usable
     assert status.device_code and status.login_command == DEVICE_LOGIN_COMMAND
-    assert gate.DEVICE_CODE_PROBE_COMMAND in status.reason
-    assert "not known which endpoint" in status.reason
+    assert status.reason == ""
 
 
-def test_a_siwc_record_is_unaffected_by_the_route_gate(tmp_path: Path) -> None:
+def test_a_siwc_record_is_signed_in_too(tmp_path: Path) -> None:
     store = store_for_home(tmp_path)
     store.save(_record("oaiapp_fake1", scopes=("openid", oauth.PLAN_SCOPE)))
     store.set_active("oaiapp_fake1")
     assert chatgpt_status(store).state is ChatGPTSignIn.SIGNED_IN
 
 
-def test_the_gate_is_closed_in_this_build() -> None:
-    assert gate.DEVICE_CODE_INFERENCE_WIRED is False
-
-
-def test_the_refusal_names_the_probe_and_survives_the_error_length_bound() -> None:
-    from agenthicc.providers.chatgpt.errors import MAX_MESSAGE_CHARS
-
-    assert len(gate.DEVICE_CODE_INFERENCE_REFUSAL) <= MAX_MESSAGE_CHARS
-    assert str(ChatGPTInferenceNotWiredError()) == gate.DEVICE_CODE_INFERENCE_REFUSAL
-    assert "scripts/chatgpt_device_probe.py" in gate.DEVICE_CODE_INFERENCE_REFUSAL
-
-
-def test_the_llm_config_of_a_device_account_is_refused_with_the_probe_command(
-    tmp_path: Path,
-) -> None:
-    from agenthicc.providers.chatgpt.policy import chatgpt_credentials
-
-    store = store_for_home(tmp_path)
-    store.save(_record(oauth.CODEX_CLIENT_ID))
-    store.set_active(oauth.CODEX_CLIENT_ID)
-    with pytest.raises(ChatGPTInferenceNotWiredError) as raised:
-        chatgpt_credentials(tmp_path)
-    assert raised.value.code == "inference_not_wired"
-    assert "scripts/chatgpt_device_probe.py" in str(raised.value)
-
-
-def test_preflight_reports_a_device_account_as_missing_with_the_probe_as_the_fix(
-    tmp_path: Path,
-) -> None:
+def test_preflight_reports_a_device_account_as_a_signed_in_plan(tmp_path: Path) -> None:
     from agenthicc.runners.preflight import CredentialKind, _chatgpt_state
 
     store = store_for_home(tmp_path)
     store.save(_record(oauth.CODEX_CLIENT_ID))
     store.set_active(oauth.CODEX_CLIENT_ID)
     state = _chatgpt_state(tmp_path)
+    assert state.kind is CredentialKind.CHATGPT_PLAN and state.usable
+    assert "a@example.com" in state.source
+
+
+def test_preflight_names_the_device_login_for_a_signed_out_device_account(tmp_path: Path) -> None:
+    from agenthicc.runners.preflight import CredentialKind, _chatgpt_state
+
+    store = store_for_home(tmp_path)
+    store.save(_record(oauth.CODEX_CLIENT_ID).cleared(keep_id_token=True, reason="invalid_grant"))
+    store.set_active(oauth.CODEX_CLIENT_ID)
+    state = _chatgpt_state(tmp_path)
     assert state.kind is CredentialKind.MISSING and not state.usable
-    assert gate.DEVICE_CODE_PROBE_COMMAND in state.fix
-    assert "no inference route" in state.detail
+    assert DEVICE_LOGIN_COMMAND in state.fix

@@ -26,13 +26,22 @@ def test_prd268_only_listed_models_are_kept_in_the_servers_order() -> None:
     assert models[1].parallel_tool_calls is False
 
 
-def test_prd268_the_list_is_a_models_array_not_openai_data() -> None:
-    with pytest.raises(ModelListShapeError) as raised:
-        parse_models({"data": [{"id": "gpt-4o"}]})
-    assert raised.value.failure == "no_list"
+def test_the_list_must_be_an_array_somewhere_and_hold_a_listed_model() -> None:
+    for unreadable in ({"object": "list"}, {"models": "x"}, "x", 5, None):
+        with pytest.raises(ModelListShapeError) as raised:
+            parse_models(unreadable)
+        assert raised.value.failure == "no_list"
     with pytest.raises(ModelListShapeError) as empty:
         parse_models({"models": [{"slug": "x", "visibility": "hide"}]})
     assert empty.value.failure == "no_models"
+
+
+def test_the_codex_routes_unverified_shape_is_read_tolerantly() -> None:
+    # The codex route's answer was not recorded live: a ``data`` array, a bare array, ``id`` for
+    # ``slug`` and an absent ``visibility`` all read as listed models; ``hide`` still does not.
+    assert [m.slug for m in parse_models({"data": [{"id": "gpt-4o"}]})] == ["gpt-4o"]
+    bare = [{"slug": "a"}, {"slug": "b", "visibility": "hide"}, {"slug": "c", "visibility": "none"}]
+    assert [m.slug for m in parse_models(bare)] == ["a"]
 
 
 def test_prd268_an_unknown_levels_shape_costs_the_levels_and_never_the_model() -> None:

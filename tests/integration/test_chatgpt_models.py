@@ -91,7 +91,7 @@ async def test_prd268_a_malformed_list_degrades_with_a_named_failure(
     tmp_path: Path,
 ) -> None:
     _config, catalog = _catalog(tmp_path)
-    signed_in.server.models_body = {"data": [{"id": "gpt-4o"}]}
+    signed_in.server.models_body = {"object": "list"}
     with pytest.raises(ModelCatalogError) as raised:
         await catalog.ensure(CHATGPT_KEY)
     assert raised.value.failure == "no_list"

@@ -8209,16 +8209,24 @@ class ChatGPTPlanError(Exception):               # a failed plan request, typed 
     code: str; status: int; param: str; request_id: str; retryable: bool
 def plan_error_of(exc: BaseException) -> ChatGPTPlanError | None   # None: not the plan's failure
 
-# agenthicc.providers.chatgpt.policy  (the SIWC policy; lauren-ai is imported lazily)
-API_BASE_URL; SIWC_OMIT: frozenset[str]          # max_output_tokens is NOT omitted (probe: accepted)
+# agenthicc.providers.chatgpt.policy  (the plan policy and routes; lauren-ai is imported lazily)
+API_BASE_URL; CODEX_BASE_URL; CODEX_ORIGINATOR = "agenthicc"
+SIWC_OMIT: frozenset[str]                        # max_output_tokens is NOT omitted (probe: accepted)
+CODEX_OMIT = SIWC_OMIT | {"max_output_tokens"}   # codex route: never sent (Codex's source, not probed)
 SUPPORTED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-def responses_options() -> ResponsesOptions      # store=False, stream_only, omit, request_transform
-def siwc_request_transform(body) -> body         # fail-closed final check; never edits
+class ChatGPTRoute:                              # frozen: name, base_url, models_url, models_query, omit
+    def headers(self, id_token: str) -> dict[str, str]   # codex: chatgpt-account-id + originator
+    def guard(self, body) -> body                # fail-closed final check; never edits
+def route_for(client_id: str) -> ChatGPTRoute    # device-code (Codex's client) -> codex route
+class PlanAccount: route; headers; credentials   # what a session needs of the signed-in account
+def signed_in_account(home=None) -> PlanAccount
+def responses_options(route: ChatGPTRoute) -> ResponsesOptions   # store=False, stream_only, omit, guard
 def unsupported_effort(stored: str) -> str       # "" or why none/minimal are refused
-def build_llm_config(*, model, common, credentials=None) -> LLMConfig   # SDK retries forced to 0
+def build_llm_config(*, model, common, account=None) -> LLMConfig   # SDK retries forced to 0
 
-# agenthicc.providers.chatgpt.models  (GET /v1/models answers {"models": [...]})
-def parse_models(payload) -> tuple[ChatGPTModel, ...]   # visibility == "list", server order
+# agenthicc.providers.chatgpt.models  (the list answers {"models": [...]}; read tolerantly)
+MODELS_URL; CODEX_MODELS_URL; CODEX_CLIENT_VERSION     # the codex list needs ?client_version=
+def parse_models(payload) -> tuple[ChatGPTModel, ...]   # visibility "list" or absent, server order
 class ChatGPTModel: slug; display_name; reasoning_levels; context_window; parallel_tool_calls
 ```
 
@@ -8246,23 +8254,26 @@ re-authentication tombstone when it can, and the object refuses to reuse the old
 
 A device-code account is the record whose `client_id` is Codex's (`ChatGPTRecord.is_device_code`, no
 stored flag). `providers/chatgpt/device.py` holds the protocol (`request_device_code`,
-`await_approval`, `exchange_approval`, `complete_device_login`, `account_id_of`) and `ChatGPTDeviceLogin`,
+`await_approval`, `exchange_approval`, `complete_device_login`; `oauth.account_id_of` reads the account id) and `ChatGPTDeviceLogin`,
 which verifies the ID token (signature, issuer, expiry, audience = Codex's client id; no nonce, since
 `verify_id_token(nonce=None)`) and stores the record. Its refresh is `oauth.refresh_tokens` with Codex's
 request (a JSON body to `{issuer}/oauth/token`, no `resource`) and `oauth.is_terminal_refresh_failure`
 (HTTP 401 is terminal for that client); its expiry comes from the access token's `exp`
-(`parse_token_response(expiry_from_token=True)`). Which endpoint accepts that token is unknown, so
-`gate.DEVICE_CODE_INFERENCE_WIRED` is false: `chatgpt_status` answers
-`ChatGPTSignIn.INFERENCE_NOT_WIRED`, pre-flight and the model catalog treat the provider as
-unavailable, `policy.chatgpt_credentials` and `ChatGPTCredentials.access_token` raise
-`ChatGPTInferenceNotWiredError` (code `inference_not_wired`), and nothing sends the token anywhere.
-`scripts/chatgpt_device_probe.py` (importing `device.py`) finds out where it works.
+(`parse_token_response(expiry_from_token=True)`). The owner's live probe (2026-12-01) found that the
+token is refused by `api.openai.com/v1` and accepted only by `https://chatgpt.com/backend-api/codex`,
+so `policy.route_for(client_id)` sends a device-code account there (base URL, `chatgpt-account-id`
+from `oauth.account_id_of(record.id_token)` and `originator`, `CODEX_OMIT`, and the model list at
+`GET {codex}/models?client_version=...`) and a loopback account to `api.openai.com/v1`; a device
+record without an account id fails closed with a sign-in-again line. The device account is signed in
+like any other (`chatgpt_status`, pre-flight, `/model`, the model catalog). Only a sign-in and one
+streaming request were seen on a real account; the rest ran against the fake server.
+`scripts/chatgpt_device_probe.py` (importing `device.py` and `policy.route_for`) re-checks the routes.
 `credential_state(config, "chatgpt", ...)` returns `CredentialKind.CHATGPT_PLAN` only while
-signed in with plan usage enabled; the other three states are `missing` with the login
+signed in with plan usage enabled; the other states are `missing` with the login
 command as the fix, and `chatgpt` is never keyless. Commands: `provider login chatgpt
 [--no-browser] [--new-account] [--allow-background]`, `provider login chatgpt --device-code
-[--allow-background]` (Codex's device-code flow for a machine with no browser; an unofficial use of Codex's
-public client registration, `oauth.CODEX_CLIENT_ID`), `provider logout chatgpt [--all]`,
+[--allow-background]` (Codex's device-code flow for a machine with no browser, ending like the loopback login; an unofficial use of Codex's
+public client registration, `oauth.CODEX_CLIENT_ID`; guide `docs/guides/chatgpt-headless-login.md`), `provider logout chatgpt [--all]`,
 `provider status [PROVIDER]` (`cli/commands/provider.py`; `provider status chatgpt` is the ChatGPT view, the others print the credential kind and source); the top-level `login`, `logout`
 and `whoami` remain the agenthicc.ai account commands.
 
