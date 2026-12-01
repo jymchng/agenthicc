@@ -26,6 +26,7 @@ from agenthicc.background.model import (
     ModeApplicationStatus,
     SessionStatus,
 )
+from agenthicc.background.settings import DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S
 from agenthicc.background.store import BackgroundStore, InvalidSessionTransition
 from agenthicc.cli.context import CLIContext, CLIFlags
 from agenthicc.runners.failure_kinds import failure_reason
@@ -624,12 +625,12 @@ class BackgroundApprovalService:
         self,
         store: BackgroundStore,
         session_id: str,
-        question_timeout_s: float | None = None,
+        question_timeout_s: float = DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S,
         conversation_store: object | None = None,
         inbox: object | None = None,
         auto_approve_capabilities: bool = False,
     ) -> None:
-        if question_timeout_s is not None and (
+        if (
             isinstance(question_timeout_s, bool)
             or not isinstance(question_timeout_s, (int, float))
             or not math.isfinite(float(question_timeout_s))
@@ -643,10 +644,9 @@ class BackgroundApprovalService:
         #: ``--dangerously-skip-permissions``: tool approvals are granted at
         #: once, questions still wait for the operator (AGI-03).
         self.auto_approve_capabilities = auto_approve_capabilities
-        #: ``None``: a question waits for the operator without a deadline (AGI-02).
-        self.question_timeout_s = (
-            float(question_timeout_s) if question_timeout_s is not None else None
-        )
+        #: Every question has a deadline: at it the agent continues with its
+        #: recommended options, and the operator may still answer late.
+        self.question_timeout_s = float(question_timeout_s)
         self.conversation_store = conversation_store
         if inbox is None:
             from agenthicc.background.inbox import BackgroundInteractionInbox
@@ -717,16 +717,22 @@ class BackgroundApprovalService:
                 identifier = question.get("id")
                 if not isinstance(identifier, str) or not identifier:
                     continue
-                options = question.get("options", [])
-                questions.append(
-                    {
-                        "id": identifier[:128],
-                        "text": str(question.get("text", ""))[:4_000],
-                        "options": [str(option)[:1_000] for option in options[:64]]
-                        if isinstance(options, list)
-                        else [],
-                    }
+                raw_options = question.get("options", [])
+                options = (
+                    [str(option)[:1_000] for option in raw_options[:64]]
+                    if isinstance(raw_options, list)
+                    else []
                 )
+                item: dict[str, object] = {
+                    "id": identifier[:128],
+                    "text": str(question.get("text", ""))[:4_000],
+                    "options": options,
+                }
+                # The operator sees the same recommended option as in the foreground.
+                recommended = question.get("recommended")
+                if isinstance(recommended, str) and recommended[:1_000] in options:
+                    item["recommended"] = recommended[:1_000]
+                questions.append(item)
         if questions:
             request_id = str(
                 _request_attribute(req, "request_id", "")
@@ -955,13 +961,15 @@ class BackgroundApprovalService:
 
         from agenthicc.tools.approval import ApprovalResponse
 
-        try:
-            timeout_s = object.__getattribute__(req, "timeout_s")
-        except AttributeError:
-            timeout_s = None
-        if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or timeout_s <= 0:
-            timeout_s = self.question_timeout_s
-        deadline_wall = time.time() + float(timeout_s) if timeout_s is not None else None
+        requested = _request_attribute(req, "timeout_s", None)
+        timeout_s = (
+            float(requested)
+            if isinstance(requested, (int, float))
+            and not isinstance(requested, bool)
+            and requested > 0
+            else self.question_timeout_s
+        )
+        deadline_wall = time.time() + timeout_s
         request_id = str(
             _request_attribute(req, "request_id", "")
             or _request_attribute(req, "tool_use_id", "")
@@ -973,7 +981,7 @@ class BackgroundApprovalService:
         # diagnostics.
         try:
             object.__setattr__(req, "request_id", request_id)
-            object.__setattr__(req, "timeout_s", float(timeout_s) if timeout_s else None)
+            object.__setattr__(req, "timeout_s", timeout_s)
             object.__setattr__(req, "deadline_at", deadline_wall)
         except (AttributeError, TypeError):
             pass
@@ -982,7 +990,7 @@ class BackgroundApprovalService:
             "question_wait_started",
             req,
             outcome="pending",
-            timeout_s=float(timeout_s) if timeout_s is not None else None,
+            timeout_s=timeout_s,
             deadline_at=deadline_wall,
         )
         try:
@@ -991,14 +999,14 @@ class BackgroundApprovalService:
                 kind="question" if target.get("question_ids") else "input",
                 request_id=request_id,
                 target=target,
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
             )
         except KeyError:
             self._emit_question_event(
                 "question_wait_failed",
                 req,
                 outcome="failed",
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
                 deadline_at=deadline_wall,
             )
             return ApprovalResponse(
@@ -1006,14 +1014,14 @@ class BackgroundApprovalService:
                 message="background session was removed",
                 outcome="failed",
                 request_id=request_id,
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
             )
         except (InvalidSessionTransition, ValueError):
             self._emit_question_event(
                 "question_wait_failed",
                 req,
                 outcome="failed",
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
                 deadline_at=deadline_wall,
             )
             return ApprovalResponse(
@@ -1021,14 +1029,14 @@ class BackgroundApprovalService:
                 message="background session is no longer active",
                 outcome="failed",
                 request_id=request_id,
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
             )
         if isinstance(value, dict):
             self._emit_question_event(
                 "question_answered",
                 req,
                 outcome="answered",
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
                 deadline_at=deadline_wall,
             )
             return ApprovalResponse(
@@ -1036,14 +1044,14 @@ class BackgroundApprovalService:
                 message=value.get("message", "") if isinstance(value.get("message"), str) else "",
                 outcome=str(value.get("outcome", "answered")),
                 request_id=request_id,
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
             )
         if outcome == "expired":
             self._emit_question_event(
                 "question_timed_out",
                 req,
                 outcome="timed_out",
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
                 deadline_at=deadline_wall,
             )
             return ApprovalResponse(
@@ -1057,14 +1065,14 @@ class BackgroundApprovalService:
                 timed_out=True,
                 decision_required=True,
                 request_id=request_id,
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
             )
         if outcome == "cancelled":
             self._emit_question_event(
                 "question_cancelled",
                 req,
                 outcome="cancelled",
-                timeout_s=float(timeout_s) if timeout_s is not None else None,
+                timeout_s=timeout_s,
                 deadline_at=deadline_wall,
             )
         return ApprovalResponse(
@@ -1076,7 +1084,7 @@ class BackgroundApprovalService:
             ),
             outcome="cancelled" if outcome == "cancelled" else "failed",
             request_id=request_id,
-            timeout_s=float(timeout_s) if timeout_s is not None else None,
+            timeout_s=timeout_s,
         )
 
     def respond(self, allowed: bool, **kwargs: object) -> None:
@@ -2066,7 +2074,7 @@ async def run_worker(request: WorkerRequest, store: BackgroundStore) -> int:
         session.approval_svc = BackgroundApprovalService(
             store,
             request.session_id,
-            question_timeout_s=background_settings.question_timeout_s or None,
+            question_timeout_s=background_settings.question_timeout_s,
             conversation_store=_request_attribute(
                 _request_attribute(session, "app_state", None), "conversation", None
             ),

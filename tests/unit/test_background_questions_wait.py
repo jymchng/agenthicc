@@ -65,28 +65,29 @@ async def _waiting(store: BackgroundStore, session_id: str) -> None:
 
 
 def test_the_background_setting_defaults_to_five_minutes() -> None:
-    # AGI-02 amendment: a background question now gets the same five-minute
-    # default as the foreground overlay; 0 still opts into waiting forever.
+    # A background question gets the same five-minute default as the foreground
+    # overlay, and it cannot be switched off: 0 is refused.
     assert BackgroundSettings().question_timeout_s == 300.0
     assert BackgroundSettings.from_mapping({}).question_timeout_s == 300.0
-    assert BackgroundSettings.from_mapping({"question_timeout_s": 0}).question_timeout_s == 0.0
     assert BackgroundSettings.from_mapping({"question_timeout_s": 60}).question_timeout_s == 60.0
+    with pytest.raises(ValueError, match="background.question_timeout_s"):
+        BackgroundSettings.from_mapping({"question_timeout_s": 0})
 
 
-async def test_without_a_deadline_the_question_outlasts_the_foreground_timeout(
+async def test_a_question_waits_until_its_deadline_and_can_be_answered_before_it(
     tmp_path: Path,
 ) -> None:
     store, session = _store(tmp_path)
-    service = BackgroundApprovalService(store, session.session_id)
+    service = BackgroundApprovalService(store, session.session_id, question_timeout_s=30)
     task = asyncio.create_task(service.request_input(_request()))
     await _waiting(store, session.session_id)
-    await asyncio.sleep(0.4)  # far past a deadline of 0.3 s, had there been one
+    await asyncio.sleep(0.4)
 
     assert not task.done()
     current = store.get(session.session_id)
     inbox = BackgroundInteractionInbox(store)
     item = inbox.get(current.input_item_id)
-    assert item.expires_at is None
+    assert item.expires_at is not None  # every background question has a deadline
     inbox.respond(
         item.item_id,
         {"answers": {"hero": "B"}},

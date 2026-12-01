@@ -29,9 +29,9 @@ _SECRET_ENV_NAME = re.compile(r"^AGENTHICC_WEBHOOK_[A-Za-z0-9_]{1,240}$")
 
 #: Default deadline for a background ``ask_user``.  It matches the foreground
 #: ``[tools] question_timeout_s`` default so an unattended session cannot park
-#: a turn forever, while still giving a human five minutes to answer.  An
-#: explicit ``[background] question_timeout_s = 0`` keeps the old unbounded
-#: wait (until answered, expired by the operator, or the session stops).
+#: a turn forever, while still giving a human five minutes to answer.  There is
+#: no unbounded value: at the deadline the agent continues with the options it
+#: recommended, and the operator can still answer late.
 DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S = 300.0
 
 #: How long a background session stays alive, idle, for the next terminal or subagent
@@ -346,9 +346,8 @@ class BackgroundSettings:
     cancel_grace_s: float = 5.0
     stale_after_s: float = 30.0
     wall_timeout_s: float = 0.0
-    #: How long a background ask_user waits for the operator.  The default is
-    #: five minutes; 0 waits until it is answered, expired by the operator, or
-    #: the session stops (AGI-02).
+    #: How long a background ask_user waits for the operator: five minutes by
+    #: default, and always greater than zero.
     question_timeout_s: float = DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S
     max_activity_bytes: int = 64_000
     trash_retention_days: int = 30
@@ -466,6 +465,14 @@ class BackgroundSettings:
         dispatch_lease_s = nonnegative_float("dispatch_lease_s", 30.0)
         if not 0.1 <= dispatch_lease_s <= 3_600.0:
             raise ValueError("background.dispatch_lease_s must be between 0.1 and 3600 seconds")
+        question_timeout_s = nonnegative_float(
+            "question_timeout_s", DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S
+        )
+        if question_timeout_s <= 0:
+            raise ValueError(
+                "background.question_timeout_s must be a finite number greater than zero; "
+                "a background question cannot wait with no deadline"
+            )
         return cls(
             enabled=enabled,
             store_path=store_path,
@@ -474,9 +481,7 @@ class BackgroundSettings:
             cancel_grace_s=nonnegative_float("cancel_grace_s", 5.0),
             stale_after_s=nonnegative_float("stale_after_s", 30.0),
             wall_timeout_s=nonnegative_float("wall_timeout_s", 0.0),
-            question_timeout_s=nonnegative_float(
-                "question_timeout_s", DEFAULT_BACKGROUND_QUESTION_TIMEOUT_S
-            ),
+            question_timeout_s=question_timeout_s,
             max_activity_bytes=positive_int("max_activity_bytes", 64_000),
             trash_retention_days=positive_int("trash_retention_days", 30, allow_zero=True),
             terminals_enabled=terminals_enabled,

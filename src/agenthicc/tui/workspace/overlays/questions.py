@@ -8,7 +8,9 @@ long question. A single confirm on the last unanswered question submits all
 answers.
 
 There is no countdown. When the request carries a deadline, the reason line
-reads "Answer within 5 min."
+reads "Answer within 5 min." When a question carries a recommended option, that
+option is marked, starts highlighted, and the line says the agent uses its
+recommended options once the deadline passes.
 
 State machine:
     SELECTING  — choose an option; Esc cancels the request
@@ -41,7 +43,11 @@ from agenthicc.tui.workspace.dialog import (
     DialogSettings,
 )
 from agenthicc.tui.workspace.overlay import Overlay
-from agenthicc.tui.workspace.question_form import Question, QuestionForm
+from agenthicc.tui.workspace.question_form import (
+    RECOMMENDED_MARK,
+    Question,
+    QuestionForm,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -81,12 +87,17 @@ class _Mode(Enum):
     TYPING = auto()
 
 
-def _deadline_text(timeout_s: float | None) -> str:
+def _deadline_text(timeout_s: float | None, *, recommended: bool = False) -> str:
+    """The dialog's one deadline line, and what happens when it passes."""
     if timeout_s is None or timeout_s <= 0:
         return ""
     if timeout_s < 90:
-        return f"Answer within {max(1, int(timeout_s + 0.5))} s."
-    return f"Answer within {int(timeout_s / 60 + 0.5)} min."
+        within = f"Answer within {max(1, int(timeout_s + 0.5))} s"
+    else:
+        within = f"Answer within {int(timeout_s / 60 + 0.5)} min"
+    if recommended:
+        return f"{within}, or the agent uses its recommended options."
+    return f"{within}."
 
 
 def question_summary(req: ApprovalRequest) -> tuple[str, int]:
@@ -131,7 +142,9 @@ class QuestionsOverlay(Overlay):
         if req.requester is not None:
             title = f"{QUESTIONS_TITLE} {_sep()} {req.requester.label}"
         self.dialog = Dialog(title, settings=settings, cancel_label="cancel")
-        self.dialog.reason = _deadline_text(req.timeout_s)
+        self.dialog.reason = _deadline_text(
+            req.timeout_s, recommended=self._form.has_recommendation
+        )
         self.dialog.summary, _count = question_summary(req)
 
     # ── views used by rendering and tests ────────────────────────────────────
@@ -182,6 +195,8 @@ class QuestionsOverlay(Overlay):
                     text = text[:39] + "..."
                 return f'Other: "{text}"'
             return OTHER_DISPLAY
+        if opt_idx == self._form.recommended_index(q_idx):
+            return f"{options[opt_idx]} {RECOMMENDED_MARK}"
         return options[opt_idx]
 
     def _sync_dialog(self) -> None:

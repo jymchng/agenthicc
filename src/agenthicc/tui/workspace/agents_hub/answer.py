@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 from agenthicc.tui.cbreak_reader import Key
 from agenthicc.tui.theme import glyphs, palette, style
 from agenthicc.tui.workspace.agents_hub.wrapping import hanging
-from agenthicc.tui.workspace.question_form import Question, QuestionForm
+from agenthicc.tui.workspace.question_form import RECOMMENDED_MARK, Question, QuestionForm
 
 if TYPE_CHECKING:
     from rich.console import RenderableType
@@ -240,6 +240,8 @@ class AnswerView:
                     preview = " ".join(state.label.split())
                     clipped = "…" if len(preview) > _TYPED_PREVIEW_CHARS else ""
                     option = f'Other: "{preview[:_TYPED_PREVIEW_CHARS]}{clipped}"'
+                elif index == form.recommended_index():
+                    option = f"{option} {RECOMMENDED_MARK}"
                 # The cursor row: an accent bar and bold text, no background.
                 lead = Text("   ", no_wrap=True)
                 if cursor:

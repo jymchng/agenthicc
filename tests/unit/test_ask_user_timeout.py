@@ -193,6 +193,8 @@ async def test_make_questions_tool_exposes_timeout_without_fabricating_answers()
     assert result == {
         "timed_out": True,
         "decision_required": True,
+        "recommended_answers": {},
+        "unanswered": ["choice"],
         "request_id": "request-1",
         "timeout_s": 60.0,
         "repeated_timeout": False,
@@ -206,13 +208,12 @@ async def test_make_questions_tool_exposes_timeout_without_fabricating_answers()
 def test_question_timeout_configuration_defaults_and_loads_from_toml(tmp_path) -> None:
     assert ToolSettings().question_timeout_s == 300.0
     assert ApprovalService(AppState.create())._question_timeout_s == 300.0
-    # AGI-02: the service itself waits without a deadline unless the worker
-    # passes [background] question_timeout_s (300 s by default).
+    # A background question has the same five-minute deadline, and no unbounded form.
     assert (
         BackgroundApprovalService(
             BackgroundStore(tmp_path / "background"), "session"
         ).question_timeout_s
-        is None
+        == 300.0
     )
     config_path = tmp_path / "agenthicc.toml"
     config_path.write_text("[tools]\nquestion_timeout_s = 180\n", encoding="utf-8")
