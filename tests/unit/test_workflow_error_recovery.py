@@ -9,7 +9,7 @@ import pytest
 
 from agenthicc.runners.workflow_checkpoint_store import WorkflowCheckpointStore
 from agenthicc.runners.workflow_handle import WorkflowRunHandle
-from agenthicc.runners.workflow_recovery import WorkflowRecoveryCoordinator
+from agenthicc.runners.workflow_recovery import WorkflowRecoveryCoordinator, run_id_ref
 from agenthicc.tui.conversation_store import AppState
 from agenthicc.runners.tui_session import TUISession
 from agenthicc.workflows.checkpoint import CheckpointValidationError
@@ -445,7 +445,8 @@ def test_tui_failure_boundary_projects_paused_and_releases_error_claim(tmp_path:
         assert handle.failure_kind == "timeout"
         assert store.claim_owner(handle.run_id) is None
         assert session._ctx.app_state.conversation.notification() is not None
-        assert handle.run_id in session._ctx.app_state.conversation.notification()
+        # The notice names the run as the command takes it (UXR-04).
+        assert run_id_ref(handle.run_id) in session._ctx.app_state.conversation.notification()
     finally:
         handle.conversation.close()
 

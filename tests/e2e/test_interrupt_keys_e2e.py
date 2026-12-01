@@ -56,9 +56,16 @@ async def _type(session: TUISession, text: str) -> None:
         await session._input_session._dispatch(Key.CHAR, char)
 
 
-async def _screen(session: TUISession, terminal: FakeTerminal) -> str:
-    await settle_frames(session._workspace)
-    return terminal.text()
+async def _screen(session: TUISession, terminal: FakeTerminal, *expected: str) -> str:
+    """The screen once it shows every *expected* text (frames are rate limited)."""
+    text = ""
+    async with asyncio.timeout(10):
+        while True:
+            await settle_frames(session._workspace)
+            text = terminal.text()
+            if all(part in text for part in expected):
+                return text
+            await asyncio.sleep(0.05)
 
 
 async def test_the_screen_says_what_each_key_does_and_keeps_the_draft(screen_session) -> None:
@@ -79,7 +86,7 @@ async def test_the_screen_says_what_each_key_does_and_keeps_the_draft(screen_ses
     await until(lambda: len(transport.main_requests) == 4)
     # Criterion 2: a draft typed during the run survives Esc.
     await _type(session, "abc")
-    running = await _screen(session, terminal)
+    running = await _screen(session, terminal, "Esc pause run", "Ctrl+C stop run")
     assert "Esc pause run" in running and "Ctrl+C stop run" in running
     assert "Clarify phase 1 of 5, attempt 4 of 5" in running
 
