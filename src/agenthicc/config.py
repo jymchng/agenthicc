@@ -804,29 +804,126 @@ class RequestOptionSettings:
         }
 
 
-def request_options_with_effort(request_options: object | None, effort: str) -> object:
-    """Add one ``reasoning_effort`` provider option, retaining every inherited option.
+#: The request field a reasoning effort is sent as, on every provider.
+_EFFORT_FIELD = "reasoning_effort"
 
-    The single transformation behind both a subagent's effort and a top-level
-    turn's (PRD-267): *effort* is the string that goes on the wire, so a
-    ``custom:<string>`` value must already be reduced by
-    :func:`agenthicc.effort.provider_effort`.
+#: lauren-ai transports that hand every ``RequestOptions.provider`` key to their SDK
+#: call as a keyword argument the SDK does not declare for ``reasoning_effort`` (the
+#: Anthropic SDK's ``messages.create`` raises ``TypeError`` for it).  On these the effort
+#: is an extra body field instead; every other transport takes the provider key.
+_EFFORT_BODY_PROVIDERS = frozenset({"anthropic"})
+
+
+def _transport_attribute(owner: object | None, name: str) -> object | None:
+    """*name* on a transport or on what it wraps, or ``None`` when neither has it.
+
+    Transports are duck-typed and agenthicc wraps them (fork recorder, live effort,
+    usage normaliser, cassette recorder); each wrapper forwards unknown names through
+    its own ``__getattr__``, which a plain instance lookup does not reach.
+    """
+    if owner is None:
+        return None
+    try:
+        return cast(object, object.__getattribute__(owner, name))
+    except AttributeError:
+        pass
+    for klass in type(owner).__mro__:
+        forward = vars(klass).get("__getattr__")
+        if forward is None:
+            continue
+        try:
+            return cast(object, forward(owner, name))
+        except AttributeError:
+            return None
+    return None
+
+
+def transport_provider(transport: object | None) -> str:
+    """The lauren-ai provider label of the transport that will send a request.
+
+    ``"anthropic"``, ``"openai"``, ``"openai_responses"``, ``"ollama"`` or
+    ``"litellm"``: the ``provider`` of the ``LLMConfig`` the transport was built from,
+    which is what selected the transport class.  It is read through any wrapper.  A
+    transport that carries no configuration (lauren-ai's ``MockTransport``, a test
+    double) has no label and yields ``""``.
+
+    This, not ``execution.provider``, says which wire shape a request needs: a routed
+    subagent worker runs on another profile's transport, and agenthicc's ``chatgpt``
+    is lauren-ai's ``openai_responses``.
+    """
+    provider = _transport_attribute(_transport_attribute(transport, "_config"), "provider")
+    return provider if isinstance(provider, str) else ""
+
+
+def _without_effort_field(options: Mapping[str, object] | None) -> Mapping[str, object] | None:
+    """*options* without the effort field; the same object when it has none."""
+    if not options or _EFFORT_FIELD not in options:
+        return options
+    return {name: value for name, value in options.items() if name != _EFFORT_FIELD}
+
+
+def request_options_with_effort(
+    request_options: object | None, effort: str, *, provider: str
+) -> object:
+    """Add one ``reasoning_effort`` to *request_options*, retaining every inherited option.
+
+    The single place that decides where the effort goes on the wire, for a top-level
+    turn (PRD-267), a mid-turn change and a subagent worker alike.  *provider* is the
+    label of the transport that sends the request (:func:`transport_provider`):
+
+    * ``"anthropic"``: an extra body field, ``extra_body["reasoning_effort"]``, merged
+      into any configured ``extra_body``; the effort replaces a configured
+      ``extra_body.reasoning_effort`` for the request.  The ``provider`` map is left
+      as it is.
+    * every other label, the empty one included: the ``provider["reasoning_effort"]``
+      key, which replaces a configured one.  ``extra_body`` is left as it is.
+
+    *effort* is the string that goes on the wire, so a ``custom:<string>`` value must
+    already be reduced by :func:`agenthicc.effort.provider_effort`.
     """
     from dataclasses import replace
 
     from lauren_ai._transport import RequestOptions
 
     if isinstance(request_options, RequestOptionSettings):
-        provider = dict(request_options.provider)
-        provider["reasoning_effort"] = effort
-        return replace(request_options, provider=provider).resolve()
-    if isinstance(request_options, RequestOptions):
-        provider = dict(request_options.provider or {})
-        provider["reasoning_effort"] = effort
-        return replace(request_options, provider=provider)
+        request_options = request_options.resolve()
     if request_options is None:
-        return RequestOptions(provider={"reasoning_effort": effort})
-    return request_options
+        request_options = RequestOptions()
+    if not isinstance(request_options, RequestOptions):
+        return request_options
+    if provider in _EFFORT_BODY_PROVIDERS:
+        return replace(
+            request_options,
+            extra_body={**(request_options.extra_body or {}), _EFFORT_FIELD: effort},
+        )
+    return replace(
+        request_options,
+        provider={**(request_options.provider or {}), _EFFORT_FIELD: effort},
+    )
+
+
+def request_options_without_effort(
+    request_options: object | None, *, provider: str
+) -> object | None:
+    """Remove only the reasoning effort from *request_options*, where *provider* carries it.
+
+    The inverse of :func:`request_options_with_effort`, for a subagent worker's one-shot
+    retry on the model default: the ``extra_body`` field on ``"anthropic"``, the provider
+    key on every other label.
+    """
+    from dataclasses import replace
+
+    from lauren_ai._transport import RequestOptions
+
+    if isinstance(request_options, RequestOptionSettings):
+        request_options = request_options.resolve()
+    if not isinstance(request_options, RequestOptions):
+        return request_options
+    if provider in _EFFORT_BODY_PROVIDERS:
+        return replace(
+            request_options, extra_body=_without_effort_field(request_options.extra_body)
+        )
+    return replace(request_options, provider=_without_effort_field(request_options.provider))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1205,18 +1302,23 @@ class ExecutionSettings:
             except EffortError as exc:
                 raise ValueError(f"execution.effort: {exc}") from exc
 
-    def turn_request_options(self) -> object | None:
-        """The request options a top-level turn (or its compaction) sends.
+    def turn_request_options(self, transport: object | None) -> object | None:
+        """The request options a top-level turn (or its compaction) sends through *transport*.
 
         Exactly the configured options when no effort is set; with one, those
-        options plus a single ``reasoning_effort`` provider key.  Subagents read
+        options plus a single ``reasoning_effort``, placed where *transport*'s
+        provider takes it (:func:`request_options_with_effort`).  Subagents read
         ``request_options`` directly and never see this value.
         """
         if not self.effort:
             return self.request_options
         from agenthicc.effort import provider_effort
 
-        return request_options_with_effort(self.request_options, provider_effort(self.effort))
+        return request_options_with_effort(
+            self.request_options,
+            provider_effort(self.effort),
+            provider=transport_provider(transport),
+        )
 
     def subagent_provider_options(self) -> dict[str, object]:
         """The sampling and request options a subagent pool inherits.

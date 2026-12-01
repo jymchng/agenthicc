@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,8 +19,11 @@ from agenthicc.config import (
     AgenthiccConfig,
     ExecutionSettings,
     RequestOptionSettings,
+    build_llm_config,
     load_config,
     request_options_with_effort,
+    request_options_without_effort,
+    transport_provider,
 )
 from agenthicc.kernel import AppState, EventProcessor, SecurityPolicy, SystemSettings
 from agenthicc.runners.agent_turn import _run_agent_turn
@@ -96,38 +100,194 @@ def test_prd267_unknown_key_tolerance_still_holds(tmp_path: Path) -> None:
 
 # ── the shared transformation ─────────────────────────────────────────────────
 
+#: Every lauren-ai transport label but Anthropic's, and the empty label of a transport
+#: that carries no configuration (``MockTransport``): all take the provider key.
+_KEY_PROVIDERS = ["openai", "openai_responses", "ollama", "litellm", ""]
 
-def test_prd267_request_options_with_effort_covers_each_input_shape() -> None:
-    assert request_options_with_effort(None, "high").provider == {"reasoning_effort": "high"}  # type: ignore[attr-defined]
+
+class _Labelled:
+    """A transport whose configuration names *provider*, as a lauren-ai transport's does."""
+
+    def __init__(self, provider: object) -> None:
+        self._config = SimpleNamespace(provider=provider)
+
+
+@pytest.mark.parametrize("provider", _KEY_PROVIDERS)
+def test_prd267_request_options_with_effort_covers_each_input_shape(provider: str) -> None:
+    out = request_options_with_effort(None, "high", provider=provider)
+    assert isinstance(out, RequestOptions)
+    assert out.provider == {"reasoning_effort": "high"}
+    assert out.extra_body is None
 
     plain = RequestOptions(provider={"keep": 1}, extra_body={"b": 2})
-    out = request_options_with_effort(plain, "low")
-    assert out.provider == {"keep": 1, "reasoning_effort": "low"}  # type: ignore[attr-defined]
-    assert out.extra_body == {"b": 2}  # type: ignore[attr-defined]
+    out = request_options_with_effort(plain, "low", provider=provider)
+    assert isinstance(out, RequestOptions)
+    assert out.provider == {"keep": 1, "reasoning_effort": "low"}
+    assert out.extra_body == {"b": 2}
     assert plain.provider == {"keep": 1}  # the input is never mutated
 
     settings = RequestOptionSettings(provider={"reasoning_effort": "none"}, extra_body={"b": 2})
-    out = request_options_with_effort(settings, "max")
+    out = request_options_with_effort(settings, "max", provider=provider)
     assert isinstance(out, RequestOptions)
     assert out.provider == {"reasoning_effort": "max"}
     assert settings.provider == {"reasoning_effort": "none"}
 
     sentinel = object()
-    assert request_options_with_effort(sentinel, "high") is sentinel
+    assert request_options_with_effort(sentinel, "high", provider=provider) is sentinel
+
+
+def test_on_anthropic_the_effort_is_an_extra_body_field_and_never_a_provider_key() -> None:
+    """The Anthropic SDK call takes no ``reasoning_effort`` keyword; the body does."""
+    out = request_options_with_effort(None, "high", provider="anthropic")
+    assert isinstance(out, RequestOptions)
+    assert out.extra_body == {"reasoning_effort": "high"}
+    assert not out.provider
+
+    plain = RequestOptions(
+        provider={"keep": 1},
+        extra_body={"trace": True},
+        extra_headers={"x-a": "b"},
+        timeout=7.0,
+    )
+    out = request_options_with_effort(plain, "Ultra.2", provider="anthropic")
+    assert isinstance(out, RequestOptions)
+    assert out.extra_body == {"trace": True, "reasoning_effort": "Ultra.2"}
+    assert out.provider == {"keep": 1}
+    assert (out.extra_headers, out.timeout) == ({"x-a": "b"}, 7.0)
+    assert plain.extra_body == {"trace": True}  # the input is never mutated
+
+    settings = RequestOptionSettings(extra_body={"trace": True}, provider={"keep": 1})
+    out = request_options_with_effort(settings, "max", provider="anthropic")
+    assert isinstance(out, RequestOptions)
+    assert out.extra_body == {"trace": True, "reasoning_effort": "max"}
+    assert settings.extra_body == {"trace": True}
+
+    sentinel = object()
+    assert request_options_with_effort(sentinel, "high", provider="anthropic") is sentinel
+
+
+def test_on_anthropic_the_effort_replaces_a_configured_body_effort() -> None:
+    """The precedence rule: the effort in use wins over ``extra_body.reasoning_effort``."""
+    configured = RequestOptions(
+        provider={"keep": 1},
+        extra_body={"reasoning_effort": "low", "trace": True},
+    )
+
+    out = request_options_with_effort(configured, "high", provider="anthropic")
+
+    assert isinstance(out, RequestOptions)
+    assert out.extra_body == {"reasoning_effort": "high", "trace": True}
+    assert out.provider == {"keep": 1}  # the provider map is not this provider's carrier
+    assert configured.extra_body == {"reasoning_effort": "low", "trace": True}
+
+
+@pytest.mark.parametrize("provider", _KEY_PROVIDERS)
+def test_removing_the_effort_takes_only_the_provider_key(provider: str) -> None:
+    options = RequestOptions(
+        provider={"reasoning_effort": "high", "keep": 1},
+        extra_body={"reasoning_effort": "body", "trace": True},
+    )
+
+    out = request_options_without_effort(options, provider=provider)
+
+    assert isinstance(out, RequestOptions)
+    assert out.provider == {"keep": 1}
+    assert out.extra_body == {"reasoning_effort": "body", "trace": True}
+    assert request_options_without_effort(None, provider=provider) is None
+    settings = RequestOptionSettings(provider={"reasoning_effort": "high"})
+    resolved = request_options_without_effort(settings, provider=provider)
+    assert isinstance(resolved, RequestOptions) and not resolved.provider
+
+
+def test_removing_the_effort_on_anthropic_takes_only_the_body_field() -> None:
+    options = request_options_with_effort(
+        RequestOptions(provider={"keep": 1}, extra_body={"trace": True}),
+        "high",
+        provider="anthropic",
+    )
+
+    out = request_options_without_effort(options, provider="anthropic")
+
+    assert isinstance(out, RequestOptions)
+    assert out.extra_body == {"trace": True}
+    assert out.provider == {"keep": 1}
+    settings = RequestOptionSettings(extra_body={"reasoning_effort": "high"})
+    resolved = request_options_without_effort(settings, provider="anthropic")
+    assert isinstance(resolved, RequestOptions) and not resolved.extra_body
+    assert request_options_without_effort(None, provider="anthropic") is None
+    sentinel = object()
+    assert request_options_without_effort(sentinel, provider="anthropic") is sentinel
+
+
+def test_the_provider_label_is_read_from_the_transport_through_every_wrapper() -> None:
+    from agenthicc.runners.live_effort import LiveEffortTransport
+    from agenthicc.subagents.fork import PrefixRecorder
+    from agenthicc.subagents.pool import _UsageNormalisingTransport
+
+    inner = _Labelled("anthropic")
+    wrapped = LiveEffortTransport(
+        PrefixRecorder(_UsageNormalisingTransport(inner)), baseline=None, effort=lambda: ""
+    )
+
+    assert transport_provider(inner) == "anthropic"
+    assert transport_provider(wrapped) == "anthropic"
+    assert transport_provider(_Labelled("openai_responses")) == "openai_responses"
+
+
+def test_a_transport_without_a_configuration_has_no_provider_label() -> None:
+    assert transport_provider(None) == ""
+    assert transport_provider(object()) == ""
+    assert transport_provider(MockTransport()) == ""
+    assert transport_provider(_Labelled(None)) == ""
+    assert transport_provider(MagicMock()) == ""  # an attribute of any name, never a label
+
+
+def test_the_real_transports_report_the_label_that_selected_them() -> None:
+    """``build_llm_config`` then lauren-ai's own builder: the label is the transport class."""
+    from lauren_ai._module import _build_transport
+
+    def label(provider: str) -> str:
+        execution = ExecutionSettings(provider=provider, model="m", api_key="k")
+        return transport_provider(_build_transport(build_llm_config(execution)))
+
+    assert label("anthropic") == "anthropic"
+    assert label("openai") == "openai"
+    assert label("ollama") == "ollama"
 
 
 def test_prd267_turn_request_options_is_the_configured_object_when_no_effort() -> None:
     options = RequestOptions(provider={"reasoning_effort": "none"})
     settings = ExecutionSettings(request_options=options)
-    assert settings.turn_request_options() is options
-    assert ExecutionSettings().turn_request_options() is None
+    for transport in (MockTransport(), _Labelled("anthropic"), _Labelled("openai"), None):
+        assert settings.turn_request_options(transport) is options
+        assert ExecutionSettings().turn_request_options(transport) is None
 
 
 @pytest.mark.parametrize(("effort", "wire"), [("xhigh", "xhigh"), ("custom:ultra", "ultra")])
 def test_prd267_turn_request_options_sends_exactly_one_provider_key(effort: str, wire: str) -> None:
-    out = ExecutionSettings(effort=effort).turn_request_options()
+    for transport in (MockTransport(), _Labelled("openai"), _Labelled("openai_responses"), None):
+        out = ExecutionSettings(effort=effort).turn_request_options(transport)
+        assert isinstance(out, RequestOptions)
+        assert out.provider == {"reasoning_effort": wire}
+        assert out.extra_body is None
+
+
+@pytest.mark.parametrize(("effort", "wire"), [("xhigh", "xhigh"), ("custom:ultra", "ultra")])
+def test_turn_request_options_follows_the_transport_not_the_configured_provider(
+    effort: str, wire: str
+) -> None:
+    """A session configured for one provider can hand a request to another's transport."""
+    settings = ExecutionSettings(provider="openai", effort=effort)
+
+    out = settings.turn_request_options(_Labelled("anthropic"))
+
     assert isinstance(out, RequestOptions)
-    assert out.provider == {"reasoning_effort": wire}
+    assert out.extra_body == {"reasoning_effort": wire}
+    assert not out.provider
+    anthropic_session = ExecutionSettings(provider="anthropic", effort=effort)
+    keyed = anthropic_session.turn_request_options(_Labelled("openai"))
+    assert isinstance(keyed, RequestOptions)
+    assert keyed.provider == {"reasoning_effort": wire} and keyed.extra_body is None
 
 
 # ── the effort reaches the provider call ──────────────────────────────────────

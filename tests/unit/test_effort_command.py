@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from lauren_ai._transport._mock import MockTransport
 from rich.console import Console
 
 from agenthicc.commands.builtins import _cmd_effort, _effort_matches, build_builtin_registry
@@ -158,7 +159,7 @@ def test_prd267_a_level_applies_from_the_next_request_and_says_where_it_came_fro
     assert "xhigh (from session) applies from the next provider request" in out
     assert "in a running turn too" in out
     assert harness.cfg.execution.effort == "xhigh"
-    options = harness.cfg.execution.turn_request_options()
+    options = harness.cfg.execution.turn_request_options(MockTransport())
     assert options.provider == {"reasoning_effort": "xhigh"}  # type: ignore[union-attr]
 
 
@@ -194,7 +195,7 @@ def test_prd267_custom_is_forwarded_verbatim() -> None:
     harness = _Harness()
     harness.run("custom Ultra.2")
     assert harness.state.session == "custom:Ultra.2"
-    options = harness.cfg.execution.turn_request_options()
+    options = harness.cfg.execution.turn_request_options(MockTransport())
     assert options.provider == {"reasoning_effort": "Ultra.2"}  # type: ignore[union-attr]
 
 

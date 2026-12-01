@@ -1116,6 +1116,176 @@ class TestSubagentWorkerRouting:
         assert retry_options == {"custom_option": "preserved"}
         assert "does not support reasoning effort 'high'" in caplog.text
 
+    async def test_unsupported_effort_with_nothing_inherited_retries_with_no_options(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The effort was the only option sent, so the retry sends none at all."""
+        from agenthicc.subagents.pool import SubagentWorker
+
+        worker = SubagentWorker(
+            task=SubagentTask("t1", "explorer", "inspect", effort="high"),
+            spec=DEFAULT_REGISTRY.get("explorer"),
+            index=1,
+            parent_runner=SimpleNamespace(_transport=object()),
+            parent_model="parent-model",
+            tool_surface=ToolSurface(0, tuple([])),
+        )
+
+        captured = await self._run_with_capture(
+            monkeypatch,
+            worker,
+            first_error=ValueError("reasoning_effort is unsupported"),
+        )
+        configs = captured["configs"]
+        assert isinstance(configs, list) and len(configs) == 2
+
+        assert configs[0].request_options.provider == {"reasoning_effort": "high"}
+        assert configs[1].request_options is None
+
+    async def test_an_anthropic_worker_sends_its_effort_as_a_body_field(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The Anthropic SDK call takes no ``reasoning_effort`` keyword; the retry strips the field."""
+        from lauren_ai._transport import RequestOptions
+        from agenthicc.subagents.pool import SubagentWorker
+
+        anthropic = SimpleNamespace(_config=SimpleNamespace(provider="anthropic"))
+        worker = SubagentWorker(
+            task=SubagentTask("t1", "explorer", "inspect", effort="max"),
+            spec=DEFAULT_REGISTRY.get("explorer"),
+            index=1,
+            parent_runner=SimpleNamespace(_transport=anthropic),
+            parent_model="parent-model",
+            tool_surface=ToolSurface(0, tuple([])),
+            provider="anthropic",
+            provider_options={
+                "request_options": RequestOptions(
+                    provider={"custom_option": "preserved"},
+                    extra_body={"trace": True, "reasoning_effort": "low"},
+                )
+            },
+        )
+
+        captured = await self._run_with_capture(
+            monkeypatch,
+            worker,
+            first_error=ValueError("reasoning_effort: Extra inputs are not permitted (invalid)"),
+        )
+        configs = captured["configs"]
+        assert isinstance(configs, list) and len(configs) == 2
+        first, retry = (config.request_options for config in configs)
+
+        # The worker's own effort replaces the body field its profile configured.
+        assert first.extra_body == {"trace": True, "reasoning_effort": "max"}
+        assert first.provider == {"custom_option": "preserved"}
+        assert retry.extra_body == {"trace": True}
+        assert retry.provider == {"custom_option": "preserved"}
+        assert "does not support reasoning effort 'max'" in caplog.text
+
+    async def test_an_anthropic_worker_with_nothing_inherited_retries_with_no_options(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from agenthicc.subagents.pool import SubagentWorker
+
+        anthropic = SimpleNamespace(_config=SimpleNamespace(provider="anthropic"))
+        worker = SubagentWorker(
+            task=SubagentTask("t1", "explorer", "inspect", effort="high"),
+            spec=DEFAULT_REGISTRY.get("explorer"),
+            index=1,
+            parent_runner=SimpleNamespace(_transport=anthropic),
+            parent_model="parent-model",
+            tool_surface=ToolSurface(0, tuple([])),
+            provider="anthropic",
+        )
+
+        captured = await self._run_with_capture(
+            monkeypatch,
+            worker,
+            first_error=ValueError("reasoning_effort is unsupported"),
+        )
+        configs = captured["configs"]
+        assert isinstance(configs, list) and len(configs) == 2
+
+        assert configs[0].request_options.extra_body == {"reasoning_effort": "high"}
+        assert not configs[0].request_options.provider
+        assert configs[1].request_options is None
+
+    async def test_an_anthropic_worker_without_an_effort_sends_its_options_untouched(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from lauren_ai._transport import RequestOptions
+        from agenthicc.subagents.pool import SubagentWorker
+
+        anthropic = SimpleNamespace(_config=SimpleNamespace(provider="anthropic"))
+        inherited = RequestOptions(extra_body={"trace": True})
+        worker = SubagentWorker(
+            task=SubagentTask("t1", "explorer", "inspect"),
+            spec=DEFAULT_REGISTRY.get("explorer"),
+            index=1,
+            parent_runner=SimpleNamespace(_transport=anthropic),
+            parent_model="parent-model",
+            tool_surface=ToolSurface(0, tuple([])),
+            provider="anthropic",
+            provider_options={"request_options": inherited},
+        )
+
+        captured = await self._run_with_capture(monkeypatch, worker)
+
+        assert captured["config"].request_options is inherited
+
+    async def test_a_routed_workers_effort_follows_its_own_transport_not_the_sessions(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The profile's transport decides the shape, in both directions."""
+        from agenthicc.config import AgenthiccConfig, ProviderProfile
+        from agenthicc.subagents.pool import SubagentWorker
+        from agenthicc.subagents.providers import ProviderRouter
+
+        config = AgenthiccConfig()
+        config.providers = {
+            "gateway": ProviderProfile.from_mapping(
+                "gateway",
+                {
+                    "provider": "anthropic",
+                    "model": "gpt-6-luna",
+                    "api_key": "k",
+                    "base_url": "http://127.0.0.1:18765",
+                },
+            ),
+            "cheap": ProviderProfile.from_mapping(
+                "cheap", {"provider": "openai", "model": "gpt-cheap", "api_key": "k"}
+            ),
+        }
+        router = ProviderRouter(config, ("gateway", "cheap"), conversation_id="c", environ={})
+
+        async def options_of(profile: str, session_provider: str) -> object:
+            session = SimpleNamespace(_config=SimpleNamespace(provider=session_provider))
+            worker = SubagentWorker(
+                task=SubagentTask("t1", "explorer", "inspect", provider=profile, effort="high"),
+                spec=DEFAULT_REGISTRY.get("explorer"),
+                index=1,
+                parent_runner=SimpleNamespace(_transport=session),
+                parent_model="parent-model",
+                tool_surface=ToolSurface(0, tuple([])),
+                provider=session_provider,
+                provider_router=router,
+            )
+            return (await self._run_with_capture(monkeypatch, worker))["config"].request_options
+
+        to_anthropic = await options_of("gateway", "openai")
+        to_openai = await options_of("cheap", "anthropic")
+
+        assert to_anthropic.extra_body == {"reasoning_effort": "high"}  # type: ignore[attr-defined]
+        assert not to_anthropic.provider  # type: ignore[attr-defined]
+        assert to_openai.provider == {"reasoning_effort": "high"}  # type: ignore[attr-defined]
+        assert to_openai.extra_body is None  # type: ignore[attr-defined]
+
 
 # ── spawn_subagents tool validation ──────────────────────────────────────────
 

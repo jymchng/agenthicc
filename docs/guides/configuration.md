@@ -98,6 +98,13 @@ line (`--effort`) and the TUI (`/effort`) override it for a process or a session
 `--set execution.effort=high` sets it for one run. Before this setting existed that override was
 accepted and ignored.
 
+Where the value is put in the request depends on the provider: with `provider = "anthropic"` it
+is an extra top-level body field, `"reasoning_effort": "<value>"`, which an Anthropic-format
+gateway (`base_url`) may honour and Anthropic's own API may reject; with `openai` and `chatgpt`
+it is the provider's own reasoning-effort parameter. A configured `request_options.extra_body`
+is kept; a `reasoning_effort` inside it is replaced by the effort while one is set. The table is
+in [Where the value goes in the request](../reference/cli.md#where-the-value-goes-in-the-request).
+
 For repeatable deployments, use a named profile. Profiles are the portable
 connection boundary for workflows: `code_plan`, `create_workflow`, custom
 workflows, and spawned subagents inherit the active profile without workflow

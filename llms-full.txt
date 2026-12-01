@@ -216,11 +216,27 @@ class EffortState:                                 # one session's three inputs;
 
 Wiring. `--effort` (validated while parsing) becomes `CLIContext.effort` and reaches
 `_build_session_context(effort=...)`, which keeps the three inputs in `SessionContext.effort` and sets
-`cfg.execution.effort` to the resolved value on its own copy of the configuration. `ExecutionSettings.turn_request_options()`
-returns `request_options` plus exactly one `reasoning_effort` provider key (through
+`cfg.execution.effort` to the resolved value on its own copy of the configuration. `ExecutionSettings.turn_request_options(transport)`
+returns `request_options` plus exactly one `reasoning_effort` (through
 `config.request_options_with_effort`, the transformation subagents also use) when an effort is set; the turn
-assembly, compaction and `/compact` use it. `ExecutionSettings.subagent_provider_options()` does not, so a
-subagent never inherits the session's effort. `/effort` reads `CommandContext.effort` and changes the session
+assembly, compaction and `/compact` use it, each passing the transport that sends the request.
+`ExecutionSettings.subagent_provider_options()` does not, so a subagent never inherits the session's effort.
+
+Wire shape. `config.request_options_with_effort(request_options, effort, *, provider)` is the one place that
+decides where the effort goes, from the lauren-ai provider label of the sending transport
+(`config.transport_provider(transport)`: the `provider` of the transport's `LLMConfig`, read through agenthicc's
+transport wrappers; `""` for a transport with no configuration such as `MockTransport`). For `"anthropic"` the
+effort is `RequestOptions.extra_body["reasoning_effort"]`, a top-level field of the Messages request body, merged
+into any configured `extra_body`; it replaces a configured `extra_body.reasoning_effort` (lauren-ai's Anthropic
+transport passes each `provider` key to `messages.create` as a keyword, which the SDK does not declare for
+`reasoning_effort`, so a `request_options.provider.reasoning_effort` configured for the anthropic provider fails
+every request by itself and is not rewritten). For every other label it is
+`RequestOptions.provider["reasoning_effort"]`.
+`config.request_options_without_effort(request_options, *, provider)` is the inverse, used by a worker's one-shot
+retry: it removes the body field on `"anthropic"` and the provider key on every other label. The label, not
+`execution.provider`, decides: a routed subagent worker runs on another profile's transport.
+
+`/effort` reads `CommandContext.effort` and changes the session `/effort` reads `CommandContext.effort` and changes the session
 through `TUISession.set_effort`; only `/effort save` writes `[execution] effort`. `/effort LEVEL` and
 `/effort custom STRING` run immediately while a turn is running (`BusyPolicy.IMMEDIATE_CONTROL`; bare `/effort`
 is read-only and `/effort save` is queued). The running turn picks the change up for its next provider request
@@ -6158,8 +6174,12 @@ class LiveEffortTransport(wrapped, *, baseline, effort)
 
 A transport wrapper (`agenthicc.runners.live_effort`) that rewrites the `request_options` of every
 `complete` call from a live source: `baseline` (the configured request options without any effort) plus one
-`reasoning_effort` provider key from `effort()` (a stored value; `custom:<s>` is sent as `<s>`), or exactly
-`baseline` when `effort()` is empty. `AgentTurnRunner._build_agent` wraps the top-level agent's
+`reasoning_effort` from `effort()` (a stored value; `custom:<s>` is sent as `<s>`), or exactly
+`baseline` when `effort()` is empty, so clearing the effort removes the field again. The field is placed by
+`config.request_options_with_effort` for the wrapped transport's provider label, read once at construction: an
+`extra_body` field on `"anthropic"` (a configured `extra_body` is kept and merged, and a configured
+`extra_body.reasoning_effort` is replaced while an effort is set), the `reasoning_effort` provider key on every
+other transport. `AgentTurnRunner._build_agent` wraps the top-level agent's
 `PrefixRecorder` with one when the turn has a `live_effort`, so a `/effort` typed during the turn applies from its
 next provider request. Workers use the parent's base runner and never see it.
 
@@ -8805,7 +8825,7 @@ class ExecutionSettings:
 
     def effective_model(self) -> str: ...    # resolves empty model to default
     def effective_api_key(self) -> str | None: ...  # reads from env if empty
-    def turn_request_options(self) -> object | None: ...  # request_options plus one reasoning_effort key when effort is set
+    def turn_request_options(self, transport: object | None) -> object | None: ...  # request_options plus one reasoning_effort, placed for that transport's provider, when effort is set
     def subagent_provider_options(self) -> dict[str, object]: ...  # raw request_options: subagents never inherit the session effort
     def effective_context_window(self) -> int: ...  # PRD-136: explicit entry →
                                      # registry → config "default" → hardcoded
