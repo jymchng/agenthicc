@@ -135,6 +135,10 @@ class _Handle:
         self.checkpoint_diagnostic = ""
         self.error_revision = 0
 
+    def take_lifecycle_change(self) -> tuple[str, str] | None:
+        """This run never pauses, resumes or stops, so there is nothing to announce."""
+        return None
+
 
 def _session(state: AppState) -> object:
     from agenthicc.runners.tui_session import TUISession
