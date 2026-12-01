@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from lauren_ai._transport._mock import MockTransport
 
 from agenthicc.background import BackgroundSession, BackgroundStore, BackgroundSupervisor
 from agenthicc.background import LaunchSpec, SessionStatus
@@ -328,7 +329,7 @@ async def test_prd267_nothing_set_means_nothing_sent(session_env: Path) -> None:
     session = await _session()
     try:
         assert session.cfg.execution.effort == ""
-        assert session.cfg.execution.turn_request_options() is None
+        assert session.cfg.execution.turn_request_options(MockTransport()) is None
         assert session.effort.resolution().source == "none"
     finally:
         _close(session)
@@ -337,7 +338,7 @@ async def test_prd267_nothing_set_means_nothing_sent(session_env: Path) -> None:
 async def test_prd267_a_custom_flag_is_forwarded_verbatim(session_env: Path) -> None:
     session = await _session("custom:Ultra")
     try:
-        options = session.cfg.execution.turn_request_options()
+        options = session.cfg.execution.turn_request_options(MockTransport())
         assert options.provider == {"reasoning_effort": "Ultra"}  # type: ignore[union-attr]
     finally:
         _close(session)

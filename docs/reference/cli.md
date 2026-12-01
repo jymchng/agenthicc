@@ -263,6 +263,33 @@ The effort applies to the session's own turns and their compaction. Subagents ke
 theirs from the call, the agent's `effort:`, `[subagents] default_effort` and the provider's
 own setting, in that order; the session's effort is not a fallback for them.
 
+### Where the value goes in the request
+
+The value is always sent as you wrote it. Its place in the request depends on the provider
+whose transport sends that request, which for a subagent routed to another profile is that
+profile's provider, not the session's:
+
+| Provider | Where the effort is sent |
+|---|---|
+| `anthropic` | An extra top-level field of the Messages request body: `"reasoning_effort": "<value>"`. |
+| `openai` and OpenAI-compatible endpoints | The `reasoning_effort` request parameter. |
+| `chatgpt` | `reasoning: {"effort": "<value>"}` of the Responses request. |
+| `ollama` | Not sent: the Ollama transport forwards only `request_options.extra_body`. |
+
+On `anthropic` the field is not `output_config.effort` or `thinking`, and agenthicc does not
+translate the value. Anthropic's own Messages API defines no `reasoning_effort` parameter and
+may reject the request as invalid; an Anthropic-format gateway in front of another vendor's
+model (`execution.base_url`) may honour it. Use the effort with the anthropic provider when
+your endpoint accepts that field.
+
+A `request_options.extra_body` you configured is kept and sent with the effort. If it already
+contains `reasoning_effort`, the effort in use replaces it for the requests it applies to, and
+the configured value is sent again once the effort is cleared. On the other providers the
+effort replaces a configured `request_options.provider.reasoning_effort` in the same way.
+Do not configure `request_options.provider.reasoning_effort` for the anthropic provider: the
+Anthropic SDK call takes no such argument, so every request fails with or without an effort.
+Put the field in `request_options.extra_body` instead.
+
 `/effort` can change the effort while a turn is running. The turn reads the value in force
 before each provider request, so the request already in flight keeps the old value and the
 next one, and every later one in that turn (a retry included), carries the new one. This

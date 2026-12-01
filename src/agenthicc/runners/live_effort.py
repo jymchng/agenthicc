@@ -4,10 +4,14 @@ A top-level turn builds its lauren-ai ``AgentConfig.request_options`` once, from
 the effort in force when the turn started, and lauren-ai sends those same
 options with every provider request of the turn.  ``/effort`` can change the
 session's effort while the turn runs, so :class:`LiveEffortTransport` rewrites
-the ``reasoning_effort`` provider option of each request from a live source
-instead.  A request already in flight keeps what it was sent with; the next
-request, and every later one in the turn, carries the new value (a retry of one
-provider step is a new request, so it does too).
+the ``reasoning_effort`` of each request from a live source instead.  A request
+already in flight keeps what it was sent with; the next request, and every later
+one in the turn, carries the new value (a retry of one provider step is a new
+request, so it does too).
+
+Where the value goes is decided by the wrapped transport's provider
+(``config.request_options_with_effort``): an extra body field on Anthropic, the
+``reasoning_effort`` provider key everywhere else.
 
 Only the top-level agent's own transport is wrapped (``AgentTurnRunner._build_agent``).
 Subagent workers use the parent's base runner and their own effort resolution
@@ -23,7 +27,11 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import cast
 
-from agenthicc.config import RequestOptionSettings, request_options_with_effort
+from agenthicc.config import (
+    RequestOptionSettings,
+    request_options_with_effort,
+    transport_provider,
+)
 from agenthicc.effort import provider_effort
 from agenthicc.subagents.fork import TransportCompleter, delegate_attribute
 
@@ -39,8 +47,9 @@ class LiveEffortTransport:
 
     *baseline* is the turn's configured request options **without** any effort
     (``ExecutionSettings.request_options``); each call sends the baseline plus
-    one ``reasoning_effort`` provider key from *effort*, or exactly the baseline
-    when no effort is set, so clearing the effort removes the key again.
+    one ``reasoning_effort`` from *effort*, in the place *wrapped*'s provider takes
+    it, or exactly the baseline when no effort is set, so clearing the effort
+    removes the field again.  A configured ``extra_body`` is kept and merged.
     Everything else (``count_tokens``, ``_config``, ...) passes through.
     """
 
@@ -57,13 +66,17 @@ class LiveEffortTransport:
             baseline.resolve() if isinstance(baseline, RequestOptionSettings) else baseline
         )
         self._live_effort = effort
+        #: The wrapped transport's lauren-ai provider label; it never changes in a turn.
+        self._live_provider = transport_provider(wrapped)
 
     def request_options(self) -> object | None:
         """The ``request_options`` a request sent now carries."""
         stored = self._live_effort()
         if not stored:
             return self._live_baseline
-        return request_options_with_effort(self._live_baseline, provider_effort(stored))
+        return request_options_with_effort(
+            self._live_baseline, provider_effort(stored), provider=self._live_provider
+        )
 
     async def complete(self, messages: Sequence[object], **kwargs: object) -> object:
         options = self.request_options()

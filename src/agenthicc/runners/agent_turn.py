@@ -2740,7 +2740,7 @@ class AgentTurnRunner:
             session_id=ctx.conversation_id,
             run_id=self._intent_id,
             max_completion_tokens=execution.max_completion_tokens,
-            request_options=execution.turn_request_options(),
+            request_options=execution.turn_request_options(transport),
             emit_result=False,
         )
         if outcome.applied:
@@ -3341,8 +3341,9 @@ class AgentTurnRunner:
                 "top_p": _ec.top_p,
                 "max_completion_tokens": _ec.max_completion_tokens,
                 # The configured options plus the session's reasoning effort
-                # (PRD-267): one provider key, and only when an effort is set.
-                "request_options": _ec.turn_request_options(),
+                # (PRD-267): one field, where this turn's transport takes it, and
+                # only when an effort is set.
+                "request_options": _ec.turn_request_options(active_runner._transport),
                 "transport_max_retries": _ec.transport_max_retries,
                 "transport_retry_base_delay_s": _ec.transport_retry_base_delay_s,
                 "transport_retry_max_total_s": _ec.transport_retry_max_total_s,

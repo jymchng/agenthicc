@@ -771,22 +771,6 @@ def _worker_effort(
     return value.strip().casefold() if isinstance(value, str) else ""
 
 
-def _request_options_without_effort(request_options: object | None) -> object | None:
-    """Remove only the provider effort option for the one-shot default fallback."""
-    from agenthicc.config import RequestOptionSettings
-    from lauren_ai._transport import RequestOptions
-
-    if isinstance(request_options, RequestOptionSettings):
-        provider = dict(request_options.provider)
-        provider.pop("reasoning_effort", None)
-        return replace(request_options, provider=provider).resolve()
-    if isinstance(request_options, RequestOptions):
-        provider = dict(request_options.provider or {})
-        provider.pop("reasoning_effort", None)
-        return replace(request_options, provider=provider)
-    return request_options
-
-
 def _is_unsupported_effort_error(error: Exception) -> bool:
     """Recognize provider rejection of the optional reasoning-effort knob."""
     message = str(error).casefold()
@@ -2840,18 +2824,24 @@ class SubagentWorker:
         agent_fields = {field.name for field in dataclass_fields(AgentConfig)}
         inherited_request_options = self._provider_options.get("request_options")
         request_options = inherited_request_options
-        if self._has_effort_override and self._effective_effort:
-            from agenthicc.config import request_options_with_effort
+        from agenthicc.config import (
+            RequestOptionSettings,
+            request_options_with_effort,
+            request_options_without_effort,
+            transport_provider,
+        )
 
+        # The transport this worker calls decides where its effort goes on the wire:
+        # its profile's for a routed worker, else the parent's.
+        effort_provider = transport_provider(worker_transport)
+        if self._has_effort_override and self._effective_effort:
             request_options = request_options_with_effort(
                 inherited_request_options,
                 self._effective_effort,
+                provider=effort_provider,
             )
-        elif request_options is not None:
-            from agenthicc.config import RequestOptionSettings
-
-            if isinstance(request_options, RequestOptionSettings):
-                request_options = request_options.resolve()
+        elif isinstance(request_options, RequestOptionSettings):
+            request_options = request_options.resolve()
         config_options: dict[str, object] = {
             "temperature": self._provider_options.get("temperature"),
             "top_p": self._provider_options.get("top_p"),
@@ -2886,9 +2876,14 @@ class SubagentWorker:
 
         def _agent_config(*, omit_effort: bool = False) -> AgentConfig:
             options = dict(config_options)
-            if omit_effort:
-                without_effort = _request_options_without_effort(inherited_request_options)
-                if "request_options" in agent_fields and without_effort is not None:
+            if omit_effort and "request_options" in agent_fields:
+                without_effort = request_options_without_effort(
+                    inherited_request_options, provider=effort_provider
+                )
+                if without_effort is None:
+                    # Nothing was inherited, so the effort was the only option sent.
+                    options.pop("request_options", None)
+                else:
                     options["request_options"] = without_effort
             agent_constructor = cast(Callable[..., AgentConfig], AgentConfig)
             return agent_constructor(

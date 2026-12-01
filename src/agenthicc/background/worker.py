@@ -1877,7 +1877,7 @@ async def _compact_background_session(session: SessionContext) -> CompactionOutc
         session_id=session.session_id,
         run_id=f"compaction:{session.session_id}:{uuid.uuid4().hex[:12]}",
         max_completion_tokens=execution.max_completion_tokens,
-        request_options=execution.turn_request_options(),
+        request_options=execution.turn_request_options(transport),
     )
     if outcome.status == "blocked_durability_error":
         raise CompactionRecoveryRequired(outcome)

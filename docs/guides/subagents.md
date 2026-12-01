@@ -827,7 +827,12 @@ provider-qualified names are checked against `subagents.allowed_models` when
 configured; a type cannot switch the worker to a different provider endpoint.
 Effort values are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`. If a
 provider rejects an effort setting as unsupported, the worker warns and retries
-once without the effort option, retaining the other request options.
+once without the effort option, retaining the other request options. A worker's
+effort is put where the provider of the transport it runs on takes it (an extra
+`reasoning_effort` body field on `anthropic`, the provider's own parameter
+elsewhere; see [Where the value goes in the request](../reference/cli.md#where-the-value-goes-in-the-request)),
+and the retry removes it from that same place. For a worker routed to another
+profile that is the profile's provider.
 
 The worker's system prompt is:
 
