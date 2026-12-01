@@ -4,7 +4,9 @@ While the TUI is live, anything a library writes to ``sys.stderr`` — and every
 ``warnings.warn`` — goes to the session's diagnostics log,
 ``~/.agenthicc/logs/<session>.log``, instead of the transcript. The first
 stray write of a session calls a callback once, which shows the transient
-notice "Diagnostics were written to the log · /logs".
+notice "Diagnostics were written to the log · /logs". Every transient notice
+(:meth:`~agenthicc.tui.conversation_store.ConversationStore.notify`) is also
+recorded there as an info-level line, which does not count as a stray write.
 
 The session installs the log right after the first frame, so this module
 costs the first frame nothing, and hands it to
@@ -18,6 +20,7 @@ from __future__ import annotations
 import io
 import re
 import threading
+import time
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -100,6 +103,25 @@ class DiagnosticsLog(io.TextIOBase):
             except Exception:  # noqa: BLE001 - a diagnostics notice must never raise into a writer
                 pass
         return len(text)
+
+    def record(self, severity: str, text: str) -> None:
+        """Append a transient notice as one info-level line (UXR-02).
+
+        ``/logs`` shows what flashed past. Unlike :meth:`write` this is not a
+        stray write, so it never triggers the first-write notice, and the
+        first-write notice itself (:data:`DIAGNOSTICS_NOTICE`) is not recorded.
+        """
+        if text == DIAGNOSTICS_NOTICE:
+            return  # the log's own pointer to itself says nothing a reader of the log needs
+        stamp = time.strftime("%H:%M:%S")
+        line = f"{stamp} INFO notice[{severity}] {' '.join(text.split())}\n"
+        with self._lock:
+            try:
+                handle = self._open()
+                handle.write(line)
+                handle.flush()
+            except OSError:
+                return  # a notice must never fail because the log cannot be written
 
     def flush(self) -> None:
         with self._lock:

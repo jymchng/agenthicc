@@ -34,6 +34,12 @@ if TYPE_CHECKING:
 #: How long a transient status-line notice stays (TUX-02, TUX-08).
 TRANSIENT_NOTICE_S: float = 4.0
 
+#: How long a stacked notification line stays under the status row.
+NOTIFICATION_LINE_S: float = 2.0
+
+#: Notices held behind a dialog; the oldest are dropped past this many.
+_HELD_NOTICES_MAX = 8
+
 
 # ── Agent state ───────────────────────────────────────────────────────────────
 
@@ -124,6 +130,9 @@ class _NotificationEntry:
 
     text: str
     handle: _asyncio.TimerHandle | None = field(default=None)
+    #: Drawn for a :meth:`ConversationStore.notify` notice, which screen readers
+    #: hear through ``transient_notice`` (so not a second time from the stack).
+    announced_as_notice: bool = False
 
 
 # ── Running tools (operator request) ─────────────────────────────────────────
@@ -354,12 +363,16 @@ class ConversationStore:
         """The user status-line command's last good output (one sanitized line)."""
         self.notification: Signal[str | None] = Signal(None, name="notification")
         self.transient_notice: Signal[Notice | None] = Signal(None, name="transient_notice")
-        """A confirmation or FYI for the status line's right segment (TUX-08).
+        """The latest :meth:`notify` notice, for the screen-reader announcer (AGX-13).
 
-        Set by :meth:`notify` and cleared after :data:`TRANSIENT_NOTICE_S`;
-        it never reaches the scrollback or the session log.
+        Set by :meth:`notify` and cleared after :data:`TRANSIENT_NOTICE_S`. The
+        sighted display of the same notice is a stacked ``notification`` line.
         """
         self._transient_notice_handle: _asyncio.TimerHandle | None = None
+        self._dialog_open = False
+        """A dialog (approval, question or overlay) owns the screen (UXR-02 FR-5)."""
+        self._held_notices: list[tuple[str, float]] = []
+        """Lines of notices raised while a dialog was open, drawn when it closes."""
         self.loop_status: Signal[str | None] = Signal(None, name="loop_status")
         """Persistent footer projection for an active session ``/loop``."""
         self.workflow_stack: Signal[tuple[WorkflowFrameSummary, ...]] = Signal(
@@ -817,12 +830,18 @@ class ConversationStore:
         *,
         duration: float | None = None,
     ) -> Notice:
-        """Show *text* on the status line for *duration* seconds (TUX-08).
+        """Tell the operator *text* for a few seconds (TUX-08, UXR-02).
 
-        A transient notice is for confirmations and FYIs ("Copied",
-        "Mode → Plan"): it replaces the previous one, never enters the
-        scrollback and is never persisted. With no running event loop
-        (headless, tests) it stays until the next :meth:`notify`.
+        The notice is drawn as one stacked ``notification`` line under the
+        status row, exactly like a :meth:`notify_transient` line (its glyph says
+        the severity, and it leaves after *duration*, :data:`NOTIFICATION_LINE_S`
+        by default); it is set on ``transient_notice`` for the screen-reader
+        announcer, which speaks it once; and it is written to the session's
+        diagnostics log, so ``/logs`` shows what flashed past.
+
+        While a dialog owns the screen (:meth:`set_dialog_open`) a notice is held
+        and drawn when the dialog closes; an ``error`` is always drawn at once.
+        With no running event loop (headless, tests) a line stays until cleared.
         """
         import asyncio
 
@@ -842,13 +861,55 @@ class ConversationStore:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            return notice
-        self._transient_notice_handle = loop.call_later(
-            TRANSIENT_NOTICE_S if duration is None else duration, _clear
-        )
+            loop = None
+        if loop is not None:
+            self._transient_notice_handle = loop.call_later(
+                TRANSIENT_NOTICE_S if duration is None else duration, _clear
+            )
+
+        self._log_notice(severity, text)
+        line_s = NOTIFICATION_LINE_S if duration is None else duration
+        if self._dialog_open and severity != "error":
+            self._held_notices = [*self._held_notices, (notice.plain(), line_s)][
+                -_HELD_NOTICES_MAX:
+            ]
+        else:
+            self._push_line(notice.plain(), line_s, announced_as_notice=True)
         return notice
 
-    def notify_transient(self, message: str, duration: float = 2.0) -> None:
+    @staticmethod
+    def _log_notice(severity: Severity, text: str) -> None:
+        """Write a notice to the diagnostics log, when the session has one."""
+        from agenthicc.tui.diagnostics import stderr_sink
+
+        sink = stderr_sink()
+        if sink is not None:
+            sink.record(severity, text)
+
+    def set_dialog_open(self, is_open: bool) -> None:
+        """Say whether a dialog owns the screen; closing it draws the held notices."""
+        if is_open == self._dialog_open:
+            return
+        self._dialog_open = is_open
+        if is_open:
+            return
+        held, self._held_notices = self._held_notices, []
+        for line, line_s in held:
+            self._push_line(line, line_s, announced_as_notice=True)
+
+    def notification_to_announce(self) -> str:
+        """The ``notification`` text without the lines a :meth:`notify` notice drew.
+
+        The announcer speaks those through ``transient_notice``, with the severity
+        as a word, so the stack must not say them again.
+        """
+        rest = self.notification() or ""
+        for entry in self._notification_lines:
+            if entry.announced_as_notice:
+                rest = rest.replace(entry.text, "", 1)
+        return "\n".join(part for part in rest.split("\n") if part.strip())
+
+    def notify_transient(self, message: str, duration: float = NOTIFICATION_LINE_S) -> None:
         """Append a transient notification line that auto-dismisses after *duration* seconds.
 
         Multiple calls while notifications are still visible stack vertically —
@@ -863,9 +924,13 @@ class ConversationStore:
         Safe to call with no running event loop (headless / tests): the message
         is set persistently with no dismiss scheduled.
         """
+        self._push_line(message, duration)
+
+    def _push_line(self, text: str, duration: float, *, announced_as_notice: bool = False) -> None:
+        """Stack *text* under the status row until its own timer removes it."""
         import asyncio
 
-        entry = _NotificationEntry(text=message)
+        entry = _NotificationEntry(text=text, announced_as_notice=announced_as_notice)
 
         def _dismiss() -> None:
             # Remove only this entry by identity; leave other lines alone.
@@ -1189,6 +1254,10 @@ class AppState:
         # state.  This is synchronous and idempotent; rendering and resizing
         # never need to inspect a wall clock to decide whether a wait is active.
         self.pending_approval.subscribe(self._sync_display_wait_state)
+        # A dialog (an approval, a question or any overlay) holds notices raised
+        # while it owns the screen (UXR-02 FR-5).
+        self.pending_approval.subscribe(self._sync_dialog_state)
+        self.modal_open.subscribe(self._sync_dialog_state)
         # PRD-81: holds WorkflowRun | None; set by WorkflowRunner during execution.
         self.workflow_run: Signal[WorkflowRun | None] = Signal(None, name="workflow_run")
         # AGX-09: the primary agent the next turn talks to (Tab cycles it).
@@ -1207,6 +1276,10 @@ class AppState:
     def _sync_display_wait_state(self) -> None:
         """Mirror prompt ownership into the conversation display clock."""
         self.conversation.set_display_paused(self.pending_approval() is not None)
+
+    def _sync_dialog_state(self) -> None:
+        """Tell the conversation whether a dialog owns the screen."""
+        self.conversation.set_dialog_open(self.pending_approval() is not None or self.modal_open())
 
     @classmethod
     def create(cls) -> "AppState":

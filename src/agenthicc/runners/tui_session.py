@@ -4380,9 +4380,8 @@ class TUISession:
         task = self._agent_task
         if task is not None and not task.done():
             self._pending_model = choice
-            message = f"model {choice.label} after this turn"
-            self._ctx.app_state.conversation.notify_transient(message)
-            return message
+            # The caller says it: /model through ctx.notify, a picker in its status row.
+            return f"model {choice.label} after this turn"
         return self._apply_model(choice)
 
     def _apply_model(self, choice: ModelChoice) -> str:

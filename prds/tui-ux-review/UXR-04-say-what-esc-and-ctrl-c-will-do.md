@@ -46,7 +46,7 @@ The composer returns to its placeholder; the text is gone and is not in history.
 (`capabilities.py:178`). The same happens on an idle composer: type
 `draft text`, press Ctrl+C once, and the draft is cleared
 (`unified_session.py:464-469`) beside a hint (`Press Ctrl+C again to exit.`,
-UXR-02 §1.3) that does not say a draft was discarded.
+UXR-02 §1.2) that does not say a draft was discarded.
 
 ### 1.3 "paused" has no way out on screen (VERIFIED)
 
@@ -153,7 +153,7 @@ id, the same text the command accepts.
 - FR-3. `InterruptCapability` and `_ctrl_c_sequence` stop clearing the buffer
   while a turn runs. On an idle composer the first Ctrl+C clears the draft only
   after pushing it onto the input history and the undo stack; the arming notice
-  (UXR-02 FR-4) says `Draft cleared; up arrow restores it. Ctrl+C again to exit.`
+  (UXR-02 FR-3) says `Draft cleared; up arrow restores it. Ctrl+C again to exit.`
 - FR-4. A pause and a resume each print one persistent row (section 4), from the
   workflow handle's lifecycle transition, once per transition.
 - FR-5. The `paused` label is shown only while `lifecycle in {"paused","pausing"}`;

@@ -628,14 +628,32 @@ announcements are printed exactly as their text, with no marker.
 
 Notices are **persistent** when something happened in the conversation: they
 are printed into the scroll buffer. **Transient** notices are confirmations and
-FYIs ("Do not disturb on", "Mode → Plan"): `ConversationStore.notify(severity,
-text)` sets `ConversationStore.transient_notice` for 4 seconds
-(`TRANSIENT_NOTICE_S`) for the status line's right segment, and nothing reaches
-the scroll buffer or the session log. A newer notice replaces the previous one.
+FYIs ("Do not disturb on", "The diagnostics log is empty."): a line under the
+status row that the screen removes by itself. There is one drawing path, the
+stacked `notification` lines, whoever raises the notice:
+
+- `ConversationStore.notify_transient(message, duration=2.0)` stacks a line of
+  free text (callers write their own glyph, such as `⚠`).
+- `ConversationStore.notify(severity, text)` stacks the same kind of line, led
+  by the severity's glyph (`✗ ! · ✓`, so a severity never depends on colour),
+  with the same 2 second timer. It also sets `ConversationStore.transient_notice`
+  for the screen-reader announcer, which says it once, with the severity as a
+  word, and writes it to the session's diagnostics log as an info-level line, so
+  `/logs` shows what flashed past.
+- While a dialog (an approval, a question or any overlay) owns the screen, a
+  `notify` notice is held and drawn, with its normal timer, when the dialog
+  closes. An `error` is always drawn at once.
+
 Slash commands report through `CommandContext.notify(severity, text, body=...,
-actions=...)`: a one-line `info` or `success` goes to the status line when the
-session has one; errors, warnings and anything with a body are printed as a
-persistent notice.
+actions=...)`: a one-line `info` or `success` is a `notify` notice when the
+session has one, so `/logs` on an empty log shows "The diagnostics log is
+empty." for two seconds; errors, warnings and anything with a body are printed
+as a persistent notice.
+
+Pressing Ctrl+C once on an idle composer clears the draft and shows "Press
+Ctrl+C again to exit." for 3 seconds. A second Ctrl+C within those 3 seconds
+exits; one that comes later only arms the exit again, and any other key clears
+the hint at once.
 
 ### Turn failures
 
@@ -758,7 +776,7 @@ idle.
 | `/`, `@` | command picker, mention picker (fixed) | always |
 | Ctrl+V / Esc | expand / delete a condensed paste | a paste is condensed (Esc: cursor right after it) |
 | Esc | `composer.interrupt` — pause the turn | a turn is running |
-| Ctrl+C | `composer.cancel` / `composer.quit` | running / idle (press twice) |
+| Ctrl+C | `composer.cancel` / `composer.quit` | running / idle (press twice within 3 s) |
 | Ctrl+D | `composer.eof` — exit | idle, empty prompt |
 | Delete, Ctrl+D | `composer.delete_forward` — delete the character under the cursor | non-empty prompt |
 | Ctrl+A / Ctrl+E, Home / End | line start / end; pressed again, start / end of the whole prompt | always |
