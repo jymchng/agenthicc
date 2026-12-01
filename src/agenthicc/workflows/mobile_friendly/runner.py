@@ -78,6 +78,7 @@ def _transition_tools(
             ),
         )
         async def transition(summary: str) -> dict[str, object]:
+            """End the current phase with a fixed outcome and a summary of what it established."""
             return record_phase_transition(event, data, outcome=fixed_outcome, summary=summary)
 
         return transition
