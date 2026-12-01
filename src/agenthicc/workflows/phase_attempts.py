@@ -48,6 +48,12 @@ _WORK_EVENTS: Final[frozenset[str]] = frozenset({"tool_complete", "file_modified
 ExhaustionChoice = Literal["continue", "skip", "stop"]
 
 
+class _AttemptProgress(Protocol):
+    """Where the attempt in progress is reported, for the status line and the pause row."""
+
+    def note_attempt(self, attempt: int, limit: int) -> None: ...
+
+
 class _Conversation(Protocol):
     """The part of the TUI conversation store an attempt is observed through."""
 
@@ -87,6 +93,9 @@ class PhaseAttempts:
     expected_tool: str
     conversation: _Conversation | None = None
     idle_limit: int = DEFAULT_PHASE_ATTEMPTS
+    #: The run's handle (UXR-04): told each attempt's number, so the status line
+    #: says ``attempt 4 of 5`` and a pause names the attempt it paused in.
+    progress: _AttemptProgress | None = None
     idle: int = 0
     working: int = 0
     _started: bool = field(default=False, repr=False)
@@ -111,6 +120,8 @@ class PhaseAttempts:
         first = self.idle == 0 and self.working == 0
         if not first:
             self._announce()
+        if self.progress is not None:
+            self.progress.note_attempt(self.idle + 1, self.idle_limit)
         self._started = True
         self._worked = False
         if self.conversation is not None:

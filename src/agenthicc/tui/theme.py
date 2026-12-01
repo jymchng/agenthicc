@@ -142,6 +142,10 @@ class Glyphs:
     """An empty cell of a progress bar."""
     retry: str = "~"
     """The mark of a retry episode: its live line and its summary row (PRD-277)."""
+    paused: str = "||"
+    """The mark of the row that says a workflow run paused (UXR-04)."""
+    resumed: str = ">"
+    """The mark of the row that says a workflow run resumed (UXR-04)."""
 
 
 UNICODE_GLYPHS = Glyphs(
@@ -178,6 +182,8 @@ UNICODE_GLYPHS = Glyphs(
     progress_half="╸",
     progress_track="─",
     retry="⟳",
+    paused="⏸",
+    resumed="▶",
 )
 
 ASCII_GLYPHS = Glyphs(

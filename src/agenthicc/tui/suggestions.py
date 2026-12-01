@@ -73,7 +73,7 @@ TIPS: tuple[Tip, ...] = (
     Tip("{key} opens the prompt in your editor", "composer.external_editor"),
     Tip("{key} adds a line break", "composer.newline"),
     Tip("{key} undoes your last edit", "composer.undo"),
-    Tip("{key} pauses the running turn", "composer.interrupt"),
+    Tip("{key} stops the running turn (pauses a workflow run)", "composer.interrupt"),
     Tip("{key} sends a running command or subagents to the background", "work.background"),
     Tip("/compact summarises the conversation to free up context", command="/compact"),
     Tip("/theme changes the colours without a restart", command="/theme"),

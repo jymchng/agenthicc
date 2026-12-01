@@ -257,18 +257,51 @@ error row that names the workflow, the phase and the reason, for example:
 ```text
 ✗ goal_flow stopped in phase 'implement_goal': implement phase never called
   goal_implemented() in 5 attempts. Run 5943da87 is saved.
-  /workflow resume 5943da8732234ebca825d5e97570910b to try again.
+  /workflow resume 5943da87 to try again.
+✾ Stopped after 43s across 5 turns | 6:49 PM
+ ● Idle · ◆ goal_flow → Implement goal phase 3 of 5, attempt 5 of 5 · stopped · …
 ```
 
-The row is a conversation event, so it also appears in `/replay`, the session
-export and the agents hub detail page. The short pause notice mentions a
-provider only when a provider error caused the pause.
+The run is named by one id, the same text the command takes (UXR-04):
+`/workflow resume` accepts the exact id or any unique prefix of at least six
+characters, for a saved base run and for the child of a workflow stack alike. A
+prefix that fits two runs is refused with both ids named, and one shorter than
+six characters is refused as too short.
 
-A runner reports this with two helpers from `agenthicc.workflows.phase_lifecycle`:
+The row is a conversation event, so it also appears in `/replay`, the session
+export and the agents hub detail page. The short stop notice on the idle row
+(`⚠ goal_flow stopped at Implement goal. /workflow resume 5943da87 continues
+it.`) mentions a provider only when a provider error caused the stop. An
+activity in which a run stopped ends with `Stopped after …`, never `Done in …`,
+and the status line says `stopped`, not `paused`.
+
+### Pausing, stopping and resuming a run
+
+`phase 3 of 5` in the status line is the phase of the plan; `attempt 2 of 5` is
+the second try at that phase. Esc and Ctrl+C reach the run differently (the
+table is in [Esc and Ctrl+C](tui.md#esc-and-ctrlc)):
+
+- **Esc pauses the run.** One persistent row says so, once:
+  `⏸ goal_flow paused at Clarify (attempt 4 of 5). Send a message to continue,
+  or /workflow resume.` The status line says `paused` while the run is paused.
+- **Ctrl+C stops the run.** The turn ends, the run is saved with the reason
+  `user_cancelled` and is **not** discarded: the status line says `stopped`, one
+  row says `goal_flow stopped at Clarify (attempt 3 of 5). Send a message to
+  continue, or /workflow resume 5943da87.`, and a message or `/workflow resume`
+  continues it. Only `/workflow reset` discards a run.
+- **Resuming** prints `▶ goal_flow resumed at Clarify; attempt budget restored
+  (1 of 5)`. A resumed phase is entered again and its attempts start from the
+  first (PRD-275 does not persist the count), so the first retry row after a
+  resume reads `attempt 2 of 5`, as the row said. The attempt count lives on
+  the run handle (`phase_attempt`, `phase_attempt_limit`), is never written to
+  a checkpoint, and is reported by `PhaseAttempts` through its `progress` sink.
+
+A runner reports this with helpers from `agenthicc.workflows.phase_lifecycle`:
 `announce_phase_retry(conversation, phase=, attempt=, max_attempts=,
 expected_tool=)` at the top of each attempt, and
 `phase_exhausted_reason(phase, expected_tool, attempts)` for the context's
-`fail_reason`. A runner that sets any other `fail_reason` text still gets the
+`fail_reason`; `attempt_text(attempt, limit)` is the one wording of
+`attempt 4 of 5`. A runner that sets any other `fail_reason` text still gets the
 error row, with that text.
 
 ### A phase turn that errors pauses in that phase

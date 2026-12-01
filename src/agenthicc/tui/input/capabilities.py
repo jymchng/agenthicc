@@ -161,7 +161,12 @@ class CtrlDCapability:
 
 
 class InterruptCapability:
-    """Ctrl+C / ESC in streaming mode — cancels the running agent."""
+    """Ctrl+C / ESC in streaming mode: interrupt the running turn.
+
+    The draft being typed is never touched (UXR-04): an interrupt ends the
+    turn, not the next message. What each key does to the turn or the workflow
+    run is ``tui.actions.INTERRUPT_EFFECTS``.
+    """
 
     async def handle(
         self,
@@ -174,9 +179,6 @@ class InterruptCapability:
         from agenthicc.tui.runtime.commands import InterruptAgentCommand
 
         pause = session._action == "composer.interrupt"
-        session._buf.clear()
-        session._paste.condensed = False
-        session._push()
         await session._bus.dispatch_async(
             InterruptAgentCommand(
                 source="escape" if pause else "ctrl_c",

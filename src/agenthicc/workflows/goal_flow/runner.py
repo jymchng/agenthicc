@@ -1849,6 +1849,7 @@ class GoalFlowRunner(CodePlanRunner):
                 if isinstance(params, GoalFlowParams)
                 else DEFAULT_PHASE_ATTEMPTS
             ),
+            progress=self._cfg.workflow_handle,
         )
 
     async def _give_up(self, ctx: GoalContext, attempts: PhaseAttempts) -> GoalState:

@@ -48,6 +48,11 @@ WorkflowLifecycle = Literal[
 ]
 
 
+#: Pause reasons that mean the person (or a workflow call) paused the run. Any
+#: other reason is the failure kind that stopped it (:attr:`WorkflowRunHandle.stopped`).
+_PAUSED_BY_CHOICE = frozenset({"none", "escape", "workflow_call", "process_interrupted"})
+
+
 class WorkflowFailureKind(str, Enum):
     """Stable failure categories persisted in workflow checkpoints."""
 
@@ -350,6 +355,19 @@ class WorkflowRunHandle:
     on_change: Callable[[WorkflowRunHandle], None] | None = field(
         default=None, repr=False, compare=False
     )
+    #: The attempt at the current phase, and the attempts the phase allows, as its
+    #: runner counts them (``0`` until it counts one). Presentation only: never
+    #: persisted, and a resumed phase starts its budget again (PRD-275).
+    phase_attempt: int = field(default=0, repr=False, compare=False)
+    phase_attempt_limit: int = field(default=0, repr=False, compare=False)
+    #: The latest resume gave the phase a fresh attempt budget after attempts were spent.
+    attempt_budget_restored: bool = field(default=False, repr=False, compare=False)
+    #: The lifecycle presentation last saw, and how many changes it has seen.
+    _seen_lifecycle: str = field(default="", init=False, repr=False, compare=False)
+    lifecycle_changes: int = field(default=0, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._seen_lifecycle = self.lifecycle
 
     @classmethod
     def create(
@@ -514,6 +532,38 @@ class WorkflowRunHandle:
             self.phase_iteration = iteration
         return changed
 
+    def take_lifecycle_change(self) -> tuple[str, str] | None:
+        """``(before, after)`` once per change of lifecycle since presentation last asked.
+
+        Presentation calls this from :attr:`on_change`, which fires many times
+        within one lifecycle, so a pause or a resume is reported exactly once.
+        """
+        before = self._seen_lifecycle
+        if before == self.lifecycle:
+            return None
+        self._seen_lifecycle = self.lifecycle
+        self.lifecycle_changes += 1
+        return before, self.lifecycle
+
+    @property
+    def stopped(self) -> bool:
+        """The run is saved because something stopped it, not because the person paused it.
+
+        A failure, a phase that gave up, or a cancelled turn leave the run
+        ``paused`` and resumable; the failure kind is its ``pause_reason``.
+        """
+        if self.lifecycle == "failed":
+            return True
+        return self.lifecycle == "paused" and self.pause_reason not in _PAUSED_BY_CHOICE
+
+    def note_attempt(self, attempt: int, limit: int) -> None:
+        """A phase began attempt *attempt* of *limit* (its runner counts them)."""
+        if (attempt, limit) == (self.phase_attempt, self.phase_attempt_limit):
+            return
+        self.phase_attempt = attempt
+        self.phase_attempt_limit = limit
+        self._announce()
+
     def _announce(self) -> None:
         """Tell the presentation listener, if any, that phase or lifecycle moved."""
         listener = self.on_change
@@ -548,6 +598,7 @@ class WorkflowRunHandle:
         if not same_phase:
             # Counters belong to the phase that recorded them.
             self.phase_progress.clear()
+            self.phase_attempt = self.phase_attempt_limit = 0
         if phase is None:
             self.phase_invocation = ""
         elif (
@@ -662,6 +713,11 @@ class WorkflowRunHandle:
         self._resume_phase_invocation = True
         self.lifecycle = "resuming"
         self.pause_requested = False
+        # The phase is entered again and its runner counts from the first
+        # attempt (PRD-275): say so when attempts had been spent.
+        self.attempt_budget_restored = self.phase_attempt > 1 and self.phase_attempt_limit > 0
+        if self.attempt_budget_restored:
+            self.phase_attempt = 1
         self._announce()
 
     def suspend_for_child(self) -> None:

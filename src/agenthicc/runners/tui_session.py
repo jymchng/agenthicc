@@ -103,6 +103,7 @@ if TYPE_CHECKING:
     from agenthicc.runners.workflow_handle import WorkflowRunHandle
     from agenthicc.plugins.registry import ToolRegistry
     from agenthicc.runners.workflow_stack import WorkflowCall, WorkflowDelivery, WorkflowFrame
+    from agenthicc.workflows.plugin import WorkflowProgressState
     from agenthicc.workflows.stack_tools import WorkflowToolScope
     from agenthicc.runners.workflow_profile import ResumeProviderProfile
     from agenthicc.runners.workflow_recovery import WorkflowRecoveryRecord
@@ -571,6 +572,17 @@ def _declared_failure_kind(exc: object) -> object:
         if "failure_kind" in klass.__dict__:
             return klass.__dict__["failure_kind"]
     return None
+
+
+def _workflow_progress_state(handle: WorkflowRunHandle) -> WorkflowProgressState:
+    """How the status line says the run stands: ``paused`` by the person, ``stopped``, or neither."""
+    if handle.lifecycle in {"complete", "discarded"}:
+        return "done"
+    if handle.stopped:
+        return "stopped"
+    if handle.lifecycle in {"paused", "pausing"}:
+        return "paused"
+    return "running"
 
 
 def _workflow_failure_kind(exc: object) -> str:
@@ -2053,14 +2065,98 @@ class TUISession:
             event_id=f"workflow-checkpoint-unsaved:{handle.run_id}:{handle.error_revision}",
         )
 
+    def _announce_workflow_lifecycle(self, handle: WorkflowRunHandle) -> None:
+        """Print one row for a pause, a resume and a cancelled run; mark a stop on the activity (UXR-04).
+
+        ``handle.take_lifecycle_change`` reports each change once, however often
+        the handle announces. Every stop (a failure, a phase that gave up, a
+        cancelled turn) tells the activity, whose closing row then reads
+        ``Stopped after``. A failure already has its own row saying why; a turn
+        cancelled with Ctrl+C has only ``cancelled``, so it gets a row that says
+        the run is saved and how to continue.
+        """
+        from agenthicc.runners.workflow_recovery import run_id_ref
+        from agenthicc.workflows.phase_lifecycle import attempt_budget_restored_text, attempt_text
+
+        change = handle.take_lifecycle_change()
+        if change is None:
+            return
+        before, after = change
+        conv = self._ctx.app_state.conversation
+        attempt = (
+            f" ({attempt_text(handle.phase_attempt, handle.phase_attempt_limit)})"
+            if handle.phase_attempt and handle.phase_attempt_limit
+            else ""
+        )
+        phase = self._workflow_phase_label(handle)
+        if handle.stopped:
+            conv.mark_activity_stopped()
+            if handle.pause_reason != "user_cancelled":
+                return
+            marker = "stopped"
+            text = (
+                f"{handle.workflow_name} stopped at {phase}{attempt}. "
+                f"Send a message to continue, or /workflow resume {run_id_ref(handle.run_id)}."
+            )
+        elif after == "paused" and handle.pause_reason == "escape":
+            marker = "paused"
+            continuation = (
+                "Use /workflow resume to continue."
+                if self._phase_delivery_paused()
+                else "Send a message to continue, or /workflow resume."
+            )
+            text = f"{handle.workflow_name} paused at {phase}{attempt}. {continuation}"
+        elif (
+            after == "resuming"
+            and before in {"paused", "pausing"}
+            and handle.pause_reason != "workflow_call"
+        ):
+            marker = "resumed"
+            text = f"{handle.workflow_name} resumed at {phase}"
+            if handle.attempt_budget_restored:
+                text += f"; {attempt_budget_restored_text(handle.phase_attempt_limit)}"
+            else:
+                text += attempt
+        else:
+            return
+        conv.append_event(
+            "system",
+            {
+                "text": text,
+                "severity": "info",
+                "marker": marker,
+                "workflow": handle.workflow_name,
+                "phase": handle.current_phase or "",
+                "attempt": handle.phase_attempt,
+                "attempt_limit": handle.phase_attempt_limit,
+            },
+            event_id=f"workflow-{marker}:{handle.run_id}:{handle.lifecycle_changes}",
+        )
+
+    @staticmethod
+    def _workflow_phase_label(handle: WorkflowRunHandle) -> str:
+        """The phase as the status line writes it (``Clarify``), or a stand-in."""
+        from agenthicc.tui.workspace.components import workflow_phase_title
+
+        return workflow_phase_title(handle.current_phase or "") or "its current phase"
+
     def _publish_workflow_progress(self, handle: WorkflowRunHandle) -> None:
         """Mirror *handle*'s workflow, phase and lifecycle into presentation state."""
         import dataclasses as _dc
 
-        from agenthicc.workflows.plugin import WorkflowRun
+        from agenthicc.workflows.plugin import WorkflowProgress, WorkflowRun
 
         self._announce_unsaved_workflow_state(handle)
+        self._announce_workflow_lifecycle(handle)
         app_state = self._ctx.app_state
+        progress = WorkflowProgress(
+            run_id=handle.run_id,
+            state=_workflow_progress_state(handle),
+            attempt=handle.phase_attempt,
+            attempt_limit=handle.phase_attempt_limit,
+        )
+        if app_state.workflow_progress() != progress:
+            app_state.workflow_progress.set(progress)
         lifecycle = handle.lifecycle
         status = {
             "running": "running",
@@ -2920,31 +3016,37 @@ class TUISession:
     ) -> str:
         """Why a workflow stopped without raising, and how to continue (PRD-274)."""
         from agenthicc.background.terminals import redact_text
+        from agenthicc.runners.workflow_recovery import run_id_ref
 
         phase = handle.current_phase or "the current phase"
         text = redact_text(reason, limit=600) or "the workflow returned unsuccessfully"
         message = f"{handle.workflow_name} stopped in phase '{phase}': {text.rstrip('.')}."
         if checkpoint is None:
             return f"{message} The run could not be saved, so it cannot be resumed."
-        return (
-            f"{message} Run {handle.run_id[:8]} is saved. "
-            f"/workflow resume {handle.run_id} to try again."
-        )
+        # One id, as the command takes it (UXR-04): `/workflow resume` accepts a prefix.
+        ref = run_id_ref(handle.run_id)
+        return f"{message} Run {ref} is saved. /workflow resume {ref} to try again."
 
     @staticmethod
     def _workflow_pause_notice(handle: WorkflowRunHandle) -> str:
-        """Build a bounded, actionable pause message without secrets."""
+        """The idle-row line for a run that stopped: where, why in a word, and the command.
+
+        Says ``/workflow resume`` once, with the same run id the failure row
+        names. No secrets: a provider is named only when the failure came from one.
+        """
+        from agenthicc.runners.workflow_recovery import run_id_ref
+        from agenthicc.tui.workspace.components import workflow_phase_title
+
         model = _optional_field(handle, "failure_model")
         provider = _optional_field(handle, "failure_provider")
         status_code = _optional_field(handle, "failure_status_code")
+        phase = workflow_phase_title(handle.current_phase or "") or "the current phase"
+        ref = run_id_ref(handle.run_id)
+        head = f"⚠ {handle.workflow_name} stopped at {phase}"
         # PRD-274: only a failure that came from a provider exception is described
         # as one. A phase that gave up carries no provider, model or status.
         if not (model or provider or status_code is not None):
-            return (
-                f"⚠ Workflow '{handle.workflow_name}' paused in phase "
-                f"'{handle.current_phase or 'the current phase'}'. Saved run {handle.run_id}; "
-                f"see the transcript for the reason, then use /workflow resume {handle.run_id}."
-            )
+            return f"{head}. /workflow resume {ref} continues it."
         if _optional_field(handle, "failure_retryable") is False:
             subject = "non-retryable provider error"
             details = ""
@@ -2958,10 +3060,8 @@ class TUISession:
         else:
             subject = "an error"
         return (
-            f"⚠ Workflow '{handle.workflow_name}' paused in phase "
-            f"'{handle.current_phase or 'the current phase'}' after {subject}. "
-            f"Saved run {handle.run_id}; fix the provider/model configuration if needed, "
-            f"then use /workflow resume {handle.run_id}."
+            f"{head} after {subject}. Fix the provider/model configuration if needed, "
+            f"then /workflow resume {ref}."
         )
 
     def _fail_workflow_run(
@@ -3241,18 +3341,50 @@ class TUISession:
             known.add(self._workflow_handle.run_id)
         return known
 
+    def _refuse_unresolvable_run_id(self, value: str) -> bool:
+        """Say why *value* names no single run when it is an ambiguous or too short prefix.
+
+        Returns True when the command was refused. Anything else (an exact id,
+        a unique prefix, text that matches nothing) is left to the resolver and
+        the ``run_not_found`` report.
+        """
+        from agenthicc.runners.workflow_recovery import RUN_ID_PREFIX_MIN, match_run_id
+
+        requested = value.strip().strip("`'\"")
+        match = match_run_id(requested, self._known_workflow_run_ids())
+        conv = self._ctx.app_state.conversation
+        if match.too_short:
+            conv.notify_transient(
+                f"⚠ Run id {requested!r} is too short: give at least {RUN_ID_PREFIX_MIN} characters."
+            )
+            return True
+        if match.candidates:
+            conv.notify_transient(
+                f"⚠ Run id {requested!r} matches more than one run: "
+                f"{', '.join(match.candidates[:8])}. Give more of the id."
+            )
+            return True
+        return False
+
     def _resolve_workflow_run_id(self, value: str) -> str:
         """Resolve a user-copied workflow ID to one canonical stored ID.
 
-        The exact ID always wins. For a unique match only, accept the owner
+        The exact ID always wins, then a unique prefix of at least
+        ``RUN_ID_PREFIX_MIN`` characters (UXR-04; ``_refuse_unresolvable_run_id``
+        refuses an ambiguous or too short one). For a unique match only, accept the owner
         token printed in a claim diagnostic and common terminal-font confusions
         (``O``/``0`` and ``l``/``1``). Ambiguous values remain unresolved so
         this convenience can never select the wrong workflow.
         """
+        from agenthicc.runners.workflow_recovery import match_run_id
+
         requested = value.strip().strip("`'\"")
         known = self._known_workflow_run_ids()
         if requested in known:
             return requested
+        prefix = match_run_id(requested, known)
+        if prefix.run_id is not None:
+            return prefix.run_id
         case_matches = [
             candidate for candidate in known if candidate.casefold() == requested.casefold()
         ]
@@ -5424,8 +5556,11 @@ class TUISession:
         handle = self._workflow_handle
         stack = self._ctx.workflow_stack
         if stack.depth:
+            from agenthicc.runners.workflow_recovery import match_run_id
+
             selected_id = stack.top.run_id
-            if run_id is not None and not selected_id.startswith(run_id):
+            # The same prefix rule as a top-level run (UXR-04).
+            if run_id is not None and match_run_id(run_id, (selected_id,)).run_id != selected_id:
                 conv.notify_transient("Resume the current child workflow or abandon it first.")
                 return True
             run_id = selected_id
@@ -5459,6 +5594,8 @@ class TUISession:
             # Esc pause/resume; it is already the authoritative live context.
             if handle is None or handle.run_id != run_id:
                 self._refresh_workflow_recovery_records()
+            if self._refuse_unresolvable_run_id(run_id):
+                return True
             run_id = self._resolve_workflow_run_id(run_id)
         if run_id is not None and (handle is None or handle.run_id != run_id):
             if handle is not None and handle.lifecycle in {"paused", "pausing"}:
@@ -6694,15 +6831,8 @@ class TUISession:
                     "revision": checkpoint.revision,
                 },
             )
-            continuation_hint = (
-                "Use /workflow resume to continue."
-                if self._phase_delivery_paused()
-                else "Send a message or use /workflow resume to continue."
-            )
-            conv.notify_transient(
-                f"⏸ Workflow '{handle.workflow_name}' paused at {handle.current_phase or 'current phase'}. "
-                f"{continuation_hint}"
-            )
+            # The pause row itself was printed when the handle became paused
+            # (``_announce_workflow_lifecycle``).
             # Keep the picker/explicit-ID index aligned with the checkpoint
             # just written.  The index is intentionally best-effort; the next
             # explicit resume also reloads the store, so a projection failure

@@ -1384,6 +1384,8 @@ def _print_notice(
     actions: tuple[str, ...] = (),
     literal: bool = False,
     flush_left: bool = False,
+    glyph: str = "",
+    word: str = "",
 ) -> None:
     """Print one persistent :class:`Notice`; screen readers get the severity as a word.
 
@@ -1404,6 +1406,8 @@ def _print_notice(
         words=words,
         links=links,
         flush_left=flush_left,
+        glyph=glyph,
+        word=word,
     )
     self._print(notice, highlight=False)
 
@@ -1601,7 +1605,9 @@ def _render_activity_complete(self: ScrollBufferAppender, ev: ConversationEvent)
     """``✾ Done in 1m 12s across 3 turns | 10:20 AM``, when it adds to the turn row.
 
     One turn whose time matches the request's total already said it all; a
-    second, identical ``Total`` row was noise.
+    second, identical ``Total`` row was noise. An activity in which a workflow
+    run stopped (UXR-04) reads ``Stopped after 43s across 5 turns`` and is
+    always shown: a run that gave up is not ``Done``.
     """
     elapsed = _number(ev.payload, "elapsed_s")
     turns, last = self._activity_turns, self._last_turn_s
@@ -1612,11 +1618,12 @@ def _render_activity_complete(self: ScrollBufferAppender, ev: ConversationEvent)
     if stopped:
         self._gap_pending = True
         return
-    if turns <= 1 and abs(elapsed - last) < 1.0:
+    run_stopped = ev.payload.get("stopped") is True
+    if not run_stopped and turns <= 1 and abs(elapsed - last) < 1.0:
         self._gap_pending = True
         return
     glyph = glyphs().flower
-    text = f"Done in {compact_duration(elapsed)}"
+    text = f"{'Stopped after' if run_stopped else 'Done in'} {compact_duration(elapsed)}"
     if turns > 1:
         text += f" across {turns} turns"
     self._print(_timing_row(glyph, text, ev.timestamp), highlight=False)
@@ -1693,12 +1700,24 @@ def _render_replay_separator(self: ScrollBufferAppender, ev: ConversationEvent) 
 
 @register_renderer("system")
 def _render_system(self: ScrollBufferAppender, ev: ConversationEvent) -> None:
-    """A self-describing notice (compaction, model change); ``info`` unless it says."""
+    """A self-describing notice (compaction, model change); ``info`` unless it says.
+
+    A ``marker`` of ``paused``, ``resumed`` or ``stopped`` (a workflow run's
+    lifecycle, UXR-04) draws that glyph, and the word ``Paused:``, ``Resumed:`` or
+    ``Stopped:`` under a screen reader.
+    """
     text = _text(ev.payload, "text")
     if text:
         from agenthicc.tui.workspace.notice import severity_of
 
-        _print_notice(self, severity_of(ev.payload.get("severity")), text)
+        marker = _text(ev.payload, "marker")
+        g = glyphs()
+        glyph, word = {
+            "paused": (g.paused, "Paused:"),
+            "resumed": (g.resumed, "Resumed:"),
+            "stopped": ("", "Stopped:"),
+        }.get(marker, ("", ""))
+        _print_notice(self, severity_of(ev.payload.get("severity")), text, glyph=glyph, word=word)
         self._blank()
 
 

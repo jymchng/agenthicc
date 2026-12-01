@@ -10,6 +10,7 @@ import pytest
 from lauren_ai._transport import Completion
 
 from agenthicc.runners.tui_session import TUISession
+from agenthicc.runners.workflow_recovery import run_id_ref
 from agenthicc.workflows.phase_lifecycle import announce_phase_retry, phase_exhausted_reason
 from tests.e2e.self_extension.harness import ModelRequest, reply
 from tests.integration.test_workflow_phase_subagents import attach_phase
@@ -61,7 +62,9 @@ async def test_a_phase_that_runs_out_of_attempts_says_so_in_the_transcript(
     (message,) = errors
     assert message.startswith("goal_flow stopped in phase 'clarify': ")
     assert "never called complete_clarification() in 5 attempts" in message
-    assert f"/workflow resume {handle.run_id}" in message
+    # One id, the same text in the sentence and in the command (UXR-04).
+    ref = run_id_ref(handle.run_id)
+    assert f"Run {ref} is saved. /workflow resume {ref} to try again." in message
 
     # Attempts two to five are each visible; the first is not.
     retries = [
@@ -75,9 +78,9 @@ async def test_a_phase_that_runs_out_of_attempts_says_so_in_the_transcript(
     ]
 
     # The notice no longer blames a provider that did nothing wrong.
-    paused = [text for text in notices if "paused in phase" in text]
+    paused = [text for text in notices if "stopped at" in text]
     assert paused and all("provider" not in text for text in paused)
-    assert all(handle.run_id in text for text in paused)
+    assert all(f"/workflow resume {ref}" in text for text in paused)
 
 
 def test_the_first_attempt_is_not_announced_and_no_sink_is_harmless() -> None:

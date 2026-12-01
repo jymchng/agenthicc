@@ -74,6 +74,8 @@ EXIT_ARM_S = 3.0
 
 #: The hint that the composer is armed to exit.
 EXIT_HINT = "Press Ctrl+C again to exit."
+#: The same hint when the first Ctrl+C cleared a draft (UXR-04): it says where the draft went.
+DRAFT_CLEARED_EXIT_HINT = "Draft cleared; up arrow restores it. Ctrl+C again to exit."
 
 #: Runs an operation with the terminal handed back (cooked mode), then resumes.
 HandoffRunner = Callable[[Callable[[], Awaitable[None]]], Awaitable[None]]
@@ -487,11 +489,18 @@ class UnifiedInputSession:
             # The first press, or one after the arming lapsed: clear the draft and
             # arm. The hint is a stacked notification line, so the channel's own
             # timer takes it away when the arming lapses.
+            draft = self._buf.text
+            if draft.strip():
+                # A draft survives its Ctrl+C (UXR-04): it joins the input history
+                # (up arrow) and clearing is an undoable edit (Ctrl+Z).
+                self._hist.commit(draft)
             self._buf.clear()
             self._paste.condensed = False
             self._push()
             self._exit_armed_until = self._clock() + EXIT_ARM_S
-            self._state.conversation.notify_transient(EXIT_HINT, EXIT_ARM_S)
+            self._state.conversation.notify_transient(
+                DRAFT_CLEARED_EXIT_HINT if draft.strip() else EXIT_HINT, EXIT_ARM_S
+            )
             return None  # keep looping
         self.disarm_exit()
         from agenthicc.tui.input.renderer import show_exit_hint

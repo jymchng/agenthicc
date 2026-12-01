@@ -27,7 +27,7 @@ from __future__ import annotations
 import functools
 import os
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from rich.cells import cell_len
@@ -35,6 +35,7 @@ from rich.markup import escape
 from rich.segment import Segment
 from rich.style import Style
 
+from agenthicc.tui.actions import interrupt_context, interrupt_hint
 from agenthicc.tui.preferences import ui_settings as _ui
 from agenthicc.tui.theme import Theme, current_theme, glyphs, palette, style
 from agenthicc.tui.workspace.formatters import (
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from rich.text import Text
 
     from agenthicc.runners.startup import StartupCoordinator
+    from agenthicc.tui.actions import InterruptContext
     from agenthicc.tui.conversation_store import AppState
     from agenthicc.tui.workspace.live_region import Line
 
@@ -204,6 +206,22 @@ class _Part:
 
 
 @dataclass(frozen=True, slots=True)
+class _WorkflowSegment:
+    """The workflow segment's facts (UXR-04): a phase of the plan, and an attempt at it."""
+
+    name: str
+    #: 1-based position of the phase in the plan, and how many phases the plan has.
+    phase_number: int
+    phase_count: int
+    phase: str
+    #: ``running``, ``paused`` (by the person) or ``stopped`` (a failure or a cancelled turn).
+    state: str
+    #: The attempt in progress at this phase and the attempts allowed; ``0`` before one is counted.
+    attempt: int = 0
+    attempt_limit: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class _Inputs:
     """Everything the static segments (2–7) read: their cache key."""
 
@@ -221,8 +239,8 @@ class _Inputs:
     #: The session runs on the ChatGPT plan (PRD-268): the line says so beside the model.
     plan_usage: bool
     workers: tuple[int, int] | None
-    #: The running workflow: name, phase number, phase count, phase, status.
-    workflow: tuple[str, int, int, str, str] | None
+    #: The running, paused or stopped workflow run.
+    workflow: _WorkflowSegment | None
     workflow_stack_label: str
     staged_authored_sets: int
     #: Enabled MCP servers that are failed or need sign-in (MCP-01).
@@ -317,27 +335,49 @@ def _static_parts(inputs: _Inputs) -> tuple[_Part, ...]:
     return tuple(sorted(parts, key=lambda part: part.priority))
 
 
-def _workflow_part(workflow: tuple[str, int, int, str, str], reader: bool) -> _Part:
-    """``workflow auto › Finalize goals 3/5`` and shorter forms (priority 2)."""
-    name, index, total, phase, status = workflow
-    step = f"{index}/{total}" if total else ""
-    paused = " paused" if status == "paused" else ""
-    phase_text = phase.replace("_", " ")
-    phase_text = phase_text[:1].upper() + phase_text[1:]
+def workflow_phase_title(phase: str) -> str:
+    """``decide_goals`` as the status line and the pause and resume rows write it: ``Decide goals``."""
+    text = phase.replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def _workflow_part(workflow: _WorkflowSegment, reader: bool) -> _Part:
+    """``workflow auto › Finalize goals phase 3 of 5, attempt 2 of 5`` and shorter forms (priority 2).
+
+    ``phase 3 of 5`` counts the phases of the plan; ``attempt 2 of 5`` counts the
+    tries at this phase (shown from the second). The words say which is which.
+    A run the person paused says ``paused``; one that stopped says ``stopped``.
+    """
+    phase_text = workflow_phase_title(workflow.phase)
+    step = (
+        f"phase {workflow.phase_number} of {workflow.phase_count}" if workflow.phase_count else ""
+    )
+    attempt = (
+        f"attempt {workflow.attempt} of {workflow.attempt_limit}"
+        if workflow.attempt > 1 and workflow.attempt_limit
+        else ""
+    )
+    state = workflow.state if workflow.state in ("paused", "stopped") else ""
     if reader:
-        sentence = f"workflow {name}, phase {index} of {total}"
-        sentence += f", {phase_text}" if phase_text else ""
-        return _Part(2, (_form(escape(sentence + paused)),))
+        sentence = f"workflow {workflow.name}"
+        for part in (step, phase_text, attempt, state):
+            if part:
+                sentence += f", {part}"
+        return _Part(2, (_form(escape(sentence)),))
     g = glyphs()
-    head = _tint("info", f"{g.diamond} ") + _tint("info", escape(name), bold=True)
+    head = _tint("info", f"{g.diamond} ") + _tint("info", escape(workflow.name), bold=True)
     tail = _tint("muted", f" {step}") if step else ""
     forms: list[str] = []
     if phase_text:
-        forms.append(f"{head} {_tint('info', g.right)} {_tint('info', escape(phase_text))}{tail}")
+        where = f"{head} {_tint('info', g.right)} {_tint('info', escape(phase_text))}"
+        if attempt:
+            forms.append(f"{where}{tail}{_tint('muted', f', {attempt}')}")
+        forms.append(f"{where}{tail}")
         forms.append(f"{_tint('info', escape(phase_text))}{tail}")
     forms.append(f"{head}{tail}")
-    if paused:
-        forms = [form + _tint("warning", paused) for form in forms]
+    if state:
+        mark = _tint("danger" if state == "stopped" else "warning", f" {g.sep} {state}")
+        forms = [form + mark for form in forms]
     return _Part(2, tuple(_form(form) for form in forms))
 
 
@@ -620,30 +660,43 @@ class StatusLine:
                 if counts.running + counts.queued + counts.needs_input > 0:
                     workers = (counts.done, pool.total)
         run = _signal(app, "workflow_run")
-        workflow: tuple[str, int, int, str, str] | None = None
+        workflow: _WorkflowSegment | None = None
         model = _signal_text(conv, "model_name")
         if run is not None:
-            from agenthicc.workflows.plugin import WorkflowRun
+            from agenthicc.workflows.plugin import WorkflowProgress, WorkflowRun
 
-            if isinstance(run, WorkflowRun) and run.status in ("running", "paused"):
-                workflow = (
-                    run.workflow_name,
-                    run.current_phase_index + 1,
-                    run.total_phases,
-                    run.current_phase or "",
-                    run.status,
-                )
-                if run.current_phase_model:
-                    model = run.current_phase_model
+            if isinstance(run, WorkflowRun):
+                # The handle's lifecycle is the authority on paused versus stopped
+                # (UXR-04); runners that publish ``run.status`` themselves are the
+                # fallback for a run that has no handle.
+                progress = _signal(app, "workflow_progress")
+                state: str
+                if isinstance(progress, WorkflowProgress) and progress.run_id == run.run_id:
+                    state = "done" if run.status == "complete" else progress.state
+                    attempt, attempt_limit = progress.attempt, progress.attempt_limit
+                else:
+                    state = run.status if run.status in ("running", "paused") else "done"
+                    attempt = attempt_limit = 0
+                if state in ("running", "paused", "stopped"):
+                    workflow = _WorkflowSegment(
+                        run.workflow_name,
+                        run.current_phase_index + 1,
+                        run.total_phases,
+                        run.current_phase or "",
+                        state,
+                        attempt,
+                        attempt_limit,
+                    )
+                    if run.current_phase_model:
+                        model = run.current_phase_model
         from agenthicc.config import ExecutionSettings
         from agenthicc.effort import effort_indicator
 
         usage_status = _signal_text(conv, "usage_status", "unavailable")
         frames = conv.workflow_stack()
         stack_label = f" {glyphs().right} ".join(frame.workflow_name for frame in frames)
-        if len(frames) > 1 and workflow is not None and workflow[0] == frames[-1].workflow_name:
-            _, index, total, phase, status = workflow
-            workflow = (stack_label, index, total, phase, status)
+        if len(frames) > 1 and workflow is not None and workflow.name == frames[-1].workflow_name:
+            workflow = replace(workflow, name=stack_label)
             stack_label = ""
         elif frames and frames[-1].phase:
             stack_label += f" {glyphs().sep} {frames[-1].phase}"
@@ -1233,11 +1286,19 @@ class ComposerFrame:
         if _signal_bool(conv, "backgroundable"):
             conditions.add("backgroundable")
         keymap = app.keymap()
-        found = tuple(
-            (hint.keys, hint.label)
-            for hint in keymap.hints("composer", frozenset(conditions))
-            if keymap.action(hint.action).when
-        )
+        context = _interrupt_context(app)
+        found: list[tuple[str, str]] = []
+        for hint in keymap.hints("composer", frozenset(conditions)):
+            if not keymap.action(hint.action).when:
+                continue
+            # Esc and Ctrl+C say what they will do now (UXR-04); a key that does
+            # the same as the other is not listed twice.
+            if hint.action in ("composer.interrupt", "composer.cancel"):
+                label = interrupt_hint(hint.action, context)
+                if label is not None:
+                    found.append((hint.keys, label))
+            else:
+                found.append((hint.keys, hint.label))
         if not found:
             return None
         # The row ends with ``? shortcuts`` while the prompt is empty (TUX-10 §2.6).
@@ -1246,7 +1307,28 @@ class ComposerFrame:
             shortcuts = keymap.hint("composer.shortcuts")
             if shortcuts is not None:
                 tail = ((shortcuts.keys, shortcuts.label),)
-        return _hint_row(found, cols, reader, current_theme(), tail)
+        return _hint_row(tuple(found), cols, reader, current_theme(), tail)
+
+
+def _interrupt_context(app: AppState) -> InterruptContext:
+    """What Esc and Ctrl+C would interrupt: a workflow run, subagents, or a plain turn."""
+    conv = app.conversation
+    progress = _signal(app, "workflow_progress")
+    run = _signal(app, "workflow_run")
+    workflow = False
+    if progress is not None or run is not None:
+        # Loaded only once a run exists: the plain first prompt never imports it.
+        from agenthicc.workflows.plugin import WorkflowProgress, WorkflowRun
+
+        if isinstance(progress, WorkflowProgress):
+            workflow = progress.state == "running"
+        else:
+            workflow = isinstance(run, WorkflowRun) and run.status == "running"
+    return interrupt_context(
+        workflow=workflow,
+        foreground_agents=bool(_signal(conv, "subagent_foreground")),
+        background_agents=_signal_int(conv, "subagent_background_running") > 0,
+    )
 
 
 def _cut(text: str, width: int) -> str:

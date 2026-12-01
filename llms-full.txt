@@ -3850,8 +3850,13 @@ is no artificial one-megabyte context ceiling.
 `PhaseBoundaryError`, `ResumeResolution`, `publish_phase_annotation()`,
 `checkpoint_phase_boundary()`, `reconcile_phase_cursor()`,
 `announce_phase_retry()` (a visible transcript line for each retried attempt of
-a phase) and `phase_exhausted_reason()` (the standard `fail_reason` for a phase
-that used all its attempts; PRD-274).
+a phase), `phase_exhausted_reason()` (the standard `fail_reason` for a phase
+that used all its attempts; PRD-274), `attempt_text(attempt, limit)` (the one
+wording of `attempt 4 of 5`; the status line counts `phase N of M`) and
+`attempt_budget_restored_text(limit)` (what a resume prints when the phase starts
+its attempts again; UXR-04). `PhaseAttempts(progress=handle)` reports each
+attempt to `WorkflowRunHandle.note_attempt()`; the numbers are presentation
+state, never written to a checkpoint.
 `agenthicc.workflows.phase_attempts` (PRD-275) provides `PhaseAttempts`, the
 attempt loop of one phase visit: `open`, `begin()`, `reminder(call)` and
 `reason()`. An attempt in which the runtime saw a tool run or a file change

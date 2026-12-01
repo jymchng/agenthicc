@@ -145,7 +145,7 @@ def test_status_projects_nested_workflow_phase_and_staged_set_count(glyph_set: s
     try:
         rendered = _plain(line.markup(200))
         assert f"default {theme.glyphs.right} create_tools" in rendered
-        assert "Generate" in rendered and "2/4" in rendered
+        assert "Generate" in rendered and "phase 2 of 4" in rendered
         assert f"{theme.glyphs.diamond} 2 staged" in rendered
         assert visible_len(line.markup(40)) <= 40
     finally:

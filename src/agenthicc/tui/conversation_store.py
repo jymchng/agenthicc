@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from agenthicc.tui.suggestions import Suggestion
     from agenthicc.tui.workspace.streaming import AnswerStream
     from agenthicc.tui.runtime.mode_manager import RuntimeMode
-    from agenthicc.workflows.plugin import WorkflowRun
+    from agenthicc.workflows.plugin import WorkflowProgress, WorkflowRun
     from agenthicc.subagents.pool import SubagentPoolState
 
 
@@ -552,6 +552,9 @@ class ConversationStore:
         self._activity_tokens_out_base: int = 0
         self._activity_active: bool = False
         self._activity_external_scope: bool = False
+        #: A workflow run stopped inside this activity (UXR-04): its closing row
+        #: reads ``Stopped after`` and never ``Done in``.
+        self._activity_stopped: bool = False
 
         # ── internal ──────────────────────────────────────────────────────────
         self._current_turn: ConversationTurn | None = None
@@ -646,6 +649,15 @@ class ConversationStore:
 
         return self._activity_active
 
+    def mark_activity_stopped(self) -> None:
+        """Record that a workflow run stopped inside the current activity.
+
+        The activity's closing row then says ``Stopped after`` instead of
+        ``Done in``. Nothing is recorded outside an activity.
+        """
+        if self._activity_active:
+            self._activity_stopped = True
+
     def end_activity(self) -> float:
         """Stop and reset the outer activity clock, returning its total seconds."""
 
@@ -657,9 +669,13 @@ class ConversationStore:
         # clock.  The scroll renderer reports the complete activity duration
         # after the final per-turn duration row.
         self.agent_state.set(AgentState.IDLE)
-        self.append_event("activity_complete", {"elapsed_s": elapsed})
+        closing: dict[str, object] = {"elapsed_s": elapsed}
+        if self._activity_stopped:
+            closing["stopped"] = True
+        self.append_event("activity_complete", closing)
         self._activity_active = False
         self._activity_external_scope = False
+        self._activity_stopped = False
         self._activity_start_time = 0.0
         self.activity_elapsed_s.set(0.0)
         return elapsed
@@ -1369,6 +1385,10 @@ class AppState:
         self.modal_open.subscribe(self._sync_dialog_state)
         # PRD-81: holds WorkflowRun | None; set by WorkflowRunner during execution.
         self.workflow_run: Signal[WorkflowRun | None] = Signal(None, name="workflow_run")
+        #: The handle's lifecycle and attempt budget for that run (UXR-04).
+        self.workflow_progress: Signal[WorkflowProgress | None] = Signal(
+            None, name="workflow_progress"
+        )
         # AGX-09: the primary agent the next turn talks to (Tab cycles it).
         self.agent: Signal[str] = Signal("default", name="agent")
         # PRD-79: ephemeral CLI flags — frozen after startup, read by ApprovalGate etc.

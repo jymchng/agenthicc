@@ -134,7 +134,7 @@ of the top rule, and one status line follows.
   | 2 | `◆ N sessions need you ←` (AGX-10) | a background session needs you |
   | 3 | `ctx 42% ▰▰▱▱▱`, green below 60 %, amber below 85 %, red above | after the first response that reported usage |
   | 4 | the model, short (`opus-4.8`; the provider when it is not the default) | always |
-  | 2 | the running workflow and its phase, from the workflow's own run handle for every runner (built-in or plugin): `◆ goal_flow → Decide goals 2/5` (shortened to the phase, then the workflow, never dropped first; `paused` when paused) | a workflow is running |
+  | 2 | the running workflow and its phase, from the workflow's own run handle for every runner (built-in or plugin): `◆ goal_flow → Decide goals phase 2 of 5, attempt 2 of 5` (`attempt N of M` counts the tries at this phase and shows from the second; shortened to the phase, then the workflow, never dropped first; `paused` while the person has paused the run, `stopped` after a failure, a phase that gave up, or Ctrl+C; nothing once complete) | a workflow is running, paused or stopped |
   | 5 | subagent workers `1/3 workers`, workflow breadcrumb, pending authored sets, running background sessions, startup work still loading | when active |
   | 6 | tokens `↑12k ↓3k` (`≈` when partial) and cost `$0.42` (`~` when estimated) | only when the provider reported them |
   | 7 | the git branch, `*` when the tree has changes | in a repository |
@@ -155,7 +155,9 @@ of the top rule, and one status line follows.
   Use `/authored list` to review those sets and `/catalog` to see the agent's
   current catalog.
 - **The hint row** appears only for contextual keys: while a turn runs
-  (`Esc pause · Ctrl+C cancel`, plus the subagent keys while a pool is shown),
+  (`Esc stop` for a plain turn, `Esc pause run · Ctrl+C stop run` in a workflow
+  run; see [Esc and Ctrl+C](#esc-and-ctrlc), plus the subagent keys while a
+  pool is shown),
   with a condensed paste, or during a background-terminal wait. Idle, there is
   none: the always-available keys are in `/help`. A notification, the `/loop`
   status or an attention toast takes the hint row's place, wrapped whole.
@@ -805,9 +807,10 @@ named action in the composer's context — `composer.submit`, `composer.newline`
 actions' labels from the same registry (`agenthicc.tui.actions`), so it can no
 longer advertise a key that does nothing. An action can depend on the
 composer's conditions (`running`, `paste`, `paste_at_cursor`): Esc deletes a
-condensed paste when the cursor is right after it and pauses a running turn
-otherwise; Ctrl+C cancels a running turn and starts the double-press exit when
-idle.
+condensed paste when the cursor is right after it and interrupts a running turn
+otherwise; Ctrl+C interrupts a running turn and starts the double-press exit
+when idle. What an interrupt does depends on what is running, and the hint row
+says so (see [Esc and Ctrl+C](#esc-and-ctrlc)).
 
 | Key | Action | When |
 |---|---|---|
@@ -816,8 +819,8 @@ idle.
 | Alt+Enter, Ctrl+Enter | `composer.newline_alt` — a line break | always |
 | `/`, `@` | command picker, mention picker (fixed) | always |
 | Ctrl+V / Esc | expand / delete a condensed paste | a paste is condensed (Esc: cursor right after it) |
-| Esc | `composer.interrupt` — pause the turn | a turn is running |
-| Ctrl+C | `composer.cancel` / `composer.quit` | running / idle (press twice within 3 s) |
+| Esc | `composer.interrupt` — stop the turn; pause a workflow run | a turn is running |
+| Ctrl+C | `composer.cancel` / `composer.quit` — stop the turn; stop a workflow run / exit | running / idle (press twice within 3 s) |
 | Ctrl+D | `composer.eof` — exit | idle, empty prompt |
 | Delete, Ctrl+D | `composer.delete_forward` — delete the character under the cursor | non-empty prompt |
 | Ctrl+A / Ctrl+E, Home / End | line start / end; pressed again, start / end of the whole prompt | always |
@@ -946,6 +949,37 @@ The decoder knows the whole keyboard on POSIX and Windows: Ctrl+A–Z, Alt+key,
 Shift/Alt/Ctrl with arrows, Home and End, Delete, Insert, F1–F12, focus
 reports, and SGR mouse reports. A key nothing binds is ignored — before AGX-13,
 Ctrl+letters, Alt combinations and unknown sequences arrived as Esc.
+
+### Esc and Ctrl+C
+
+Both keys send `InterruptAgentCommand` (Esc as `pause`, Ctrl+C as `cancel`);
+`TUISession.handle_interrupt` is its only consumer. The hint row is computed
+from what is running (`interrupt_context` and `interrupt_hint` in
+`agenthicc.tui.actions`), takes the keys from the keymap so a rebound key reads
+correctly, and lists Ctrl+C only where it does something Esc does not. The
+table is printed from `INTERRUPT_EFFECTS`, which records what the code does in
+each context (a test keeps this page equal to it):
+
+| Running | Hint row | Esc | Ctrl+C |
+|---|---|---|---|
+| A plain turn | `Esc stop` | Stops the turn. | Same as Esc. |
+| A workflow run | `Esc pause run · Ctrl+C stop run` | Pauses the run at its phase; a message or `/workflow resume` continues it. | Stops the run and saves it as stopped; a message or `/workflow resume` continues it. |
+| Subagents in the foreground | `Esc stop turn and agents` | Stops the turn and aborts its subagents (`parent_cancelled`). | Same as Esc. |
+| Subagents in the background | `Esc stop turn (agents keep running)` | Stops the turn; the background subagents keep running. | Same as Esc. |
+
+An interrupt never touches the message being typed: type `abc` while a turn
+runs, press Esc, and the composer still holds `abc`. On an idle composer the
+first Ctrl+C clears the draft only after putting it on the input history and
+the undo stack (the up arrow and Ctrl+Z bring it back) and says so:
+`Draft cleared; up arrow restores it. Ctrl+C again to exit.`
+
+Esc in a workflow run prints one persistent row, `⏸ goal_flow paused at Clarify
+(attempt 4 of 5). Send a message to continue, or /workflow resume.`, and a
+resume prints `▶ goal_flow resumed at Clarify; attempt budget restored (1 of
+5)`. Ctrl+C in a run prints `goal_flow stopped at Clarify … /workflow resume
+<id>`: the run is saved as stopped and resumes the same way. Under
+`screen_reader` the rows carry the words `Paused:`, `Resumed:` and `Stopped:`
+instead of glyphs, and the hint row is the plain sentence the announcer reads.
 
 ### Every key on one page
 

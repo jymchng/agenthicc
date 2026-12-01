@@ -42,7 +42,8 @@ worker has a transcript), ``running_worker`` (it has not finished) and
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Final, Literal
 
 from agenthicc.tui.keymap import Action
 
@@ -56,6 +57,7 @@ __all__ = [
     "DEFAULT_ACTIONS",
     "DIALOG_ACTIONS",
     "GLOBAL_ACTIONS",
+    "INTERRUPT_EFFECTS",
     "PALETTE_ACTIONS",
     "PICKER_ACTIONS",
     "QUEUE_ACTIONS",
@@ -63,6 +65,11 @@ __all__ = [
     "SUBAGENTS_ACTIONS",
     "TRANSCRIPT_ACTIONS",
     "TRANSCRIPT_VIEW_ACTIONS",
+    "InterruptContext",
+    "InterruptEffect",
+    "interrupt_context",
+    "interrupt_effects_table",
+    "interrupt_hint",
 ]
 
 _RUNNING = frozenset({"running"})
@@ -137,24 +144,26 @@ _COMPOSER_ACTIONS: tuple[Action, ...] = (
         when=_PASTE_AT_CURSOR,
         description="Delete the condensed paste before the cursor",
     ),
+    # The footer hint for these two says what the key does in the current
+    # context (:func:`interrupt_hint`); the label is the help overlay's.
     Action(
         "composer.interrupt",
         "composer",
         ("escape",),
-        "pause",
+        "stop",
         hint_priority=70,
         when=_RUNNING,
         unless=_PASTE_AT_CURSOR,
-        description="Pause the running turn",
+        description="Stop the running turn; in a workflow run, pause the run so it can be resumed",
     ),
     Action(
         "composer.cancel",
         "composer",
         ("ctrl+c",),
-        "cancel",
+        "stop",
         hint_priority=60,
         when=_RUNNING,
-        description="Cancel the running turn",
+        description="Stop the running turn; in a workflow run, stop the run and save it",
     ),
     Action(
         "composer.quit",
@@ -1452,3 +1461,104 @@ DEFAULT_ACTIONS: tuple[Action, ...] = (
     *TRANSCRIPT_VIEW_ACTIONS,
     *DIALOG_ACTIONS,
 )
+
+
+# ── What Esc and Ctrl+C do while a turn runs (UXR-04) ─────────────────────────
+
+InterruptContext = Literal["turn", "workflow", "foreground_agents", "background_agents"]
+"""What is running when Esc or Ctrl+C is pressed, most specific first."""
+
+
+@dataclass(frozen=True)
+class InterruptEffect:
+    """What each interrupt key does in one context, and how its footer hint says so.
+
+    Both keys send ``InterruptAgentCommand`` (``disposition`` ``pause`` for Esc,
+    ``cancel`` for Ctrl+C); ``TUISession.handle_interrupt`` is its only consumer.
+    The rows below record what that handler and the code it reaches do in each
+    context; they were audited, not guessed (see ``docs/guides/tui.md``).
+    ``ctrl_c_label`` is ``None`` where Ctrl+C does what Esc does: the hint then
+    lists one key rather than promise a difference.
+    """
+
+    context: InterruptContext
+    situation: str
+    esc_label: str
+    esc_does: str
+    ctrl_c_label: str | None
+    ctrl_c_does: str
+
+
+INTERRUPT_EFFECTS: Final[Mapping[InterruptContext, InterruptEffect]] = {
+    "turn": InterruptEffect(
+        "turn",
+        "A plain turn",
+        "stop",
+        "Stops the turn.",
+        None,
+        "Same as Esc.",
+    ),
+    "workflow": InterruptEffect(
+        "workflow",
+        "A workflow run",
+        "pause run",
+        "Pauses the run at its phase; a message or `/workflow resume` continues it.",
+        "stop run",
+        "Stops the run and saves it as stopped; a message or `/workflow resume` continues it.",
+    ),
+    "foreground_agents": InterruptEffect(
+        "foreground_agents",
+        "Subagents in the foreground",
+        "stop turn and agents",
+        "Stops the turn and aborts its subagents (`parent_cancelled`).",
+        None,
+        "Same as Esc.",
+    ),
+    "background_agents": InterruptEffect(
+        "background_agents",
+        "Subagents in the background",
+        "stop turn (agents keep running)",
+        "Stops the turn; the background subagents keep running.",
+        None,
+        "Same as Esc.",
+    ),
+}
+
+
+def interrupt_context(
+    *, workflow: bool, foreground_agents: bool, background_agents: bool
+) -> InterruptContext:
+    """The context whose effects apply: a workflow run first, then agents, then a plain turn."""
+    if workflow:
+        return "workflow"
+    if foreground_agents:
+        return "foreground_agents"
+    if background_agents:
+        return "background_agents"
+    return "turn"
+
+
+def interrupt_hint(action: str, context: InterruptContext) -> str | None:
+    """The footer label of the interrupt action *action* in *context*.
+
+    ``None`` keeps the action out of the hint row (Ctrl+C outside a workflow
+    run); any other action name is also ``None``. Keys are not named here: the
+    keymap supplies them, so a rebound key still reads correctly.
+    """
+    effect = INTERRUPT_EFFECTS[context]
+    if action == "composer.interrupt":
+        return effect.esc_label
+    if action == "composer.cancel":
+        return effect.ctrl_c_label
+    return None
+
+
+def interrupt_effects_table() -> str:
+    """The Markdown table of :data:`INTERRUPT_EFFECTS`, as ``docs/guides/tui.md`` prints it."""
+    rows = ["| Running | Hint row | Esc | Ctrl+C |", "|---|---|---|---|"]
+    for effect in INTERRUPT_EFFECTS.values():
+        hint = f"Esc {effect.esc_label}"
+        if effect.ctrl_c_label is not None:
+            hint += f" · Ctrl+C {effect.ctrl_c_label}"
+        rows.append(f"| {effect.situation} | `{hint}` | {effect.esc_does} | {effect.ctrl_c_does} |")
+    return "\n".join(rows)

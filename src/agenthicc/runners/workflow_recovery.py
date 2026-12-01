@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from agenthicc.runners.workflow_checkpoint_store import (
     WorkflowCheckpointStore,
@@ -26,7 +26,7 @@ from agenthicc.workflows.checkpoint import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from agenthicc.kernel.state import WorkflowFrameRecord
     from agenthicc.runners.session_conversation import SessionConversation
@@ -37,16 +37,70 @@ if TYPE_CHECKING:
 
 __all__ = [
     "RECOVERABLE_WORKFLOW_STATUSES",
+    "RUN_ID_PREFIX_MIN",
+    "RunIdMatch",
     "WorkflowRecoveryChain",
     "WorkflowRecoveryCoordinator",
     "WorkflowRecoveryLinkError",
     "WorkflowRecoveryRecord",
     "linked_workflow_recovery",
+    "match_run_id",
     "recovered_workflow_frames",
+    "run_id_ref",
     "workflow_recovery_leaves",
 ]
 
 RECOVERABLE_WORKFLOW_STATUSES = frozenset({"running", "pausing", "paused", "resuming"})
+
+RUN_ID_PREFIX_MIN: Final = 6
+"""The fewest characters of a run id ``/workflow resume`` accepts as a prefix."""
+
+_RUN_ID_REF_LENGTH: Final = 8
+
+
+def run_id_ref(run_id: str) -> str:
+    """The text that names a run in a sentence and in ``/workflow resume`` (UXR-04).
+
+    One spelling for both: the first eight characters, which the command
+    accepts as a prefix of the run id.
+    """
+    return run_id[:_RUN_ID_REF_LENGTH]
+
+
+@dataclass(frozen=True, slots=True)
+class RunIdMatch:
+    """How a typed run id relates to the known run ids."""
+
+    #: The one run the text names, exactly or as a long enough unique prefix.
+    run_id: str | None = None
+    #: Every run the text could mean when it is a prefix of more than one.
+    candidates: tuple[str, ...] = ()
+    #: The text is a prefix of a run id but shorter than :data:`RUN_ID_PREFIX_MIN`.
+    too_short: bool = False
+
+
+def match_run_id(requested: str, known: Iterable[str]) -> RunIdMatch:
+    """Resolve *requested* against *known*: an exact id, else a unique prefix of 6+ characters.
+
+    One rule for the top-level run and for the child workflow of a stack, so
+    the two cannot drift. An ambiguous prefix selects nothing and names its
+    candidates; a prefix that is too short is refused even when it is unique.
+    """
+    text = requested.strip()
+    ids = sorted(set(known))
+    if text in ids:
+        return RunIdMatch(run_id=text)
+    folded = text.casefold()
+    prefixed = (
+        tuple(run_id for run_id in ids if run_id.casefold().startswith(folded)) if text else ()
+    )
+    if not prefixed:
+        return RunIdMatch()
+    if len(text) < RUN_ID_PREFIX_MIN:
+        return RunIdMatch(too_short=True)
+    if len(prefixed) > 1:
+        return RunIdMatch(candidates=prefixed)
+    return RunIdMatch(run_id=prefixed[0])
 
 
 @dataclass(frozen=True)
