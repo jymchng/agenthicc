@@ -70,6 +70,8 @@ class WorkflowConfig:
     """Phase-name to terminal policy map (PRD-149)."""
     next_queued_message: Callable[[], str | None] | None = None
     """Claim ordinary TUI input at a completed tool boundary, when present."""
+    live_effort: Callable[[], str] | None = None
+    """The session's reasoning effort, read before each provider request of a phase turn."""
     session_memory: "ShortTermMemory | None" = None
     """The session-wide provider conversation shared by direct/workflow turns."""
     conversation_id: str = ""

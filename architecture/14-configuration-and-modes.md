@@ -43,6 +43,9 @@ flowchart LR
   configuration.
 - **Reasoning effort.** `effort.py` defines one ordered ladder, custom strings,
   and the precedence between `[execution] effort`, `--effort` and `/effort`.
+  `/effort LEVEL` is an immediate control command, and a running session turn
+  reads the effective value before each provider request
+  (`runners/live_effort.py`), so it applies from the next request.
 - **Security.** `security.py` translates and evaluates the policy
   ([06](06-tools-and-security.md)).
 - **Template.** `config_template.py` generates a complete, inert TOML template

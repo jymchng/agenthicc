@@ -221,7 +221,13 @@ returns `request_options` plus exactly one `reasoning_effort` provider key (thro
 `config.request_options_with_effort`, the transformation subagents also use) when an effort is set; the turn
 assembly, compaction and `/compact` use it. `ExecutionSettings.subagent_provider_options()` does not, so a
 subagent never inherits the session's effort. `/effort` reads `CommandContext.effort` and changes the session
-through `TUISession.set_effort`; only `/effort save` writes `[execution] effort`. A detached session keeps
+through `TUISession.set_effort`; only `/effort save` writes `[execution] effort`. `/effort LEVEL` and
+`/effort custom STRING` run immediately while a turn is running (`BusyPolicy.IMMEDIATE_CONTROL`; bare `/effort`
+is read-only and `/effort save` is queued). The running turn picks the change up for its next provider request
+through `LiveEffortTransport` (see below), fed by `AgentTurnContext.live_effort` / `WorkflowConfig.live_effort`
+(the TUI session passes `TUISession._live_effort`); headless, background and scheduled runs and subagent
+workers have no live source and keep the effort they started with. On Anthropic the change restarts the
+provider's prompt cache (the next request pays full input price). A detached session keeps
 the flag as `LaunchSpec.effort`, `BackgroundRequest.effort` and `WorkerRequest.effort`.
 
 ## Kernel — `agenthicc.kernel`
@@ -6117,6 +6123,19 @@ A transport wrapper (`agenthicc.subagents.fork`) that keeps the most recent
 request that carried tools as a `RecordedRequest` (`messages`, `system`,
 `tool_names`, `model`, `options`). The agent turn wraps its active runner's
 transport with one; so does every worker.
+
+### LiveEffortTransport
+
+```python
+class LiveEffortTransport(wrapped, *, baseline, effort)
+```
+
+A transport wrapper (`agenthicc.runners.live_effort`) that rewrites the `request_options` of every
+`complete` call from a live source: `baseline` (the configured request options without any effort) plus one
+`reasoning_effort` provider key from `effort()` (a stored value; `custom:<s>` is sent as `<s>`), or exactly
+`baseline` when `effort()` is empty. `AgentTurnRunner._build_agent` wraps the top-level agent's
+`PrefixRecorder` with one when the turn has a `live_effort`, so a `/effort` typed during the turn applies from its
+next provider request. Workers use the parent's base runner and never see it.
 
 ### ForkSource
 

@@ -160,7 +160,9 @@ of the top rule, and one status line follows.
 - **The reasoning effort** is shown after the model when one is in force, for
   example `opus-4.8 · high`. It is hidden when no effort is set and when it is
   `none`, appears in the warning tone for `xhigh` and `max`, changes as soon as
-  `/effort` changes it, and is dropped before the model on a narrow terminal.
+  `/effort` changes it (also while a turn runs: the running turn sends the new
+  effort with its next provider request), and is dropped before the model on a
+  narrow terminal.
   The welcome banner and the screen-reader status show it the same way.
 - **Absent values are not shown.** "cost unknown" and "usage unavailable" never
   appear on the status line, and the session ID and working directory are not
@@ -1195,7 +1197,11 @@ While the agent is responding, submitted input is classified before it enters
 the session queue. Local read-only commands and run controls can execute
 immediately; ordinary requests, skills, mutations, and workflow actions show
 their queue position and wait in FIFO order. The slash picker labels the same
-outcomes, so picker selection and manual typing cannot disagree. `/usage`
+outcomes, so picker selection and manual typing cannot disagree. `/effort LEVEL` is one of those run controls: it changes the reasoning effort at once and
+the running turn uses it from its next provider request, whereas `/effort save`
+writes the configuration file and waits its turn. On Anthropic a changed
+effort invalidates the provider's prompt cache for the rest of the conversation,
+so the next request pays full input price. `/usage`
 shows the current local token/cost snapshot without sending a message to the
 agent. The status line compacts large token totals for scanning (for example,
 `↑230M ↓1.5M`, with `≈` in front when the usage is partial) and shows them only

@@ -785,6 +785,21 @@ def _reload_action_matches(prefix: str) -> list[str]:
     return ["reload"] if "reload".startswith(prefix.casefold()) else []
 
 
+def _effort_busy_policy(args: str) -> BusyPolicy:
+    """Report read-only, queue the file write, and apply a change at once.
+
+    ``/effort LEVEL`` and ``/effort custom STRING`` only change in-memory session state, and
+    the running turn reads it before each provider request, so they run during a turn.
+    ``/effort save`` writes the configuration file and waits for the turn to end.
+    """
+    action = args.strip().casefold()
+    if not action:
+        return BusyPolicy.IMMEDIATE_READ_ONLY
+    if action in {"save", "--save"}:
+        return BusyPolicy.QUEUE
+    return BusyPolicy.IMMEDIATE_CONTROL
+
+
 def _effort_matches(prefix: str) -> list[str]:
     """``/effort`` completions in ladder order, then ``custom`` and ``save`` (PRD-267)."""
     from agenthicc.effort import LADDER
@@ -1997,8 +2012,9 @@ def _report_effort(ctx: CommandContext, state: EffortState) -> bool:
     if resolved.value and resolved.value not in LADDER:
         ctx.console.print(f"* {resolved.value}", markup=False)
     ctx.console.print(
-        "/effort LEVEL sets it from the next turn; /effort custom STRING sends STRING as "
-        "written; /effort save keeps the current value in the configuration.",
+        "/effort LEVEL applies from the next provider request, in a running turn too; "
+        "/effort custom STRING sends STRING as written; /effort save keeps the current "
+        "value in the configuration.",
         markup=False,
     )
     return True
@@ -2062,6 +2078,7 @@ def _cmd_effort(ctx: CommandContext) -> bool:
             # Never coerced to another rung: the value in force stays as it was.
             ctx.notify("error", refusal)
             return True
+    previous = state.resolution().value
     ctx.set_effort(value)
     resolved = state.resolution()
     if resolved.source == "--effort" and resolved.value != value:
@@ -2071,9 +2088,16 @@ def _cmd_effort(ctx: CommandContext) -> bool:
             "wins until restart.",
         )
         return True
-    ctx.notify(
-        "success", f"Effort {_effort_label(resolved.value, resolved.source)} from the next turn"
-    )
+    label = _effort_label(resolved.value, resolved.source)
+    if resolved.value == previous:
+        ctx.notify("success", f"Effort {label} is unchanged")
+        return True
+    message = f"Effort {label} applies from the next provider request, in a running turn too"
+    if ctx.config.execution.provider == "anthropic":
+        # The reasoning setting is part of the request prefix, so the next request is not
+        # served from the cache: it pays full input price for the whole conversation.
+        message += "; Anthropic's prompt cache restarts, so that request pays full input price"
+    ctx.notify("success", message)
     return True
 
 
@@ -2409,11 +2433,12 @@ BUILTIN_COMMANDS: list[Command] = [
         name="/effort",
         group="Configuration",
         description=(
-            "Show or set the reasoning effort for this session; save keeps it in the configuration"
+            "Show or set the reasoning effort for this session, mid-turn too; "
+            "save keeps it in the configuration"
         ),
         argument_hint="[LEVEL | custom STRING | save]",
         busy_policy=BusyPolicy.IMMEDIATE_READ_ONLY,
-        busy_policy_resolver=_read_only_without_args,
+        busy_policy_resolver=_effort_busy_policy,
         completions_factory=_effort_matches,
         handler=_cmd_effort,
     ),
