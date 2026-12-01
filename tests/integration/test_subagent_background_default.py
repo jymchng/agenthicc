@@ -15,7 +15,7 @@ from lauren_ai._transport._mock import MockTransport
 
 from agenthicc.runners.tui_session import TUISession
 from tests.e2e.self_extension.harness import _capture_message, reply, tool_call
-from tests.performance.test_subagent_loop_lag import _Sampler
+from tests.loop_sampler import Sampler as _Sampler
 from tests.subagent_sessions import session as session
 
 pytestmark = pytest.mark.integration

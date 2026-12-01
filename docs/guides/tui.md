@@ -356,8 +356,10 @@ was running (`stall 401 ms at path/to/tool.py:19 in read_everything`). A
 garbage collection holds the GIL and stalls the loop from whichever thread
 triggered it, while the loop thread looks idle, so collections are timed too:
 a stall that was mostly collection reads `garbage collection (450 ms)`.
-`tests/performance/test_subagent_loop_lag.py` gates this with six subagents
-searching a 33,000-file project: worst stall under 500 ms and p95 under 100 ms.
+The stall monitor is covered by `tests/unit/test_loop_lag.py` (it records the function that
+caused a stall and attributes a collection). There is no wall-clock lag gate in the test
+suite: a lag budget cannot pass on a saturated host, so the owner removed those gates
+(`test_subagent_loop_lag`, `test_reload_lag`, the idle-loop test) on 2026-12-01.
 
 The shared animation frame advances only while an animated status is active:
 thinking, tool execution, recovery, or compaction. Idle, complete, and error
