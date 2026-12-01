@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -22,6 +23,9 @@ from agenthicc.runners.failure_kinds import (
 )
 
 pytestmark = pytest.mark.unit
+
+#: Where the SDK raised, without its line number: the line moves with the SDK release.
+_RAISE_SITE = re.compile(r"anthropic/lib/streaming/_messages\.py:\d+ in accumulate_event")
 
 
 @pytest.fixture(autouse=True)
@@ -224,11 +228,11 @@ async def test_a_response_the_sdk_could_not_read_has_its_own_kind_and_traceback(
     payload = await _fail_turn(error)
 
     assert payload["kind"] == "provider_protocol"
-    assert payload["raised_at"] == "anthropic/lib/streaming/_messages.py:522 in accumulate_event"
+    assert _RAISE_SITE.fullmatch(str(payload["raised_at"]))
     assert payload["message"] == (
         "anthropic sent a response the SDK could not read "
         "(a non-conforming provider or proxy?), raised at "
-        "anthropic/lib/streaming/_messages.py:522 in accumulate_event."
+        f"{payload['raised_at']}."
     )
     action = payload["action"]
     assert isinstance(action, dict)
@@ -273,7 +277,7 @@ async def test_the_headless_error_line_carries_the_kind_and_the_raise_site() -> 
     assert record is not None
     assert record["type"] == "error"
     assert record["kind"] == "provider_protocol"
-    assert record["raised_at"] == "anthropic/lib/streaming/_messages.py:522 in accumulate_event"
+    assert _RAISE_SITE.fullmatch(str(record["raised_at"]))
     assert result.to_dict()["error_kind"] == "provider_protocol"
 
 
@@ -307,7 +311,7 @@ async def _failed_turn_record(tmp_path: Path, error: BaseException) -> dict[str,
 async def test_a_failed_turn_record_names_where_it_was_raised(tmp_path: Path) -> None:
     record = await _failed_turn_record(tmp_path, _sdk_protocol_error())
     assert record["error_kind"] == "AttributeError"
-    assert record["raised_at"] == "anthropic/lib/streaming/_messages.py:522 in accumulate_event"
+    assert _RAISE_SITE.fullmatch(str(record["raised_at"]))
     assert record["retryable"] is False  # a non-conforming response fails the same way again
     assert "NoneType" not in json.dumps(record)  # identifiers only
 
