@@ -94,11 +94,9 @@ class PrefixRecorder:
                 system=system,
                 tool_names=tuple(_schema_name(schema) for schema in tools),
                 model=str(kwargs.get("model", "")),
-                options={
-                    key: copy.deepcopy(kwargs[key])
-                    for key in _OPTION_KEYS
-                    if kwargs.get(key) is not None
-                },
+                # By reference: these are the session's request settings, which the runner
+                # never changes, and some (``request_options``) cannot be deep-copied.
+                options={key: kwargs[key] for key in _OPTION_KEYS if kwargs.get(key) is not None},
             )
         return await self._inner.complete(messages, **kwargs)
 

@@ -311,3 +311,15 @@ async def test_wrappers_stay_transparent_to_optional_transport_methods() -> None
     assert recorder.count_tokens() == 42  # type: ignore[operator]
     with pytest.raises(AttributeError):
         _ = recorder.not_a_transport_method
+
+
+async def test_the_recorder_keeps_request_options_that_cannot_be_deep_copied() -> None:
+    from types import MappingProxyType
+
+    options = MappingProxyType({"reasoning": {"effort": "high"}})
+    recorder = PrefixRecorder(_Transport())
+
+    await recorder.complete(["a"], model="m", system="S", tools=_SCHEMAS, request_options=options)
+
+    assert recorder.last is not None
+    assert recorder.last.options["request_options"] is options
