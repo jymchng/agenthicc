@@ -174,6 +174,8 @@ def test_both_loops_retry_events_are_recognised_and_other_system_text_is_not() -
         ("turn_start", {}, "ended"),
         ("announcement", {"text": "Rate limited."}, None),
         ("assistant_partial", {"text": "par"}, None),
+        # What a failed try wrote before it broke settles nothing (UXR-03).
+        ("text", {"text": "par", "interrupted": True, "incomplete": True}, None),
         ("mcp_server_failure", {}, None),
         ("tokens", {}, None),
     ],

@@ -188,6 +188,10 @@ def closing_outcome(kind: str, payload: Mapping[str, object]) -> RetryOutcome | 
         if payload.get("interrupted") is True:
             return "cancelled"
         return "gave_up" if payload.get("failed") is True else "recovered"
+    if kind == "text" and payload.get("interrupted") is True:
+        # What a failed try wrote before it broke (UXR-03): the provider has not
+        # answered since, so it settles nothing.
+        return None
     if kind in _PROGRESS_KINDS:
         return "recovered"
     if kind in _BOUNDARY_KINDS:

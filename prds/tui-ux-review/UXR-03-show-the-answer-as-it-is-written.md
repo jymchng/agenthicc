@@ -1,6 +1,6 @@
 ---
 title: "UXR-03: Show the answer as it is written"
-status: Proposed
+status: Implemented
 version: 1.0.0
 date: 2026-11-30
 scope: "the assistant's text while a turn is running: incremental display in the live block and scrollback, the state word that goes with it, and what an interrupted turn leaves on screen and in the log"
@@ -209,3 +209,44 @@ TUX-10 §2.1 (state words), AGX-11 (frame scheduling), PRD-277 (live line
 conventions), BEAU-2 (narrative blocks, superseded in part by TUX-06). Not
 covered by any shipped PRD: `grep -rn "stream" docs/guides/tui.md` finds no
 promise of incremental text.
+
+## 13. Automated evidence
+
+Implemented as written, with the deviations listed under the table.
+
+| Criterion | Test coverage |
+|---|---|
+| 1. Paragraph 1 on screen, paragraph 60 not, state `Writing` | [E2E, pyte](../../tests/e2e/test_streaming_answer_e2e.py): 60 paragraphs 50 ms apart through `_run_agent_turn` into the real `Workspace`; [integration](../../tests/integration/test_streaming_answer.py): the scrollback, the state word and the `[ui] stream_text = false` baseline |
+| 2. A fence split at every offset never shows an unmatched fence | [Unit](../../tests/unit/test_streaming_split.py): the byte-offset sweep over a document with fences, a table and lists; the boundary tables for fences, tables, lists, the 40/32 rule and its carry |
+| 3. Esc keeps the paragraphs, `(interrupted)`, one `text` event with `interrupted: true`; `/history` and a resume show it | E2E (same file): screen, log, a fresh appender replaying the log, and the `/history` view; integration: one event before `turn_complete`; [unit](../../tests/unit/test_streaming_component.py): the replayed event and its suffix |
+| 4. Every paragraph exactly once | Integration and E2E: 12 and 60 paragraphs counted on the scrollback and the screen; unit: the appender prints only the part after the committed blocks |
+| 5. `screen_reader`: no tail, each paragraph once | Integration and E2E: no tail published or drawn, whole paragraphs only; unit: `paragraphs_only` splits |
+| 6. A provider failure after 3 paragraphs keeps them and adds `(incomplete)` | Integration and E2E: the text event carries `incomplete: true`, the notice follows; a retried try keeps its text and the retry follows it |
+| 7. Frame cost with a 100 000-character answer | [Performance](../../tests/performance/test_streaming_answer_cost.py) (paragraphs, one unbroken line, one code block) and `scripts/benchmark_tui_render.py` (`streaming_answer`) |
+| First-prompt module budget | `_run_tui_probe`: 382 modules on `origin/main` and 382 with this change, same environment (`streaming.py` and `answer_tap.py` are imported on first use) |
+
+### Deviations from the text
+
+- **Where the deltas are taken (FR-2).** The PRD places the publication in
+  `agent_turn.py`'s `chunk.delta` loop. lauren-ai's runner collects a whole
+  provider step before it yields a chunk (`_collect_stream_attempt`), so that
+  loop sees every delta of a step at once, at its end, and cannot show anything
+  earlier. The deltas are taken by `runners/answer_tap.py`, a transport wrapper
+  under the runner, where they still arrive one by one. The `text` event is still
+  written by the loop at the stop reason.
+- **The interrupt event (FR-6).** The `text` event with `interrupted: true` is
+  written by the tap when a try ends without its message, not by the
+  `_record_partial_fragment` path; that one keeps writing its `assistant_partial`
+  diagnostic. Both flags are new on `text`: `interrupted` and, for a failure,
+  `incomplete` (the PRD names the suffix `(incomplete)` but not how the log
+  tells the two apart).
+- **`[ui] stream_text = false` (FR-8).** Off, the runner is given no tap, so an
+  interrupted answer also leaves no text event, as before the PRD; the setting
+  is documented as restoring today's behaviour.
+- **A try that is retried** writes its own flagged `text` event and the retry's
+  text follows it from its start; `closing_outcome` does not treat a flagged
+  `text` as the provider answering.
+- **`Writing` window (FR-5).** Implemented as `ConversationStore.answer_flowing`,
+  cleared by `tick` two seconds after the last publication.
+- **Wrapped rows.** A long line counts as `ceil(len / 100)` rows for the 40/32
+  rule, since the terminal's width is not known where the text is cut.

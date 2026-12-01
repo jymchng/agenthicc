@@ -40,7 +40,7 @@ Two writers reach the terminal, and only two:
 | Writer | Module | Writes |
 |---|---|---|
 | `Workspace` | `workspace/workspace.py` | The Live region at the bottom: status line, composer, overlays. Started once at startup and stopped once at shutdown, never per turn. |
-| `ScrollBufferAppender` | `workspace/appender.py` | The transcript above it. The only component allowed to call `console.print()`. Each conversation event is rendered exactly once. |
+| `ScrollBufferAppender` | `workspace/appender.py` | The transcript above it. The only component allowed to call `console.print()`. Each conversation event is rendered exactly once; the finished blocks of an answer still being written (`ConversationStore.on_stream_commit`, UXR-03) are printed once too, and the `text` event that ends it prints the rest. |
 
 There is no background refresh thread. Signals request frames from a
 `FrameScheduler`, which draws at most one frame per interval on the event loop.

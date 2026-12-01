@@ -595,10 +595,10 @@ class StatusLine:
                 words = _activity_words(verb, target, reader, g.ellipsis)
                 return forms("info", spinner, words, extras)
         if name == "thinking":
-            # The turning flower and one bold letter sweeping across the word.
-            return forms(
-                "warning", spinner, ("Thinking",), _extras(conv, elapsed, reader), sweep=True
-            )
+            # The turning flower and one bold letter sweeping across the word;
+            # ``Writing`` while the answer's text is arriving (UXR-03).
+            word = "Writing" if _signal_bool(conv, "answer_flowing") else "Thinking"
+            return forms("warning", spinner, (word,), _extras(conv, elapsed, reader), sweep=True)
         if name == "recovering":
             return forms("danger", spinner, ("Recovering",), _extras(conv, elapsed, reader))
         if name == "error":

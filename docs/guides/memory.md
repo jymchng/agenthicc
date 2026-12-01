@@ -65,7 +65,9 @@ completed side effects.
 `AgentStepCommitted` are emitted by the provider runner. The session adapter
 projects those receipts into the journal and advances the safe checkpoint only
 after the memory append and tool exchange have completed. Partial streamed
-text is stored as an `assistant_partial` transcript event and a bounded
+text is stored as an `assistant_partial` transcript event (a provider-step
+diagnostic the transcript does not draw; what the user sees of a stopped
+answer is the flagged `text` event of UXR-03) and a bounded
 `partial_fragment` diagnostic; it is never folded into provider memory as a
 normal assistant message.
 

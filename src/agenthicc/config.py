@@ -1852,6 +1852,12 @@ class UISettings:
     scrolling transcript pane over the docked composer and status line (TUX-09).
     ``/fullscreen`` switches it for the session; ``screen_reader`` forces
     ``inline``."""
+    stream_text: bool = True
+    """Show the assistant's answer as it is written (UXR-03): finished blocks
+    print to the scrollback while the model is still writing, and the block in
+    progress shows above the status line. ``false`` prints the answer once the
+    model has ended its message, for a terminal that cannot afford the
+    redraws. It applies to the whole session."""
 
     def __post_init__(self) -> None:
         if self.mouse not in _MOUSE_MODES:
@@ -2996,6 +3002,7 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         hyperlinks=_as_str(ui_data.get("hyperlinks"), "auto").strip().lower(),
         editor_links=_as_str(ui_data.get("editor_links"), "").strip().lower(),
         layout=_as_str(ui_data.get("layout"), "inline").strip().lower(),
+        stream_text=_as_bool(ui_data.get("stream_text"), True),
     )
 
     subagent_data = _section(data.get("subagents"))

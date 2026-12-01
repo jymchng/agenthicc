@@ -2380,7 +2380,7 @@ problems returned in `KeymapLoad.errors`. A file binding a key that a
 `AppState.keymap` current as the file changes, and `/keybindings` shows the
 effective bindings. `AppState.ui` holds `config.UISettings` (`[ui]`:
 `mouse`, `screen_reader`, `reduced_motion`, `theme`, `glyphs`, `banner`,
-`tool_detail`, `layout`, `notify`, `window_title`, `hyperlinks`, `editor_links`). `Ctrl+T` is the composer's `composer.transcript`, so it
+`tool_detail`, `layout`, `notify`, `window_title`, `hyperlinks`, `editor_links`, `stream_text`). `Ctrl+T` is the composer's `composer.transcript`, so it
 cannot be the bindings file's `leader`.
 
 Themes (TUX-01): `agenthicc.tui.theme` owns every colour and chrome glyph.
@@ -3139,6 +3139,22 @@ class ShortcutsOverlay(Overlay): ...                    # /shortcuts, ? on an em
 - **Settings.** `[ui] notify = "auto" | "osc" | "bell" | "off"`,
   `window_title = true`, `hyperlinks = "auto" | "on" | "off"` and
   `editor_links = "" | "vscode" | "cursor" | "idea" | "zed"` (`config.UISettings`).
+- **The answer as it is written (UXR-03).** `[ui] stream_text = true` (default;
+  `false` prints the answer once, when the message ends). `runners/answer_tap.AnswerTap`
+  wraps the runner's transport and hands each text delta to
+  `ConversationStore.stream_answer(turn_id, delta, paragraphs_only=)`; the
+  `AnswerStream` behind it (`tui/workspace/streaming.py`, imported on the first
+  delta) cuts the text with `split_blocks` / `split_committable` (never inside a
+  fence, a `|` table or a list item; a block of more than 40 rows commits its first
+  32), emits `StreamCommit` to `on_stream_commit` subscribers (the appender prints
+  each once, keyed by turn id and character offset) and publishes
+  `ConversationStore.streaming_text: Signal[StreamingAnswer | None]` (turn id,
+  committed characters, tail; UI state, never persisted) at most 20 times a
+  second, shown by the live region as at most 8 plain rows
+  (`streaming.tail_rows`). `answer_flowing` makes the state `Writing` for 2 s
+  after the last text. An answer a try did not finish (Esc, a provider failure)
+  is one `text` event with `"interrupted": true` (and `"incomplete": true` when
+  not the user), rendered with a dim `(interrupted)` / `(incomplete)`.
 - **Keys.** `composer.shortcuts` (`?`, while the prompt is empty, rebindable)
   and `OpenShortcutsCommand`; the hint row and the status line end with
   `? shortcuts`.
