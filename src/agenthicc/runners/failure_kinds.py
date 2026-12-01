@@ -36,6 +36,7 @@ __all__ = [
     "FailureKind",
     "MESSAGE_PREFIXES",
     "classify_turn_failure",
+    "exception_chain",
     "failure_copy",
     "failure_host",
     "failure_payload",
@@ -189,18 +190,25 @@ def _attribute(value: object, name: str) -> object:
         return None
 
 
-def _chain(exc: BaseException) -> tuple[BaseException, ...]:
-    """The exception and its causes, outermost first, identity-deduplicated."""
+def exception_chain(exc: BaseException) -> tuple[BaseException, ...]:
+    """*exc* and everything it was raised from, outermost first, identity-deduplicated.
+
+    Follows ``__cause__``, ``__context__`` and lauren-ai's own ``cause`` attribute. The last
+    one matters: lauren-ai's stream runner re-raises a transport error from its internal
+    ``_StreamAttemptInterrupted``, which replaces ``__cause__`` and ``__context__``, so the
+    provider SDK's exception (its status, body and error type) is then reachable only through
+    ``TransportError.cause``. This is the one walker; nothing else follows an exception chain.
+    """
     found: list[BaseException] = []
-    pending: list[BaseException | None] = [exc]
+    pending: list[object] = [exc]
     seen: set[int] = set()
     while pending and len(found) < 8:
         item = pending.pop(0)
-        if item is None or id(item) in seen:
+        if not isinstance(item, BaseException) or id(item) in seen:
             continue
         seen.add(id(item))
         found.append(item)
-        pending.extend((item.__cause__, item.__context__))
+        pending.extend((item.__cause__, item.__context__, _attribute(item, "cause")))
     return tuple(found)
 
 
@@ -296,7 +304,7 @@ def is_transient_provider_error(exc: BaseException) -> bool:
     status says nothing. A permanent client error (a 4xx other than 408, 425 and 429) is never
     transient, whatever type it names.
     """
-    for item in _chain(exc):
+    for item in exception_chain(exc):
         if not set(_identifiers(item)) & _TRANSIENT_PROVIDER_TYPES:
             continue
         status = _status(item)
@@ -327,7 +335,7 @@ def plan_error(exc: BaseException, provider: str = "") -> ChatGPTPlanError | Non
     if provider != "chatgpt" and not any(
         _attribute(item, "provider") == "openai_responses"
         or any(cls.__name__ in _PLAN_TYPE_NAMES for cls in type(item).__mro__)
-        for item in _chain(exc)
+        for item in exception_chain(exc)
     ):
         return None
     from agenthicc.providers.chatgpt.errors import plan_error_of
@@ -356,7 +364,7 @@ def classify_turn_failure(exc: BaseException, provider: str = "") -> FailureKind
     """
     if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
         return FailureKind.CANCELLED
-    chain = _chain(exc)
+    chain = exception_chain(exc)
     plan = plan_error(exc, provider)
     if plan is not None and plan.kind:
         return FailureKind(plan.kind)
@@ -432,7 +440,7 @@ def failure_host(exc: BaseException) -> str:
 
     Read from the request object the SDK attached, never from message text.
     """
-    for item in _chain(exc):
+    for item in exception_chain(exc):
         host = _attribute(_attribute(_attribute(item, "request"), "url"), "host")
         if isinstance(host, str) and _HOST.match(host):
             return host
@@ -701,7 +709,7 @@ def failure_payload(
 
 def reported_failure(exc: BaseException) -> dict[str, object] | None:
     """The failure payload a turn attached to *exc* or one of its causes."""
-    for item in _chain(exc):
+    for item in exception_chain(exc):
         value = _attribute(item, FAILURE_ATTRIBUTE)
         if isinstance(value, dict) and isinstance(value.get("kind"), str):
             return {str(key): field for key, field in value.items()}

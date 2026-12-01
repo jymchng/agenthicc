@@ -31,6 +31,7 @@ from agenthicc.runners.failure_kinds import (
     FailureCopy,
     FailureKind,
     classify_turn_failure,
+    exception_chain,
     failure_copy,
     failure_host,
     failure_payload,
@@ -222,26 +223,6 @@ def _http_status_code(exc: BaseException) -> int | None:
     return None
 
 
-def _exception_chain(exc: BaseException) -> tuple[BaseException, ...]:
-    """Return the short, identity-deduplicated provider exception chain."""
-    chain: list[BaseException] = []
-    pending: list[BaseException | None] = [exc]
-    seen: set[int] = set()
-    while pending and len(chain) < 8:
-        candidate = pending.pop(0)
-        if candidate is None or id(candidate) in seen:
-            continue
-        seen.add(id(candidate))
-        chain.append(candidate)
-        pending.extend(
-            (
-                candidate.__cause__,
-                candidate.__context__,
-            )
-        )
-    return tuple(chain)
-
-
 def _safe_provider_identifier(value: object) -> str | None:
     """Bound provider metadata to a small non-secret identifier alphabet."""
     if not isinstance(value, (str, int)) or isinstance(value, bool):
@@ -260,7 +241,7 @@ def _provider_attribute(value: object | None, name: str) -> object | None:
 
 def _provider_error_identifiers(exc: BaseException) -> dict[str, str]:
     """Extract bounded type/code/request IDs without serializing response bodies."""
-    chain = _exception_chain(exc)
+    chain = exception_chain(exc)
     error_type: str | None = None
     error_code: str | None = None
     request_id: str | None = None
@@ -418,7 +399,7 @@ def _network_retry_detail(exc: BaseException) -> str:
 def _missing_opencode_session_diagnostic(exc: BaseException) -> str | None:
     """Return a bounded diagnostic when OpenCode Go rejects session identity."""
     status = _http_status_code(exc)
-    raw = " ".join(f"{type(item).__name__} {item}" for item in _exception_chain(exc)).casefold()
+    raw = " ".join(f"{type(item).__name__} {item}" for item in exception_chain(exc)).casefold()
     structured_type = "missingsessionid" in raw.replace("_", "").replace("-", "")
     missing_header = "x-opencode-session" in raw and "missing" in raw
     if status != 400 or not (structured_type or missing_header):
