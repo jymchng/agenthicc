@@ -170,6 +170,12 @@ FIRST_PHASE_SCRIPT: dict[str, tuple[ToolStep | FileStep, ...]] = {
         ),
         ToolStep("submit_toc", {"summary": "Two chapters."}),
     ),
+    "mobile_friendly": (
+        ToolStep(
+            "reconnaissance_recorded",
+            {"summary": "A Next.js app with Tailwind; the dashboard overflows at 320px."},
+        ),
+    ),
     "reconstruct_site": (
         ToolStep(
             "submit_initial_state",

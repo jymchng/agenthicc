@@ -3914,6 +3914,24 @@ sets the handoff event. `CodePlanContext` carries the approved plan, selected
 execute mode, summaries, rejection/failure reasons, command outcomes, and
 shared short-term memory.
 
+### MobileFriendlyWorkflow
+
+The built-in `mobile_friendly` workflow (`agenthicc.workflows.mobile_friendly`)
+audits and improves the mobile experience of an existing web application. Its
+phases are `reconnaissance → application_interrogation → findings_preservation →
+gap_analysis → enhancement_proposal → design_research → mobile_architecture →
+implementation_plan → scope_approval → implementation → responsive_testing →
+refinement_verification → final_report`; `scope_approval` can return to
+`implementation_plan` and `refinement_verification` to `implementation`. Each phase
+ends only through a transition tool that takes one `summary` and records a fixed
+outcome. `MobileFriendlyParams(scope="entire application", audit_only=False)`;
+with `audit_only` the run omits `scope_approval`, `implementation`,
+`responsive_testing` and `refinement_verification`, `implementation_plan` leads to
+`final_report`, and its checkpoint topology says so. Its checkpoint context is
+`MobileContext`; a restored cursor in an excluded phase is refused before any tool
+runs. Reached through `agenthicc.workflows.MobileFriendlyWorkflow` and
+`MobileFriendlyParams`.
+
 ### UiUxProMax
 
 The built-in `ui_ux_pro_max` workflow uses typed, checkpointed phase state and

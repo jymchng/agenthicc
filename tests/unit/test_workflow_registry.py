@@ -133,6 +133,7 @@ class TestBuildWorkflowRegistry:
             "create_skills",
             "create_tools",
             "make_book",
+            "mobile_friendly",
             "reconstruct_site",
             "site_imitate",
             "ui_ux_pro_max",

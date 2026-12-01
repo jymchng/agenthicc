@@ -52,6 +52,7 @@ All ten registered workflows, including the parallel_code_plan coordinator:
 | `copy_website` | Study a website with Playwright and rebuild it as a mobile-friendly Next.js application |
 | `reconstruct_site` | Reconstruct a reference website through evidence-first responsive research, implementation, and validation phases |
 | `site_imitate` | Generate a mobile-first responsive site from a reference design (viewport checks enforced) |
+| `mobile_friendly` | Evidence-led mobile audit and enhancement of an existing web app: reconnaissance, interrogation, findings, gaps, proposal, research, architecture, plan, approval, implementation, responsive testing, verification, report (`audit_only` stops after the plan) |
 | `ui_ux_pro_max` | Product discovery, evidence-led design intelligence, system synthesis/review, stack adaptation, experience architecture, implementation, UX audit/remediation, and evidence-based acceptance |
 
 ---

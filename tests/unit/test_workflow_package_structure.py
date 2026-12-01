@@ -109,6 +109,7 @@ def test_load_builtin_workflows_returns_current_builtins() -> None:
         "goal_flow",
         "create_tools",
         "make_book",
+        "mobile_friendly",
         "reconstruct_site",
         "site_imitate",
         "ui_ux_pro_max",
