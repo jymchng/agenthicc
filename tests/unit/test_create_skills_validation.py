@@ -62,7 +62,9 @@ def test_plan_refuses_invalid_or_widening_fields(delta: dict[str, object], code:
     assert fault.value.code == code
 
 
-@settings(max_examples=200)
+# deadline=None: each example writes files; a loaded host must not turn that into a failure
+# (it did: 285 ms on one run against a 200 ms deadline, 4 ms on the next).
+@settings(max_examples=200, deadline=None)
 @given(
     slug=st.from_regex(r"[a-z][a-z0-9]{0,9}(?:-[a-z]+)?", fullmatch=True),
     suffix=st.sampled_from(("", "missing-delimiter", "invalid-type", "invalid-key", "legacy")),

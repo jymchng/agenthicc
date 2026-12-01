@@ -84,7 +84,10 @@ def _build(
     )
 
 
-@settings(max_examples=40, suppress_health_check=[HealthCheck.function_scoped_fixture])
+# deadline=None: a loaded host must not make a pure property flaky (Hypothesis times each example).
+@settings(
+    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
 @given(
     provider=st.dictionaries(
         st.sampled_from(sorted(SIWC_OMIT) + ["service_tier", "text"]), st.text(max_size=5)
