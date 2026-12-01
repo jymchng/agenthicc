@@ -127,6 +127,15 @@ def test_current_process_identity_matches_session_lease(tmp_path: Path) -> None:
         assert owners.inspect(lease.session_id).state == "active"
 
 
+#: How long the detached runtime may take to start and answer, and to exit once closed. The
+#: test starts a real interpreter: about 3 s on a quiet host, 13-18 s measured alone at a load
+#: average of 43, and more inside a full run, where the earlier 30 s and 10 s waits failed the
+#: pre-push hook twice. These are waits of a functional test, not performance budgets.
+_RUNTIME_START_S = 120
+_RUNTIME_EXIT_S = 60
+
+
+@pytest.mark.timeout(300)
 async def test_native_runtime_process_answers_over_the_real_controller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -149,7 +158,7 @@ async def test_native_runtime_process_answers_over_the_real_controller(
     process = await asyncio.to_thread(BackgroundSupervisor.launch_interactive_runtime, bootstrap)
     try:
         path = bootstrap / "endpoint"
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(_RUNTIME_START_S):
             while not path.is_file():
                 assert process.poll() is None, "The detached runtime exited before publishing"
                 await asyncio.sleep(0.02)
@@ -174,7 +183,7 @@ async def test_native_runtime_process_answers_over_the_real_controller(
                 assert runtime["attached"] is True and runtime["generation"] == 0
             finally:
                 await stream.close()
-        assert await asyncio.to_thread(process.wait, 10) == 0
+        assert await asyncio.to_thread(process.wait, _RUNTIME_EXIT_S) == 0
         assert (
             SessionOwnerStore(home / ".agenthicc" / "sessions").inspect(session_id).state
             == "available"
@@ -182,7 +191,7 @@ async def test_native_runtime_process_answers_over_the_real_controller(
     finally:
         if process.poll() is None:
             process.kill()
-            await asyncio.to_thread(process.wait, 10)
+            await asyncio.to_thread(process.wait, _RUNTIME_EXIT_S)
 
 
 @pytest.mark.parametrize(
