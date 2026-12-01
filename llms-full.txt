@@ -3058,6 +3058,11 @@ class QuestionForm:
 - A typed answer stores what the agent receives (`answer`, for example with
   an `@` mention's context prefix) separately from what was typed (`label`).
 - `Question.parse_all(raw)` normalises an `ask_user` `questions` value.
+- `Question.recommended` is the option the agent recommends (`""` for none; it
+  is always one of `options`). A new form starts each question on it, and both
+  surfaces show it followed by `RECOMMENDED_MARK`, `(recommended)`. When the
+  question times out, `ask_user` returns it in `recommended_answers`
+  (`docs/guides/question-timeouts.md`).
 
 `QuestionsOverlay(req, service, close_fn, *, answers=AnswerContext(...))`:
 
@@ -5362,11 +5367,12 @@ AGI-02 adds two behaviours:
   "Late answers to your earlier questions…" and closes the item as
   delivered; `x` dismisses it.
 
-`BackgroundApprovalService(store, session_id, *, question_timeout_s=None,
+`BackgroundApprovalService(store, session_id, *, question_timeout_s=300.0,
 auto_approve_capabilities=False)`:
-- `question_timeout_s=None` (the default) makes `ask_user` wait for the
-  operator; the worker passes `[background] question_timeout_s` (300 s by
-  default) when it is non-zero.
+- `question_timeout_s` is how long `ask_user` waits for the operator; it must
+  be greater than zero (there is no unbounded wait). The worker passes
+  `[background] question_timeout_s` (300 s by default). At the deadline
+  `ask_user` returns `timed_out` with the agent's `recommended_answers`.
 - `auto_approve_capabilities` (used for `--dangerously-skip-permissions`)
   grants tool approvals at once, still denies workspace access outside the
   project, and still publishes questions to the inbox.
@@ -5761,8 +5767,8 @@ class BackgroundSettings
 ```
 
 Fields: `enabled`, `store_path`, `max_workers`, `max_workers_per_project`,
-`cancel_grace_s`, `stale_after_s`, `wall_timeout_s`, `question_timeout_s` (0 = a
-background `ask_user` waits for the operator; AGI-02), `max_activity_bytes`,
+`cancel_grace_s`, `stale_after_s`, `wall_timeout_s`, `question_timeout_s` (how long a
+background `ask_user` waits; greater than zero, 300 s by default), `max_activity_bytes`,
 `trash_retention_days`, `terminals_enabled`, … (27 fields total). Queue settings
 include the opt-in `queue_enabled` flag, `max_queue_length`, optional
 `max_workers_per_user`, `priority_aging_interval_s`, and `dispatch_lease_s`.

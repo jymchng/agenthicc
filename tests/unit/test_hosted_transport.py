@@ -143,7 +143,7 @@ async def test_native_runtime_process_answers_over_the_real_controller(
     if sys.platform not in {"linux", "win32"}:
         pytest.skip("Hosted startup requires exact process-start identity")
     from agenthicc.background.supervisor import BackgroundSupervisor
-    from agenthicc.runners.hosted_session import discover_interactive_terminal
+    from agenthicc.runners.hosted_session import _await_ready, discover_interactive_terminal
 
     home = tmp_path / "home"
     home.mkdir()
@@ -165,7 +165,10 @@ async def test_native_runtime_process_answers_over_the_real_controller(
             stream = await connect_controller(ControllerEndpoint.load(path))
             try:
                 await stream.send({"type": "open", "columns": 100, "rows": 24})
-                ready = await stream.receive()
+                # The runtime says ``starting`` every two seconds while it builds
+                # its session, so the first frame is ``ready`` only on a fast host.
+                # Wait as the real controller does.
+                ready = await _await_ready(stream)
                 session_id = ready.get("session_id")
                 assert isinstance(session_id, str) and ready["type"] == "ready"
                 runtime = await discover_interactive_terminal(session_id)

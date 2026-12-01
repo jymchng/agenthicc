@@ -18,10 +18,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-__all__ = ["OTHER_LABEL", "Question", "QuestionForm", "QuestionState"]
+__all__ = [
+    "OTHER_LABEL",
+    "RECOMMENDED_MARK",
+    "Question",
+    "QuestionForm",
+    "QuestionState",
+]
 
 #: The free-text choice every question offers last.
 OTHER_LABEL = "Other — type your answer"
+#: Shown after the option the agent recommends, and uses if nobody answers in time.
+RECOMMENDED_MARK = "(recommended)"
 
 
 def _option_text(option: object) -> str:
@@ -50,6 +58,9 @@ class Question:
     id: str
     text: str
     options: tuple[str, ...]
+    #: The option the agent recommends, which it uses when the question times
+    #: out; ``""`` when it recommended none.  Always one of :attr:`options`.
+    recommended: str = ""
 
     @classmethod
     def parse_all(cls, raw: object) -> list[Question]:
@@ -58,14 +69,22 @@ class Question:
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, Mapping):
                 continue
-            options = item.get("options", [])
+            raw_options = item.get("options", [])
+            options = (
+                tuple(_option_text(option) for option in raw_options)
+                if isinstance(raw_options, list)
+                else ()
+            )
+            recommended = item.get("recommended")
             questions.append(
                 cls(
                     id=str(item.get("id", "")),
                     text=str(item.get("text", "")),
-                    options=tuple(_option_text(option) for option in options)
-                    if isinstance(options, list)
-                    else (),
+                    options=options,
+                    # A recommendation that names no option is not shown.
+                    recommended=recommended
+                    if isinstance(recommended, str) and recommended in options
+                    else "",
                 )
             )
         return questions
@@ -93,7 +112,12 @@ class QuestionForm:
 
     def __post_init__(self) -> None:
         if len(self.states) != len(self.questions):
-            self.states = [QuestionState() for _ in self.questions]
+            # A fresh form starts each question on its recommended option, so
+            # Enter accepts the recommendation.
+            self.states = [
+                QuestionState(cursor=max(0, self.recommended_index(index)))
+                for index in range(len(self.questions))
+            ]
 
     # ── queries ───────────────────────────────────────────────────────────
 
@@ -109,6 +133,18 @@ class QuestionForm:
         """The options of question *index* (default: the current one), then Other."""
         question = self.questions[self.current if index is None else index]
         return [*question.options, OTHER_LABEL]
+
+    def recommended_index(self, index: int | None = None) -> int:
+        """Where question *index*'s recommended option is, or ``-1`` for none."""
+        question = self.questions[self.current if index is None else index]
+        if not question.recommended:
+            return -1
+        return question.options.index(question.recommended)
+
+    @property
+    def has_recommendation(self) -> bool:
+        """Whether any question carries a recommended option."""
+        return any(question.recommended for question in self.questions)
 
     def on_other(self, index: int | None = None) -> bool:
         """Whether the highlighted option of question *index* is Other."""

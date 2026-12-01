@@ -288,13 +288,16 @@ rejected or expired by an operator.
 A background agent is unattended, so its `ask_user` questions have a bounded
 wait. By default it is 300 seconds (five minutes), the same as the foreground
 overlay. The question stays in Needs you until you answer it; if the deadline
-passes first, the agent continues with its safest assumption (below).
+passes first, the agent continues with the options it recommended (below).
 
 `[background] question_timeout_s` sets that deadline in seconds. The default is
-`300`; `0` means wait until you answer it, expire it (`x`), or stop the session.
-When the deadline passes, the agent continues with its safest
-assumption, and the question stays listed as `◆ answer late` (not bold) while the
-session runs. Answering it sends your answers to the agent as its next
+`300`, and the value must be greater than zero: a background question cannot
+wait with no deadline, and `0` is refused when the configuration loads.
+The answer form marks the option the agent recommends, `(recommended)`, and
+starts on it. When the deadline passes, the agent continues with its
+recommended options (for a question it gave none, with its safest assumption;
+see [Interactive question timeouts](question-timeouts.md)), and the question
+stays listed as `◆ answer late` (not bold) while the session runs. Answering it sends your answers to the agent as its next
 message, beginning "Late answers to your earlier questions…". `x` dismisses
 it. `[tools] question_timeout_s` governs only the foreground Questions
 overlay.
@@ -908,7 +911,7 @@ dispatch_lease_s = 30.0
 cancel_grace_s = 5.0
 stale_after_s = 30.0
 wall_timeout_s = 0.0       # 0 means no wall-clock timeout
-question_timeout_s = 300.0 # default; 0 waits for the operator with no deadline
+question_timeout_s = 300.0 # default; must be greater than zero
 max_activity_bytes = 64000
 trash_retention_days = 30
 terminals_enabled = true

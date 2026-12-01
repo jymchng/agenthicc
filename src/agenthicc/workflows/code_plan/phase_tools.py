@@ -378,7 +378,47 @@ def _validate_questions(questions: object) -> list[str]:
             problems.append(f"question[{i}] missing required key 'options'")
         elif not isinstance(opts, list) or len(opts) == 0:
             problems.append(f"question[{i}].options must be a non-empty list of strings")
+        if "recommended" in q and (
+            not isinstance(q["recommended"], str)
+            or not isinstance(opts, list)
+            or q["recommended"] not in opts
+        ):
+            problems.append(
+                f"question[{i}].recommended must be exactly one of that question's options"
+            )
     return problems
+
+
+def _recommended_answers(questions: list[_QuestionInput]) -> dict[str, str]:
+    """The recommended option of each question that names one, keyed by question id.
+
+    Only called on validated questions, so a recommendation is one of the options.
+    """
+    answers: dict[str, str] = {}
+    for item in questions:
+        recommended = item.get("recommended")
+        if isinstance(recommended, str):
+            answers[str(item.get("id", ""))] = recommended
+    return answers
+
+
+def _timeout_message(recommended: dict[str, str], unanswered: list[str]) -> str:
+    """What the agent is told to do when the user did not answer in time."""
+    closing = (
+        "Tell the user which answers you assumed, and do not ask the same question "
+        "again solely because it timed out."
+    )
+    if recommended and not unanswered:
+        return (
+            "The user did not answer before the configured deadline. Continue with "
+            "your recommended answers, given in `recommended_answers`. " + closing
+        )
+    return (
+        "The user did not answer before the configured deadline. Continue with your "
+        "recommended answers, given in `recommended_answers`; for the questions in "
+        "`unanswered`, which had no recommendation, choose the safest reasonable "
+        "option from the available context. " + closing
+    )
 
 
 def _question_fingerprint(questions: list[_QuestionInput]) -> str:
@@ -428,6 +468,10 @@ def make_questions_tool(
           - "id"      (str)  — key in the returned answer dict
           - "text"    (str)  — question shown to the user
           - "options" (list) — selectable choices as plain strings
+          - "recommended" (str, optional) — the option you recommend, copied
+            exactly from "options". Give one whenever you have a preference:
+            the user sees it marked, and it is what you continue with if they
+            do not answer in time.
 
         A free-text fallback ("Other — type your answer") is always added
         automatically — do not include it in options.
@@ -435,9 +479,12 @@ def make_questions_tool(
         Returns a dict mapping each question id to the answer string, or
         {"cancelled": True} if the user cancels. The wait is bounded, five
         minutes by default, in the foreground and in a background session. If
-        it returns timed_out, choose the safest reasonable option and state the
-        assumption; in a background session a later message may bring the
-        operator's late answers.
+        it returns timed_out, continue with "recommended_answers" (question id
+        → your recommended option); for the ids in "unanswered", which had no
+        recommendation, choose the safest reasonable option. State what you
+        assumed. A timeout is not the user's answer and approves nothing. In a
+        background session a later message may bring the operator's late
+        answers.
 
         On invalid input returns {"error": ..., "problems": [...]} so you
         can correct the format and retry.
@@ -447,7 +494,8 @@ def make_questions_tool(
                 {
                     "id": "language",
                     "text": "Which language should we use?",
-                    "options": ["Python", "TypeScript", "Go"]
+                    "options": ["Python", "TypeScript", "Go"],
+                    "recommended": "Python"
                 },
                 {
                     "id": "framework",
@@ -457,7 +505,7 @@ def make_questions_tool(
             ])
 
         Args:
-            questions: list of {id, text, options} dicts.
+            questions: list of {id, text, options, recommended?} dicts.
         """
         if metadata is not None and isinstance(questions, list):
             previous_count = metadata.get("asked_count", 0)
@@ -486,6 +534,7 @@ def make_questions_tool(
                     "id": "str",
                     "text": "str",
                     "options": ["str", "...at least one option"],
+                    "recommended": "optional str, exactly one of options",
                 },
             }
 
@@ -505,16 +554,28 @@ def make_questions_tool(
         )
         response = await approval_svc.request_approval(req)
         if _response_field(response, "timed_out", False) is True:
+            recommended = _recommended_answers(questions)
+            unanswered = [
+                str(item.get("id", ""))
+                for item in questions
+                if str(item.get("id", "")) not in recommended
+            ]
             if metadata is not None:
                 metadata["status"] = "timed_out"
                 metadata["fallback_required"] = True
+                metadata["recommended_count"] = len(recommended)
             return {
                 "timed_out": True,
-                "decision_required": True,
+                # A decision is still owed only for a question with no recommendation.
+                "decision_required": bool(unanswered),
+                "recommended_answers": recommended,
+                "unanswered": unanswered,
                 "request_id": _response_field(response, "request_id") or req.request_id,
                 "timeout_s": _response_field(response, "timeout_s"),
                 "repeated_timeout": _response_field(response, "repeated_timeout", False),
-                "message": _response_field(response, "message", "")
+                "message": _timeout_message(recommended, unanswered)
+                if recommended
+                else _response_field(response, "message", "")
                 or (
                     "The user did not answer before the configured deadline; "
                     "choose the safest reasonable option, state the assumption, "
