@@ -25,7 +25,7 @@ from agenthicc.tui.workspace.overlays.trigger_picker import TriggerPickerOverlay
 
 pytestmark = pytest.mark.integration
 
-#: TUIR-04's worst-stall budget (tests/performance/test_subagent_loop_lag.py).
+#: TUIR-04's worst-stall budget (its subagent gate was removed on 2026-12-01).
 MAX_STALL_S = 0.25
 
 

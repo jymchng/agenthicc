@@ -31,8 +31,14 @@ from tests.tui_frames import settle_frames
 
 pytestmark = pytest.mark.unit
 
-#: A redraw of the visible rows of a 10,000-event log: under one frame interval.
-FRAME_BUDGET_S = 0.016
+#: A redraw of the visible rows of a 10,000-event log. It measures about 16 ms of thread CPU
+#: on a quiet host, but the thread's CPU time itself grows when the host is saturated
+#: (cache and frequency contention, SMT siblings): 63-71 ms was measured at a load average of
+#: 16, on clean ``main`` as well. The owner raised the budget five-fold (2026-12-01), so a
+#: loaded host or CI runner does not fail the pre-push hook. A real slowdown still shows: the
+#: redraw is bounded by the window, and a render that touched all 10,000 events would cost
+#: seconds.
+FRAME_BUDGET_S = 0.080
 #: A scroll into events never rendered before (about 20 of them, loaded and
 #: rendered once, then cached). It measures 40-160 ms on a developer host and
 #: 340-460 ms on the CI runners' Python 3.11, so the budget is 1 s: far above

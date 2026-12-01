@@ -1,7 +1,6 @@
 """TUX-09 acceptance criterion 3: searching a 100 MB log keeps the event loop responsive.
 
-The TUIR-04 gate (tests/performance/test_subagent_loop_lag.py): an asyncio
-sampler measures how late it wakes while the transcript view indexes and searches
+An asyncio sampler (TUIR-04's approach) measures how late it wakes while the transcript view indexes and searches
 a 100 MB synthetic session log. The work runs on a worker thread in 1 MiB
 chunks, so the worst stall stays under TUIR-04's budget.
 """

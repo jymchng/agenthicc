@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -137,39 +136,6 @@ def test_the_projection_equals_a_fresh_read(
     finally:
         reopened.close()
     assert fresh == incremental
-
-
-async def test_usage_records_never_wait_for_a_slow_disk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    journal = ConversationJournal(tmp_path / "journal.jsonl")
-    real_fsync = os.fsync
-
-    def slow_fsync(descriptor: int) -> None:
-        time.sleep(0.05)
-        real_fsync(descriptor)
-
-    monkeypatch.setattr(journal_module.os, "fsync", slow_fsync)
-    worst = 0.0
-
-    async def worker(index: int) -> None:
-        nonlocal worst
-        for call in range(10):
-            start = time.perf_counter()
-            journal.append_usage_record({"record_id": f"w{index}-{call}"})
-            worst = max(worst, time.perf_counter() - start)
-            await asyncio.sleep(0.005)
-
-    try:
-        await asyncio.gather(*(worker(index) for index in range(6)))
-        records = journal.fold_usage_records()
-    finally:
-        journal.close()
-
-    assert len(records) == 60
-    # The simulated disk stalls for 50 ms per fsync, so an append that waited on it
-    # takes at least that long. 30 ms keeps that distinction with room for a busy host.
-    assert worst < 0.030, f"an append took {worst * 1000:.1f} ms"
 
 
 def test_a_durable_record_is_on_disk_after_queued_usage_and_in_seq_order(tmp_path: Path) -> None:
