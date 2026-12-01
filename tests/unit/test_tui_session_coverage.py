@@ -843,7 +843,7 @@ async def test_esc_then_ctrl_c_reaches_idle_exit_sequence() -> None:
     # The next Ctrl+C is now the first half of the normal idle exit sequence;
     # the following one exits cleanly instead of being another interrupt.
     assert await input_session._dispatch(Key.CTRL_C, "") is None
-    assert input_session._ctrl_c_count == 1
+    assert input_session.exit_armed()
     assert await input_session._dispatch(Key.CTRL_C, "") is _EXIT
 
     with pytest.raises(asyncio.CancelledError):

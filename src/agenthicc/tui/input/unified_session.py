@@ -22,6 +22,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -67,6 +68,12 @@ __all__ = [
 
 #: Ctrl+X waits this long for Ctrl+E; then it opens the editor alone (TUX-04 §2.1).
 CHORD_TIMEOUT_S = 0.3
+
+#: After one Ctrl+C on an idle composer a second one exits for this long (UXR-02).
+EXIT_ARM_S = 3.0
+
+#: The hint that the composer is armed to exit.
+EXIT_HINT = "Press Ctrl+C again to exit."
 
 #: Runs an operation with the terminal handed back (cooked mode), then resumes.
 HandoffRunner = Callable[[Callable[[], Awaitable[None]]], Awaitable[None]]
@@ -178,7 +185,11 @@ class UnifiedInputSession:
         # list per target session so accepted submissions remain navigable
         # when the composer is closed and reopened.
         self._hist: HistoryNavigator = HistoryNavigator(history if history is not None else [])
-        self._ctrl_c_count: int = 0
+        #: When the first Ctrl+C's arming lapses on :attr:`_clock`; ``None`` when
+        #: the composer is not armed to exit (UXR-02 FR-3).
+        self._exit_armed_until: float | None = None
+        #: The clock the arming reads; a test sets a fake.
+        self._clock: Callable[[], float] = time.monotonic
         # The composer action the key being dispatched is bound to (AGX-13).
         self._action: str | None = None
         self._action_rebindable = False
@@ -192,7 +203,7 @@ class UnifiedInputSession:
     def set_mode(self, mode: InputMode) -> None:
         self._mode = mode
         if mode == InputMode.STREAMING:
-            self._ctrl_c_count = 0
+            self._exit_armed_until = None
         else:
             # The queue is only shown during a turn.
             self._state.conversation.queue.focus.set(None)
@@ -209,7 +220,7 @@ class UnifiedInputSession:
         """
         self._buf.set(list(text))
         self._paste.condensed = False
-        self._ctrl_c_count = 0
+        self._exit_armed_until = None
         self._push()
         self._sync_picker()
 
@@ -461,15 +472,28 @@ class UnifiedInputSession:
         else:
             inp.update(list(self._buf.buf), self._buf.cursor)
 
+    def exit_armed(self) -> bool:
+        """Whether a second Ctrl+C now exits: the first one was less than 3 s ago."""
+        return self._exit_armed_until is not None and self._clock() < self._exit_armed_until
+
+    def disarm_exit(self) -> None:
+        """Forget the first Ctrl+C; while it still held, take its hint off the screen."""
+        if self.exit_armed():
+            self._state.conversation.notification.set(None)
+        self._exit_armed_until = None
+
     def _ctrl_c_sequence(self) -> _ExitSentinel | None:
-        self._ctrl_c_count += 1
-        if self._ctrl_c_count == 1:
+        if not self.exit_armed():
+            # The first press, or one after the arming lapsed: clear the draft and
+            # arm. The hint is a stacked notification line, so the channel's own
+            # timer takes it away when the arming lapses.
             self._buf.clear()
             self._paste.condensed = False
             self._push()
-            self._state.conversation.notification.set("Press Ctrl+C again to exit.")
+            self._exit_armed_until = self._clock() + EXIT_ARM_S
+            self._state.conversation.notify_transient(EXIT_HINT, EXIT_ARM_S)
             return None  # keep looping
-        self._state.conversation.notification.set(None)
+        self.disarm_exit()
         from agenthicc.tui.input.renderer import show_exit_hint
 
         if self._state.conversation.fullscreen():
@@ -488,7 +512,7 @@ class UnifiedInputSession:
         self._buf.clear()
         self._buf.forget_undo()
         self._paste.condensed = False
-        self._ctrl_c_count = 0
+        self._exit_armed_until = None
         self._push()
 
     async def _submit(self, text: str) -> None:

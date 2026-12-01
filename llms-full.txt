@@ -2694,15 +2694,24 @@ lines to the left edge. `literal=True` prints the title exactly (screen-reader
 announcements, BEAU-4). The scroll buffer's `error`, `system` (its optional
 `severity` payload field, default `info`), `announcement`, `tool_recovery` and
 `mcp_server_failure` rows are notices; with `[ui] screen_reader` they use
-words, and so does a `retry_episode` row. Transient notices:
-`ConversationStore.notify(severity, text, *, duration=None) -> Notice` sets
-`ConversationStore.transient_notice: Signal[Notice | None]` for
-`TRANSIENT_NOTICE_S` (4.0 s) for the status line; they never reach the scroll
-buffer or the session log, and the screen-reader `Announcer` speaks them.
-`CommandContext.notify(severity, text, *, body="", actions=())` reports a slash
-command's usage, error or result: a one-line `info`/`success` goes to
-`CommandContext.transient_notify` (the session's `notify`) when set, anything
-else is printed as a persistent notice.
+words, and so does a `retry_episode` row. Transient notices are lines under the
+status row that a timer removes (`ConversationStore.notify_transient(message,
+duration=2.0)` stacks free text into the `notification` signal).
+`ConversationStore.notify(severity, text, *, duration=None) -> Notice` stacks the
+same kind of line (led by the severity's glyph, 2 s by default), sets
+`ConversationStore.transient_notice: Signal[Notice | None]` for the screen-reader
+`Announcer`, which speaks it once (`notification_to_announce()` leaves the notice's
+own line out of the stack text), and writes it to the diagnostics log as an
+info-level line (`DiagnosticsLog.record`), so `/logs` shows it. While a dialog
+owns the screen (`AppState.pending_approval` or `modal_open`, through
+`ConversationStore.set_dialog_open`) a notice is held and drawn when it closes;
+an `error` is drawn at once. `CommandContext.notify(severity, text, *, body="",
+actions=())` reports a slash command's usage, error or result: a one-line
+`info`/`success` goes to `CommandContext.transient_notify` (the session's `notify`)
+when set, anything else is printed as a persistent notice. The idle composer's
+first Ctrl+C arms the exit for `EXIT_ARM_S` (3 s, `UnifiedInputSession.exit_armed()`)
+and shows `EXIT_HINT`; a second Ctrl+C inside that time exits, a later one only
+re-arms, and any other key calls `disarm_exit()`.
 
 ### Start-up header, pre-flight check and first run (TUX-03)
 
@@ -2827,6 +2836,7 @@ class DiagnosticsLog(io.TextIOBase):
 def install_stderr_sink(sink: DiagnosticsLog) -> None: ...
 def uninstall_stderr_sink() -> None: ...
 def stderr_sink() -> DiagnosticsLog | None: ...
+# DiagnosticsLog.record(severity, text) appends a transient notice as an info line.
 ```
 
 Right after the first frame, `TUISession` installs a `DiagnosticsLog` (unless

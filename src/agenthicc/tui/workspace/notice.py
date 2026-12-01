@@ -21,7 +21,7 @@ A ``literal`` notice is an accessibility announcement: its text is printed
 exactly, with no marker, style or markup (BEAU-4 §4.3).
 
 Notices are *persistent* when printed into the scrollback, and *transient*
-when shown on the status line through
+when drawn as a line under the status row for a few seconds through
 :meth:`agenthicc.tui.conversation_store.ConversationStore.notify`.
 """
 

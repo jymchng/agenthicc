@@ -121,8 +121,9 @@ class CondensedPasteEscapeCapability:
 class CtrlCCapability:
     """Double-Ctrl+C exit sequence for idle mode.
 
-    As a side effect, resets the Ctrl+C counter for any non-Ctrl+C key.
-    Must run before other capabilities so the counter is always cleared.
+    The first Ctrl+C arms the exit for :data:`~agenthicc.tui.input.unified_session.EXIT_ARM_S`;
+    any non-Ctrl+C key disarms it and takes the hint off the screen.
+    Must run before other capabilities so the arming is always cleared.
     """
 
     async def handle(
@@ -134,10 +135,8 @@ class CtrlCCapability:
         if session._action == "composer.quit":
             result = session._ctrl_c_sequence()
             return _EXIT if result is _EXIT else _CONSUMED
-        # Any key other than Ctrl+C clears the "Press Ctrl+C again" notification.
-        if session._ctrl_c_count > 0:
-            session._ctrl_c_count = 0
-            session._state.conversation.notification.set(None)
+        # Any key other than Ctrl+C disarms the exit and clears its hint.
+        session.disarm_exit()
         return _PASS
 
 

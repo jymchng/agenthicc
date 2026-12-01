@@ -119,8 +119,8 @@ class Announcer:
         self._say("handoff", "Backgrounding after the tool call ends." if pending else "")
 
     def _on_notification(self) -> None:
-        text = self._state.conversation.notification()
-        self._say("notification", text if isinstance(text, str) else "")
+        # A line drawn for a notify() notice is spoken by _on_transient_notice.
+        self._say("notification", self._state.conversation.notification_to_announce())
 
     def _on_status(self) -> None:
         """Say the status line between turns, once per change (TUX-02)."""

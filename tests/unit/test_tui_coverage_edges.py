@@ -156,6 +156,9 @@ class _FakeSession:
         self._ctrl_c_count += 1
         return _EXIT if self._ctrl_c_count > 1 else None
 
+    def disarm_exit(self) -> None:
+        self._ctrl_c_count = 0
+
     def _prepare_submission(self) -> None:
         UnifiedInputSession._prepare_submission(self)  # type: ignore[arg-type]
 
