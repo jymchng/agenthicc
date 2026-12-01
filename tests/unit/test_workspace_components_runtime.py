@@ -145,7 +145,7 @@ def test_status_projects_nested_workflow_phase_and_staged_set_count(glyph_set: s
     try:
         rendered = _plain(line.markup(200))
         assert f"default {theme.glyphs.right} create_tools" in rendered
-        assert "Generate" in rendered and "2/4" in rendered
+        assert "Generate" in rendered and "phase 2 of 4" in rendered
         assert f"{theme.glyphs.diamond} 2 staged" in rendered
         assert visible_len(line.markup(40)) <= 40
     finally:
@@ -359,7 +359,7 @@ def test_notices_replace_the_hint_row_and_hints_follow_the_state() -> None:
 
     state.conversation.notification.set(None)
     running = lines_text(workspace._build_lines())[-1]
-    assert "Esc pause" in running and "expand paste" not in running
+    assert "Esc stop" in running and "expand paste" not in running
 
     state.input.update(list("x"), 1, paste_condensed=True, paste_label="x")
     assert "Ctrl+V expand paste" in lines_text(workspace._build_lines())[-1]
@@ -382,7 +382,7 @@ def test_workflow_phase_is_a_status_segment() -> None:
     )
     line = _plain(components.StatusLine(state).markup(160))
     # The workflow's name and phase (operator request), kept with the state.
-    assert "◆ flow → Execute 2/3" in line
+    assert "◆ flow → Execute phase 2 of 3" in line
     assert "sonnet-4.5" in line  # the phase's model
 
 

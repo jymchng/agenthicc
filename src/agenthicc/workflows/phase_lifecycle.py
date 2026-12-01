@@ -23,6 +23,8 @@ __all__ = [
     "PhaseBoundaryError",
     "ResumeResolution",
     "announce_phase_retry",
+    "attempt_budget_restored_text",
+    "attempt_text",
     "checkpoint_phase_boundary",
     "phase_exhausted_reason",
     "publish_phase_annotation",
@@ -125,6 +127,20 @@ class _ConversationSink(Protocol):
     ) -> object: ...
 
 
+def attempt_text(attempt: int, limit: int) -> str:
+    """``attempt 4 of 5``: the one wording of a try at a phase (UXR-04).
+
+    A phase of the plan is ``phase 1 of 5`` in the status line; the words keep
+    the two counts apart.
+    """
+    return f"attempt {attempt} of {limit}"
+
+
+def attempt_budget_restored_text(limit: int) -> str:
+    """What a resume says when the phase starts its attempts again (PRD-275)."""
+    return f"attempt budget restored (1 of {limit})"
+
+
 def announce_phase_retry(
     conversation: _ConversationSink | None,
     *,
@@ -145,7 +161,8 @@ def announce_phase_retry(
         "system",
         {
             "text": (
-                f"⟳ {phase}: attempt {attempt} of {max_attempts}; {expected_tool}() was not called"
+                f"⟳ {phase}: {attempt_text(attempt, max_attempts)}; "
+                f"{expected_tool}() was not called"
             )
         },
     )

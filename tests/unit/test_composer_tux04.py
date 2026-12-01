@@ -833,3 +833,78 @@ def test_the_posix_backend_pushes_and_restores_the_kitty_mode(
     finally:
         os.close(controller)
         os.close(tty)
+
+
+# ── 8. interrupting never destroys a draft (UXR-04 FR-3) ─────────────────────
+
+
+async def test_esc_during_a_turn_keeps_the_draft(tmp_path: Path) -> None:
+    from agenthicc.tui.runtime.commands import InterruptAgentCommand
+
+    session, state, _ = _session(tmp_path)
+    interrupts: list[InterruptAgentCommand] = []
+    session._bus.register(InterruptAgentCommand, interrupts.append)
+    session.set_mode(InputMode.STREAMING)
+    await _press(session, _chars("abc"))
+    await session._dispatch(Key.ESC, "")
+
+    assert [command.disposition for command in interrupts] == ["pause"]
+    assert session._buf.text == "abc"
+    assert "".join(state.input.buf()) == "abc"
+
+
+async def test_ctrl_c_during_a_turn_keeps_the_draft_too(tmp_path: Path) -> None:
+    from agenthicc.tui.runtime.commands import InterruptAgentCommand
+
+    session, state, _ = _session(tmp_path)
+    interrupts: list[InterruptAgentCommand] = []
+    session._bus.register(InterruptAgentCommand, interrupts.append)
+    session.set_mode(InputMode.STREAMING)
+    await _press(session, _chars("abc"))
+    await session._dispatch(Key.CTRL_C, "")
+
+    assert [command.disposition for command in interrupts] == ["cancel"]
+    assert session._buf.text == "abc" and "".join(state.input.buf()) == "abc"
+
+
+async def test_ctrl_c_on_an_idle_composer_clears_the_draft_but_up_arrow_restores_it(
+    tmp_path: Path,
+) -> None:
+    session, state, _ = _session(tmp_path, history=["older"])
+    await _press(session, _chars("abc"))
+    assert await session._dispatch(Key.CTRL_C, "") is None
+
+    assert session._buf.text == ""
+    assert state.conversation.notification() == (
+        "Draft cleared; up arrow restores it. Ctrl+C again to exit."
+    )
+    await session._dispatch(Key.UP, "")
+    assert session._buf.text == "abc"
+    await session._dispatch(Key.UP, "")
+    assert session._buf.text == "older"
+
+
+async def test_ctrl_c_clears_a_draft_undoably(tmp_path: Path) -> None:
+    session, _state, _ = _session(tmp_path)
+    await _press(session, _chars("abc"))
+    await session._dispatch(Key.CTRL_C, "")
+    assert session._buf.text == ""
+    await session._dispatch(Key.CTRL_Z, "")
+    assert session._buf.text == "abc"
+
+
+async def test_ctrl_c_on_an_empty_prompt_says_nothing_of_a_draft_and_the_second_exits(
+    tmp_path: Path,
+) -> None:
+    session, state, _ = _session(tmp_path, history=["older"])
+    assert await session._dispatch(Key.CTRL_C, "") is None
+    assert state.conversation.notification() == "Press Ctrl+C again to exit."
+    assert session._hist.entries == ["older"]
+    assert await session._dispatch(Key.CTRL_C, "") is _EXIT
+
+
+async def test_a_second_ctrl_c_still_exits_after_a_draft_was_cleared(tmp_path: Path) -> None:
+    session, _state, _ = _session(tmp_path)
+    await _press(session, _chars("abc"))
+    assert await session._dispatch(Key.CTRL_C, "") is None
+    assert await session._dispatch(Key.CTRL_C, "") is _EXIT

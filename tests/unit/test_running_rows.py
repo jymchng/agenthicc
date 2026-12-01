@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import time
 from io import StringIO
+from pathlib import Path
 
 import pytest
 from rich.console import Console
 from rich.text import Text
 
 from agenthicc.config import UISettings
+from agenthicc.runners.workflow_handle import WorkflowRunHandle
 from agenthicc.tui.conversation_store import AgentState, AppState, RunningTool
 from agenthicc.tui.workspace import Workspace
 from agenthicc.tui.workspace.live_region import lines_text
@@ -120,20 +122,24 @@ def test_the_rows_sit_under_the_transcript_above_the_composer() -> None:
 # ── the workflow segment follows the handle (every runner) ───────────────────
 
 
-class _Handle:
-    """The handle attributes the session's listener reads."""
+def _handle(tmp_path: Path) -> WorkflowRunHandle:
+    """A real handle for a run of four phases, with nothing saved to disk."""
+    from agenthicc.runners.session_conversation import SessionConversation
+    from agenthicc.runners.workflow_checkpoint_store import WorkflowCheckpointStore
 
-    def __init__(self) -> None:
-        self.run_id = "run-1"
-        self.workflow_name = "goal_flow"
-        self.original_intent = "save main"
-        self.lifecycle = "running"
-        self.current_phase: str | None = None
-        self.phase_index = 0
-        self.topology_phase_names = ("clarify", "decide_goals", "implement_goal", "summarize")
-        self.workflow = None
-        self.checkpoint_diagnostic = ""
-        self.error_revision = 0
+    handle = WorkflowRunHandle(
+        run_id="run-1",
+        workflow_name="goal_flow",
+        conversation=SessionConversation.open(
+            "session-1", max_tokens=10_000, journal_path=tmp_path / "conversation.jsonl"
+        ),
+        original_intent="save main",
+        plugin_fingerprint="",
+        checkpoint_store=WorkflowCheckpointStore("session-1", root=tmp_path / "checkpoints"),
+        checkpoint_supported=False,
+        topology_phase_names=("clarify", "decide_goals", "implement_goal", "summarize"),
+    )
+    return handle
 
 
 def _session(state: AppState) -> object:
@@ -145,12 +151,12 @@ def _session(state: AppState) -> object:
     return session
 
 
-def test_a_runner_that_never_sets_workflow_run_still_shows_its_phase() -> None:
+def test_a_runner_that_never_sets_workflow_run_still_shows_its_phase(tmp_path: Path) -> None:
     from agenthicc.tui.workspace.components import StatusLine
 
     state = _state()
     session = _session(state)
-    handle = _Handle()
+    handle = _handle(tmp_path)
     session._publish_workflow_progress(handle)  # type: ignore[attr-defined]
     assert state.workflow_run() is None  # no phase yet: nothing to show
     handle.current_phase, handle.phase_index = "decide_goals", 1
@@ -158,9 +164,9 @@ def test_a_runner_that_never_sets_workflow_run_still_shows_its_phase() -> None:
     run = state.workflow_run()
     assert run is not None and run.status == "running" and run.total_phases == 4
     line = Text.from_markup(StatusLine(state).markup(100)).plain
-    assert "◆ goal_flow → Decide goals 2/4" in line
+    assert "◆ goal_flow → Decide goals phase 2 of 4" in line
 
-    handle.lifecycle = "paused"
+    handle.mark_paused(reason="escape")
     session._publish_workflow_progress(handle)  # type: ignore[attr-defined]
     assert "paused" in Text.from_markup(StatusLine(state).markup(100)).plain
 
@@ -169,10 +175,10 @@ def test_a_runner_that_never_sets_workflow_run_still_shows_its_phase() -> None:
     assert "goal_flow" not in Text.from_markup(StatusLine(state).markup(100)).plain
 
 
-def test_setting_the_handle_installs_the_listener() -> None:
+def test_setting_the_handle_installs_the_listener(tmp_path: Path) -> None:
     state = _state()
     session = _session(state)
-    handle = _Handle()
+    handle = _handle(tmp_path)
     session._workflow_handle = handle  # type: ignore[attr-defined]
     assert handle.on_change == session._publish_workflow_progress  # type: ignore[attr-defined]
 

@@ -126,7 +126,8 @@ def test_hints_are_the_applicable_actions_by_priority() -> None:
     assert idle[:4] == ["submit", "newline", "commands", "mention"]
     assert "pause" not in idle
     running = [hint.label for hint in keymap.hints("composer", frozenset({"running"}))]
-    assert "pause" in running and "cancel" in running
+    # Both keys are hint-listed; their wording is computed from the context (UXR-04).
+    assert running.count("stop") == 2
     background = [
         hint.label
         for hint in keymap.hints(

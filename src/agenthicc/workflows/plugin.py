@@ -373,6 +373,27 @@ class WorkflowRun:
     is something to report."""
 
 
+WorkflowProgressState = Literal["running", "paused", "stopped", "done"]
+"""Where a run is, as the status line says it: ``paused`` by the person, ``stopped`` by a
+failure or a cancelled turn (both resumable), ``done`` once complete or discarded."""
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkflowProgress:
+    """What the run's handle says about its lifecycle and attempt budget (UXR-04).
+
+    ``AppState.workflow_run`` is written by many runners and carries the phase;
+    this is written only from the session's handle, so the status line's
+    ``paused`` / ``stopped`` word and ``attempt N of M`` have one owner.
+    ``attempt`` is ``0`` while the phase has not counted an attempt.
+    """
+
+    run_id: str
+    state: WorkflowProgressState
+    attempt: int = 0
+    attempt_limit: int = 0
+
+
 @dataclasses.dataclass
 class WorkflowContext:
     intent: str

@@ -108,7 +108,8 @@ def test_a_running_turn_adds_exactly_one_hint_row() -> None:
     rows = _rows(state)
     assert len(rows) == 5
     assert "Thinking" in rows[3]
-    assert "Esc pause" in rows[4] and "Ctrl+C cancel" in rows[4]
+    # A plain turn: one key, and no promise of a difference (UXR-04).
+    assert "Esc stop" in rows[4] and "Ctrl+C" not in rows[4] and "pause" not in rows[4]
     # Idle-only hints (submit, newline, commands, agents) are not repeated.
     assert "submit" not in rows[4] and "agents" not in rows[4]
 

@@ -1,7 +1,7 @@
 ---
 title: "UXR-04: Say what Esc and Ctrl+C will do, and what state they left"
-status: Proposed
-version: 1.0.0
+status: Implemented
+version: 1.1.0
 date: 2026-11-30
 scope: "the interrupt keys during a turn and a workflow run: the hint row, what each key does to the draft being typed, the 'paused' label's lifecycle, how a paused or stopped run says it is resumable, and the progress counters beside it"
 related_prds: [UXR-01, UXR-02, UXR-03, PRD-274, PRD-275, PRD-279, TUX-04, TUX-10, AGX-13]
@@ -232,3 +232,49 @@ TUX-04 (composer undo and history), TUX-10 (interrupted rows), PRD-274 (say why 
 workflow stopped), PRD-275 (attempt policy), PRD-279 (resumability). TUX-10
 printed the `Interrupted` row; no PRD covers the hint, the draft, the paused
 label or the stop wording.
+
+## 13. Implementation record
+
+Implemented 2026-12-01. Where the code audit (FR-2) contradicted the text above,
+the audit was followed; the deviations are listed first.
+
+### Deviations from the text above
+
+1. **Ctrl+C in a workflow run is not "not resumable" (section 1.7, the section 4
+   table).** Pressing Ctrl+C mid-phase cancels the turn through
+   `TUISession._fail_workflow_run("cancelled", kind="user_cancelled")`, which
+   finalizes the run as `paused` with a saved checkpoint and
+   `pause_reason="user_cancelled"`. The run is attached, a message or
+   `/workflow resume` continues it, and only `/workflow reset` discards it. The hint
+   therefore reads `Ctrl+C stop run`, not `cancel run`; the status segment says
+   `stopped`; one row says `goal_flow stopped at Clarify (attempt 3 of 5). Send a
+   message to continue, or /workflow resume <id>.`
+2. **Third row of the table (subagents).** A foreground subagent pool is aborted
+   with the turn (`parent_cancelled`; `tests/integration/test_direct_session_handoff.py`
+   shows the one exception, a pool that Ctrl+B moved to the background first).
+   Only background subagents keep running. The hint is `Esc stop turn and agents`
+   for foreground agents and `Esc stop turn (agents keep running)` for background
+   agents; Ctrl+C is listed in neither, since it does what Esc does.
+3. **Attempt budget.** PRD-275 does not persist the count, so a resume always
+   starts the phase's attempts again: the resume row says `attempt budget
+   restored (1 of 5)` when attempts had been spent, and the next retry row reads
+   `attempt 2 of 5`.
+4. **No new event field.** The attempt number is carried by the row's own
+   payload (`attempt`, `attempt_limit` on the `system` event) and by presentation
+   state on the run handle that is never checkpointed; no kernel event changed.
+5. **Run id.** The saved-run sentence and the command both name the run by its
+   first eight characters (`run_id_ref`); `/workflow resume` accepts any unique
+   prefix of at least six characters, for the top-level and the child path
+   (`match_run_id`).
+
+### Automated evidence
+
+| Criterion | Test coverage |
+|---|---|
+| 1. No `Ctrl+C cancel` on a plain turn; both effects in a workflow run | [Unit](../../tests/unit/test_interrupt_hint.py): the table of contexts, the rendered hint row, a rebound key, the screen-reader sentence, 60 columns; [e2e](../../tests/e2e/test_interrupt_keys_e2e.py) on a pyte screen |
+| 2. `abc` typed during a turn survives Esc | [Unit](../../tests/unit/test_composer_tux04.py) (`test_esc_during_a_turn_keeps_the_draft`, Ctrl+C too); [integration](../../tests/integration/test_interrupt_keys_uxr04.py) through a real session; e2e on the pyte screen |
+| 3. Idle `abc` + Ctrl+C clears; up arrow returns it | Unit (`test_ctrl_c_on_an_idle_composer_clears_the_draft_but_up_arrow_restores_it`, undo, second Ctrl+C exits); e2e |
+| 4. Pause row and `paused`; resume row; `Stopped after`, no `Done in`, no `paused` | Integration `test_pause_at_attempt_four_resume_by_message_then_stop` (a transport that never calls the tool); [unit](../../tests/unit/test_workflow_status_uxr04.py) for the status segment and the closing row; e2e on the pyte screen |
+| 5. The attempt number after a resume is the one the row states | The same integration test: handle attempt `(1, 5)` after the resume, first retry row `attempt 2 of 5` |
+| 6. `/workflow resume 23123b` resumes the run | Integration `test_workflow_resume_takes_a_unique_prefix_of_six_characters`, `test_an_ambiguous_prefix_is_refused_with_its_candidates`; unit `match_run_id` cases |
+| FR-8 and section 1.7 | Unit status-segment tests (`phase N of M`, `attempt N of M`); integration `test_ctrl_c_stops_the_run_and_saves_it_so_a_message_continues_it` |

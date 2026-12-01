@@ -87,11 +87,17 @@ class Notice:
     links: Hyperlinks | None = None
     #: Use a bullet heading and align all lines to the left edge.
     flush_left: bool = False
+    #: A marker of its own, and the word that stands for it with ``words=True``
+    #: (``⏸`` / ``Paused:``); empty uses the severity's.
+    glyph: str = ""
+    word: str = ""
 
     def marker(self) -> str:
         """The severity's glyph, or its word with ``words=True``."""
         if self.words:
-            return _WORD[self.severity]
+            return self.word or _WORD[self.severity]
+        if self.glyph:
+            return self.glyph
         g = glyphs()
         if self.flush_left:
             return g.bullet
