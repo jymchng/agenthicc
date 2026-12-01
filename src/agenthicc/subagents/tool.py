@@ -53,7 +53,7 @@ from agenthicc.subagents.pool import (
     type_surface,
     unusable_reason,
 )
-from agenthicc.subagents.types import SubagentTypeRegistry, SubagentTypeSpec
+from agenthicc.subagents.types import FORK_TYPE, SubagentTypeRegistry, SubagentTypeSpec
 from agenthicc.subagents.workflow_task import (
     WorkflowTaskAdmission,
     WorkflowTaskRefusal,
@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     from agenthicc.kernel.processor import EventProcessor
     from agenthicc.memory.journal import ConversationJournal
     from agenthicc.plugins.registry import ToolRegistry
+    from agenthicc.subagents.fork import ForkBase, ForkSource
     from agenthicc.subagents.providers import ProviderRouter
     from agenthicc.tools.base import ToolLike
     from agenthicc.runners.retry import RetryConfig
@@ -83,7 +84,11 @@ __all__ = ["make_spawn_subagents_tool"]
 #: pool to hasten work without two workers overwriting each other.
 _PARALLEL_GUIDANCE = (
     "Delegate independent work in parallel. Workers cannot see this conversation: put file "
-    "paths, interfaces and acceptance checks in `task` / `context`. Give each worker different "
+    "paths, interfaces and acceptance checks in `task` / `context`. A task with `fork: true` "
+    "does see it: it starts from the conversation so far, with your tools and instructions, "
+    "and reads all of that history as input (cheaper only where the provider caches it), so "
+    "use it when the task needs what the conversation already holds, not for self-contained "
+    "work. Give each worker different "
     "files. When more than one can change files, each runs in its own git worktree and its "
     "changes are applied to your workspace as it finishes; overlapping edits are reported as "
     "conflicts."
@@ -201,8 +206,11 @@ class _SpawnTaskInput(TypedDict):
     model-facing contract disagree with the actual validator.
     """
 
-    type: str
+    #: Required unless ``fork`` is true; a fork has no role (SUBAGENT-33).
+    type: str | None
     task: str
+    #: SUBAGENT-33: start this worker from the conversation so far, with the parent's tools.
+    fork: bool | None
     # ``str | None`` is intentional rather than ``NotRequired[str]``.  The
     # lauren-ai schema generator treats Optional annotations as non-required,
     # while its current TypedDict walker does not yet understand PEP 655's
@@ -261,6 +269,7 @@ def make_spawn_subagents_tool(
     ancestry: tuple[tuple[str, str], ...] = (),
     owner_lineage: tuple[str, ...] = (),
     provider_router: "ProviderRouter | None" = None,
+    fork_source: "ForkSource | None" = None,
 ) -> Callable[..., object]:
     """Return a ``spawn_subagents`` @tool()-decorated function.
 
@@ -317,6 +326,9 @@ def make_spawn_subagents_tool(
         recorded there before completion events are emitted, and complete pool
         results are used as the resume cache even when the reactive TUI store
         was not restored.
+    fork_source:
+        Where a ``fork: true`` task finds the calling agent's last provider
+        request and tools (SUBAGENT-33). ``None`` leaves forking unavailable.
     """
     from lauren_ai._tools import TOOL_META, tool as _tool
 
@@ -426,8 +438,11 @@ def make_spawn_subagents_tool(
 
         Args:
             tasks: List of task objects. Each must have:
-                   - type (str): Agent type name.
+                   - type (str): Agent type name; omit it when fork is true.
                    - task (str): Description of what this subagent should do.
+                   - fork (bool, optional): start this worker from the conversation so far, with
+                     your tools and instructions, instead of from nothing. It has no type and takes
+                     no model, effort, provider or workflow. Costs more input than a fresh worker.
                    - context (str, optional): Additional background context.
                    - workflow (str, optional): Run an eligible named workflow.
                    - params (mapping, optional): String parameters for that workflow.
@@ -543,11 +558,32 @@ def make_spawn_subagents_tool(
             agent_type = str(raw_mapping.get("type") or raw_mapping.get("agent_type") or "").strip()
             task_desc = str(raw_mapping.get("task") or raw_mapping.get("task_description") or "")
             context = str(raw_mapping.get("context") or "")
+            raw_fork = raw_mapping.get("fork")
+            if raw_fork is not None and not isinstance(raw_fork, bool):
+                return {"ok": False, "error": f"tasks[{i}].fork must be true or false"}
+            is_fork = raw_fork is True
+            if is_fork:
+                # SUBAGENT-33: a fork is the caller, so it has no role, and what changes the
+                # request prefix (model, effort, provider) or replaces the worker (workflow)
+                # cannot be combined with it.
+                if agent_type:
+                    return _fork_refusal(
+                        "fork_has_no_type", f"tasks[{i}]: a fork has no type; remove 'type'"
+                    )
+                for conflicting in ("workflow", "params", "model", "effort", "provider"):
+                    if raw_mapping.get(conflicting) is not None:
+                        return _fork_refusal(
+                            "fork_option_conflict",
+                            f"tasks[{i}].{conflicting} cannot be combined with fork: a fork "
+                            "repeats the caller's model, effort and provider so that its history "
+                            "can be read from the provider's cache",
+                        )
+                agent_type = FORK_TYPE
             if not agent_type:
                 return {"ok": False, "error": f"tasks[{i}] missing 'type' field"}
             if not task_desc:
                 return {"ok": False, "error": f"tasks[{i}] missing 'task' field"}
-            if agent_type not in _registry:
+            if not is_fork and agent_type not in _registry:
                 known = ", ".join(_known_type_names(_registry))
                 return {
                     "ok": False,
@@ -900,6 +936,20 @@ def make_spawn_subagents_tool(
             if ceiling is not None:
                 return {**ceiling, **pool_metadata}
 
+        fork_base: ForkBase | None = None
+        if any(task.agent_type == FORK_TYPE for task in subagent_tasks):
+            from agenthicc.subagents.fork import ForkBase as _ForkBase
+
+            captured = fork_source.capture() if fork_source is not None else None
+            if not isinstance(captured, _ForkBase):
+                return _fork_refusal(
+                    "fork_unavailable",
+                    captured.message
+                    if captured is not None
+                    else "this agent cannot be forked from here",
+                )
+            fork_base = captured
+
         pool = SubagentPool(
             tasks=subagent_tasks,
             parent_runner=parent_runner,
@@ -939,6 +989,7 @@ def make_spawn_subagents_tool(
             max_workers=_settings.max_workers,
             stop_grace_s=_settings.stop_grace_s,
             provider_router=provider_router,
+            fork_base=fork_base,
         )
         from agenthicc.memory.journal import persist_journal_record
         from agenthicc.runners.agent_turn_context import (
@@ -1451,6 +1502,16 @@ def _find_cached_values(
     return []
 
 
+def _fork_refusal(code: str, message: str) -> dict[str, object]:
+    """The spawn result for a fork the call cannot have (SUBAGENT-33)."""
+    return {
+        "ok": False,
+        "status": "refused",
+        "error_code": code,
+        "error": f"{code}: {message}",
+    }
+
+
 def _known_type_names(registry: SubagentTypeRegistry) -> list[str]:
     """Return the canonical names exposed by this session's registry."""
     return registry.names()
@@ -1507,6 +1568,8 @@ def _augment_type_schema(
             for name in required
             if name
             not in {
+                "type",
+                "fork",
                 "context",
                 "workflow",
                 "params",

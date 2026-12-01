@@ -110,6 +110,7 @@ changing their model-facing signatures and a subagent worker can bind its own:
 | Workspace access policy | `tools/workspace_access.py` | The paths this turn may touch |
 | Terminal manager, wait policy, foreground offer | `background/terminals.py` | Owned processes for this turn |
 | Workflow execution identity | `runners/workflow_execution_context.py` | Run id, policy, model request |
+| Last provider request | `subagents/fork.py` (`PrefixRecorder` on the active runner's transport) | The system text, tool names, model, options and messages a `fork: true` worker repeats (SUBAGENT-33) |
 | Project instruction block | `project_instructions.py` (`bind_project_instructions`) | The `## PROJECT INSTRUCTIONS` text this turn's system prompt carries; a worker reads the same bytes |
 | Phase pools | `subagents/phase.py` | Pools a workflow phase owns |
 

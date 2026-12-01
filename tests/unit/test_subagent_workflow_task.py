@@ -63,7 +63,9 @@ def test_workflow_task_pins_an_eligible_definition_and_bound_parameters() -> Non
 def test_workflow_task_schema_is_optional_and_uses_a_string_mapping() -> None:
     spawn = make_spawn_subagents_tool(None, "offline", SubagentToolSelection(ToolSurface(0, ())))
     schema = vars(spawn)[TOOL_META].parameters["input_schema"]["properties"]["tasks"]["items"]
-    assert set(schema["required"]) == {"type", "task"}
+    # Only the task is always required: a fork has no type (SUBAGENT-33).
+    assert set(schema["required"]) == {"task"}
+    assert {"type", "fork"} <= set(schema["properties"])
     assert schema["properties"]["params"] == {
         "type": "object",
         "additionalProperties": {"type": "string"},

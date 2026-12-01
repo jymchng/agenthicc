@@ -99,9 +99,11 @@ parent LLM receives the complete digest as the tool result and decides what to d
 lauren-ai commits the parent tool exchange into the shared provider journal
 ```
 
-The worker does not share the parent's short-term message history (it does
+The worker does not share the parent's short-term message history unless the
+task sets `fork: true` (see [Fork a worker from the
+conversation](#fork-a-worker-from-the-conversation)); it does
 receive the project instruction files its parent received, in its system prompt;
-see [Memory and provider calls](#memory-and-provider-calls)). The
+see [Memory and provider calls](#memory-and-provider-calls). The
 parent's task description and explicit `context` are value-passed into the
 worker; the worker's final text is value-passed back. `ConversationStore` is a
 reactive UI projection, not shared mutable worker memory. The worker result and
@@ -606,9 +608,80 @@ that must outlive the call remains a [workflow](workflows.md). A dependency
 graph is part of a call's resume fingerprint, so a changed graph never reuses a
 cached result.
 
+## Fork a worker from the conversation
+
+A task with `fork: true` starts from the conversation so far instead of from
+nothing (SUBAGENT-33). A fresh worker stays the default; a fork is for work that
+needs what the conversation already holds, such as three parallel checks of a
+design the parent has just spent twenty turns reading.
+
+```json
+{
+  "tasks": [
+    {"fork": true, "task": "Check how the retry loop handles a 429", "id": "retry"},
+    {"fork": true, "task": "Check how the usage ledger records a retry", "id": "ledger"}
+  ]
+}
+```
+
+What a fork is:
+
+- **The caller's request, repeated.** Its first provider request has the same
+  model and request options, the same tools in the same order, the same system
+  text and the same messages as the caller's last request, then **one new user
+  message**: a short directive, the task and its `context`. The role prompt,
+  policy section, nesting notice and output contract of an ordinary worker are
+  not in the system text; the nesting notice and output contract are in that last
+  message instead.
+- **Not narrowed.** A fork has the caller's whole tool list and runs under the
+  caller's mode, capability blocks, approvals and workspace policy: the same gates
+  its parent's calls pass, with approvals shown against the fork's row. Nothing
+  removes a tool from it and nothing refuses a call the caller could make. Its
+  `spawn_subagents` (and the pool controls beside it) act on the fork's own pools
+  one depth level down; at the depth limit the tool refuses.
+- **Without the caller's open call.** The recorded request ends before the
+  caller's reply, so the `spawn_subagents` call that started the fork, and any
+  tool calls issued beside it, are not in what the fork sees. No tool call without
+  a result reaches it.
+- **A copy.** The fork reads a copy of the history and never writes to the
+  caller's memory; its only product is its final reply, reported like any
+  worker's.
+
+What a fork cannot do or take:
+
+| Not available | Why |
+|---|---|
+| `type` | A fork is the caller, not a role (`fork_has_no_type`). The name `fork` is reserved. |
+| `model`, `effort`, `provider`, `workflow`, `params` | Each changes the request prefix, or replaces the worker (`fork_option_conflict`). |
+| `ask_parent`, `send_parent_message`, `ask_peer` | They are not in the caller's tool list, and adding a tool changes the prefix. Parent mail still reaches a fork between its tool calls. |
+
+Both refusals, and `fork_unavailable` (no request recorded yet, or a tool the
+caller listed has since left its tool list), come back as the `spawn_subagents`
+result before any worker, panel row or ledger entry exists.
+
+### What a fork costs
+
+Every request of a fork carries the whole history as input. With
+`execution.prompt_cache = true` (the default) and an Anthropic provider, that
+history is read from the provider's cache instead of being billed at the full
+input rate: the caller's last request put a cache mark on its last message, the
+fork's request has the same blocks up to it, and `cache_read_tokens` in the
+worker's usage shows the hit. Other transports ignore the marks; OpenAI caches
+long prefixes on its own; Ollama does not cache, so a fork there costs the whole
+history per request. The first fork's cache write is dearer than a plain read, so
+forks pay off when several workers share one long history.
+
+When one call holds several forks with no dependencies, the pool starts the first
+one's request, waits for the provider to begin answering it (or for it to fail),
+and only then releases the others, so they read the cache entry it wrote instead
+of each writing their own. The wait is a courtesy to the cache, not a limit on
+any worker: it ends by itself after 30 seconds. A fork that depends on another
+task never waits.
+
 ## Parallel implementation in isolated git worktrees
 
-Delegate independent work in parallel: workers cannot see this conversation, so
+Delegate independent work in parallel: workers cannot see this conversation
+(unless forked), so
 put file paths, interfaces and acceptance checks in `task` / `context`, and give
 each worker **different files**. Two workers that edit one directory race, and
 the last write silently wins — measured against the shared-directory behaviour,
