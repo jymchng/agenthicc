@@ -1318,10 +1318,23 @@ phase. Progress updates carry bounded worker data and results come through
 collection. Each terminal collection must commit before a later batch can
 advance the phase.
 
-Esc pauses the phase while admitted background workers continue. Use
-`/workflow resume` to resume delivery and process queued input. Reset or
-abandon settles the phase's live pools before releasing it. Session handoff
-requires collection first.
+Esc pauses the phase while admitted background workers continue. Nothing is
+sent to the model while it is paused, and messages you send are held. When the
+last of those workers finishes, the run resumes by itself, through the same
+guarded path as `/workflow resume`: the phase receives the finished notice,
+collects, and then takes your held messages in order. The pause row says so
+(`… paused at Generate. It resumes when its subagents finish; /workflow resume
+continues it now.`) and the resume row ends `after its subagents finished`.
+
+Only that case resumes on its own. A run you pause when no pool is still
+running (including one whose pool has finished but is not yet collected) stays
+paused until you resume it, and so does a run stopped with Ctrl+C or paused by
+a failure, a timeout or a restart: a failed run is never retried unattended.
+If the automatic resume is refused (for example its provider profile is no
+longer valid), the run stays paused, says why, and is not tried again.
+
+Reset or abandon settles the phase's live pools before releasing it. Session
+handoff requires collection first.
 
 ### Foreground pools
 

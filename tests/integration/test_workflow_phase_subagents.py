@@ -13,6 +13,7 @@ from rich.text import Text
 
 from agenthicc.runners.tui_session import TUISession
 from agenthicc.subagents.delivery import JournalNoticeSource
+from agenthicc.tui.conversation_store import ConversationEvent
 from agenthicc.tui.runtime.commands import InterruptAgentCommand, SendMessageCommand
 from agenthicc.workflows.plugin import PhaseRole, PhaseSpec, WorkflowPlugin
 from tests.e2e.self_extension.harness import ModelRequest, reply, tool_call
@@ -70,6 +71,18 @@ def source_for(session: TUISession) -> JournalNoticeSource:
 def pool_id(session: TUISession) -> str:
     (pool,) = source_for(session).registry.handles()
     return pool.pool_id
+
+
+def record_rows(session: TUISession) -> list[str]:
+    """The text of every system row the session prints from now on."""
+    rows: list[str] = []
+
+    def keep(event: ConversationEvent) -> None:
+        if event.kind == "system":
+            rows.append(str(event.payload.get("text", "")))
+
+    session._ctx.app_state.conversation.on_event(keep)
+    return rows
 
 
 def transition(call_id: str = "transition") -> ToolCall:
@@ -191,9 +204,10 @@ async def test_a1_a2_a3_generate_releases_batch_then_collects_before_transition(
     assert handle.lifecycle == "complete"
 
 
-async def test_a5_a6_pause_defers_terminal_wake_and_resumes_same_phase(
+async def test_a5_a6_pause_holds_the_phase_then_resumes_it_when_its_pool_finishes(
     phase_runtime: tuple[TUISession, bool], tmp_path: Path
 ) -> None:
+    """Esc pauses the run while its pool runs; the pool finishing resumes it, nobody types."""
     session, detached = phase_runtime
     release = asyncio.Event()
 
@@ -232,6 +246,7 @@ async def test_a5_a6_pause_defers_terminal_wake_and_resumes_same_phase(
     script = ScenarioTransport(main, worker)
     attach_phase(session, script)
     select_generate(session)
+    rows = record_rows(session)
     task = await send(session, "Generate then wait.")
     conv = session._ctx.app_state.conversation
     await until(lambda: bool(conv.phase_subagent_wait()) or task.done())
@@ -250,15 +265,13 @@ async def test_a5_a6_pause_defers_terminal_wake_and_resumes_same_phase(
     if detached:
         await detach_controller(session, tmp_path)
         assert handle.lifecycle == "paused"
+    # Nothing was sent to the model while the run was paused and the pool ran.
+    assert len(script.main_requests) == 2
+    assert any("It resumes when its subagents finish" in row for row in rows), rows
     release.set()
     await pool.task
-    assert len(script.main_requests) == 2
-    assert not source_for(session).has_pending()
-    if detached:
-        send_detached_input(session, tmp_path, "/workflow resume")
-        await until(lambda: session._agent_task is not None)
-    else:
-        assert session.route("/workflow resume")
+    # No /workflow resume: the pool finishing is what continues the run.
+    await until(lambda: session._agent_task is not None)
     resumed_task = session._agent_task
     assert resumed_task is not None
     async with asyncio.timeout(8):
@@ -268,6 +281,56 @@ async def test_a5_a6_pause_defers_terminal_wake_and_resumes_same_phase(
     assert len(script.main_requests) == 5
     (delivered,) = source_for(session).journal.delivered_subagent_worker_notifications()
     assert delivered.startswith(f"subagent-worker:{pool.pool_id}:")
+    assert any(row.endswith("after its subagents finished") for row in rows), rows
+
+
+async def test_a_run_paused_after_its_pool_finished_stays_paused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a pool that finishes *during* the pause resumes the run: Esc must still pause."""
+    async with tui(tmp_path, monkeypatch) as session:
+        collecting = asyncio.Event()
+
+        async def worker(_: ModelRequest) -> Completion:
+            return reply(WORKER_RESULT)
+
+        async def main(request: ModelRequest, sequence: int) -> Completion:
+            if sequence == 1:
+                return spawn_call()
+            if sequence == 2:
+                return reply("Wait here.")
+            # The pool has finished and woken the phase; the person pauses now,
+            # before the phase collects anything.
+            collecting.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        script = ScenarioTransport(main, worker)
+        attach_phase(session, script)
+        select_generate(session)
+        rows = record_rows(session)
+        task = await send(session, "Generate then wait.")
+        async with asyncio.timeout(8):
+            await collecting.wait()
+        (pool,) = source_for(session).registry.handles()
+        assert pool.task.done()
+        handle = session._workflow_handle
+        assert handle is not None
+
+        session.handle_interrupt(InterruptAgentCommand(source="escape", disposition="pause"))
+        async with asyncio.timeout(8):
+            await asyncio.gather(task, return_exceptions=True)
+            await until(lambda: handle.lifecycle == "paused")
+        requests = len(script.main_requests)
+        session.advance(True)
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+
+        assert handle.lifecycle == "paused"
+        assert session._agent_task is None or session._agent_task.done()
+        assert len(script.main_requests) == requests
+        assert any(" paused at " in row for row in rows), rows
+        assert not any("It resumes when its subagents finish" in row for row in rows), rows
 
 
 async def test_a4_a7_operator_foreground_waits_in_shared_default_runner(
@@ -740,6 +803,17 @@ async def test_a5_phase_exit_settles_pool_or_preserves_ownership_for_resume(
                 pool.phase_owner is not None
                 and pool.phase_owner.invocation == handle.phase_invocation
             )
+            # A run stopped by a failure is not resumed by its pool finishing:
+            # that would retry the failure with nobody watching.
+            requests = len(script.main_requests)
+            blocked.set()
+            await pool.task
+            session.advance(True)
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+            assert handle.lifecycle == "paused"
+            assert session._agent_task is None or session._agent_task.done()
+            assert len(script.main_requests) == requests
             return
         command = "/workflow return --abandon" if exit_action == "abandon" else "/workflow reset"
         if terminal_handoff:

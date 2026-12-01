@@ -6608,6 +6608,12 @@ returns the results of finished workers while the pool runs. A reopened session
 delivers pending notices on the first user turn. Runners without a TUI can
 deliver them through `deliver_session_background_notices(session)`.
 
+A paused workflow run holds these notices. One case resumes without the person:
+a run paused with Esc while a pool of its phase was still running resumes by
+itself, through the `/workflow resume` path, when the last such pool finishes
+(`TUISession._resume_after_awaited_pools`). A run paused when no pool was
+running, stopped with Ctrl+C, or paused by a failure stays paused.
+
 ### background_worker_notice
 
 The notice for one worker's durable result record; never reads its `text` or
