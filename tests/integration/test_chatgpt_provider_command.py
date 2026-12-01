@@ -12,6 +12,7 @@ from agenthicc.cli.context import CLIContext
 from agenthicc.providers.chatgpt import gate, oauth
 from agenthicc.providers.chatgpt.store import ChatGPTStore
 from tests.chatgpt_fake_server import FakeSIWC, fake_siwc  # noqa: F401
+from tests.chatgpt_session import point_at_fake
 from tests.integration.test_chatgpt_login_flow import Browser
 
 pytestmark = pytest.mark.integration
@@ -27,6 +28,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def open_gate(
     fake_siwc: FakeSIWC,  # noqa: F811
+    home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Browser:
     """The gate open, the command pointed at the fake server and its browser at ours."""
@@ -36,7 +38,7 @@ def open_gate(
         "_endpoints",
         lambda: oauth.ChatGPTEndpoints.for_issuer(fake_siwc.issuer),
     )
-    monkeypatch.setattr(provider_commands, "_models_url", lambda: f"{fake_siwc.api_base}/models")
+    point_at_fake(fake_siwc, home, monkeypatch)
     browser = Browser()
     monkeypatch.setattr(webbrowser, "open", browser.open)
     return browser
@@ -186,7 +188,7 @@ async def test_prd268_login_says_plainly_when_the_model_list_cannot_be_read(
     fake_siwc: FakeSIWC,  # noqa: F811
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake_siwc.models_body = {"data": [{"id": "gpt-4o"}]}  # OpenAI's usual shape, not the plan's
+    fake_siwc.models_body = {"object": "list"}  # no model array at all
     await provider_commands.provider_login(CLIContext(), "chatgpt")
     out = capsys.readouterr().out
     assert "Signed in to ChatGPT as" in out

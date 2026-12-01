@@ -8,13 +8,12 @@ commands (PRD-11). Every import of provider code is inside a handler, so the com
 costs nothing at startup.
 
 ``provider login chatgpt --device-code`` signs in with Codex's device-code flow, for a machine
-with no browser (PRD-268 section 17). It stores the credential and stops there: no model list
-is fetched and no session uses it, because where that token is accepted is not known yet
-(:mod:`agenthicc.providers.chatgpt.gate`); the command says so and names the probe.
+with no browser (PRD-268 section 17). Its token is accepted only on Codex's route, which
+:mod:`agenthicc.providers.chatgpt.policy` selects for that account.
 
-``provider login chatgpt`` ends by listing the account's models and saying how to select
-the provider; it never writes configuration (PRD-268 D-12). It stays behind the Phase 0 gate
-(:mod:`agenthicc.providers.chatgpt.gate`), which is passed.
+Either ``provider login chatgpt`` ends by listing the account's models and saying how to
+select the provider; it never writes configuration (PRD-268 D-12). Both stay behind the
+Phase 0 gate (:mod:`agenthicc.providers.chatgpt.gate`), which is passed.
 """
 
 from __future__ import annotations
@@ -137,7 +136,12 @@ async def provider_login(
     print(f"Signed in to ChatGPT as {label}.")
     print(_FIRST_SIGN_IN_NOTICE)
     print(f"Background use: {'allowed' if result.background_consent else 'off'}.")
-    await _print_models(result.client_id)
+    await _print_models_and_selection(result.client_id)
+
+
+async def _print_models_and_selection(client_id: str) -> None:
+    """The models of the new account, then the one line that selects the provider."""
+    await _print_models(client_id)
     print(
         'Select it with /model, or in the configuration: [execution] provider = "chatgpt" '
         'and model = "<slug from the list above>".'
@@ -145,8 +149,7 @@ async def provider_login(
 
 
 async def _device_login(consent: bool) -> None:
-    """The device-code sign-in; stores the credential and says what is not wired."""
-    from agenthicc.providers.chatgpt import gate
+    """The device-code sign-in: stores the account, lists its models, says how to select it."""
     from agenthicc.providers.chatgpt.device import ChatGPTDeviceLogin
     from agenthicc.providers.chatgpt.errors import ChatGPTAuthError
     from agenthicc.providers.chatgpt.store import ChatGPTStore
@@ -159,13 +162,7 @@ async def _device_login(consent: bool) -> None:
     label = result.email or f"...{result.client_id[-6:]}"
     print(f"Signed in to ChatGPT as {label} (device code).")
     print(f"Background use: {'allowed' if result.background_consent else 'off'}.")
-    if not gate.DEVICE_CODE_INFERENCE_WIRED:
-        print(gate.DEVICE_CODE_INFERENCE_REFUSAL)
-
-
-def _models_url() -> str | None:
-    """OpenAI's models endpoint (``None``); the one place a test substitutes a fake server."""
-    return None
+    await _print_models_and_selection(result.client_id)
 
 
 async def _print_models(client_id: str) -> None:
@@ -173,7 +170,7 @@ async def _print_models(client_id: str) -> None:
     from agenthicc.runners.model_catalog import ModelCatalogError, list_chatgpt_models
 
     try:
-        listed = await list_chatgpt_models(client_id, url=_models_url())
+        listed = await list_chatgpt_models(client_id)
     except ModelCatalogError as exc:
         print(f"Could not list your ChatGPT models ({exc.text}); run /model later to retry.")
         return
@@ -220,7 +217,6 @@ async def provider_logout(ctx: CLIContext, provider: str, all_: bool = False) ->
 
 def _chatgpt_status() -> None:
     """The ChatGPT plan sign-in: state, account, background-use answer, usage link (PRD-268)."""
-    from agenthicc.providers.chatgpt import gate
     from agenthicc.providers.chatgpt.state import ChatGPTSignIn, chatgpt_status
     from agenthicc.providers.chatgpt.store import ChatGPTStore
 
@@ -233,13 +229,10 @@ def _chatgpt_status() -> None:
         print(f"Background use: {'allowed' if status.background_consent else 'off'}")
     if status.reason:
         print(f"Reason: {status.reason}")
-    if status.state is ChatGPTSignIn.INFERENCE_NOT_WIRED:
-        print(f"Fix: from an agenthicc checkout, run `{gate.DEVICE_CODE_PROBE_COMMAND}`")
-    elif status.state is not ChatGPTSignIn.SIGNED_IN:
+    if status.state is not ChatGPTSignIn.SIGNED_IN:
         print(f"Fix: run `{status.login_command}`")
     print(f"Manage usage: {USAGE_URL}")
-    if status.state is not ChatGPTSignIn.INFERENCE_NOT_WIRED:
-        print('Select it with /model, or [execution] provider = "chatgpt" and a model.')
+    print('Select it with /model, or [execution] provider = "chatgpt" and a model.')
 
 
 @optional_positionals("provider")

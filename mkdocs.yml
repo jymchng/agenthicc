@@ -112,6 +112,7 @@ nav:
       - Exploratory tool-call presentation: guides/exploratory-tool-calls.md
       - Usage accounting: guides/usage-accounting.md
       - ChatGPT plan sign-in: guides/chatgpt-plan.md
+      - ChatGPT on a machine with no browser: guides/chatgpt-headless-login.md
   - Reference:
       - CLI: reference/cli.md
       - Kernel: reference/kernel.md

@@ -17,14 +17,15 @@
 
 **This is an unofficial use of Codex's client registration** (:data:`oauth.CODEX_CLIENT_ID`).
 OpenAI has not offered that client to other programs; the repository owner chose it for the
-device flow and overrode PRD-268 D-1 for this flow only. Nothing here was run against OpenAI's
-servers (PRD-268 section 15): the shapes are Codex's source, reproduced by the tests' fake
-server.
+device flow and overrode PRD-268 D-1 for this flow only. The three requests above are Codex's source,
+reproduced by the tests' fake server; the owner's live probe (2026-12-01) completed this
+sign-in against OpenAI.
 
-This module is protocol and the store-writing sign-in. It sends the resulting token nowhere:
-which endpoint accepts it is unknown (``scripts/chatgpt_device_probe.py`` finds out), so the
-credential is gated (:mod:`agenthicc.providers.chatgpt.gate`). ``scripts/chatgpt_device_probe.py``
-imports :func:`request_device_code` and :func:`complete_device_login` from here.
+This module is protocol and the store-writing sign-in. The resulting token is accepted only
+on Codex's route, ``chatgpt.com/backend-api/codex`` (the owner's live probe, 2026-12-01,
+PRD-268 section 17); :mod:`agenthicc.providers.chatgpt.policy` routes it there.
+``scripts/chatgpt_device_probe.py`` imports :func:`request_device_code` and
+:func:`complete_device_login` from here.
 """
 
 from __future__ import annotations
@@ -50,7 +51,6 @@ __all__ = [
     "ChatGPTDeviceLogin",
     "DeviceApproval",
     "DeviceCode",
-    "account_id_of",
     "await_approval",
     "complete_device_login",
     "exchange_approval",
@@ -63,7 +63,6 @@ MAX_WAIT_S: Final = 15 * 60.0
 DEFAULT_INTERVAL_S: Final = 5.0
 MIN_INTERVAL_S: Final = 1.0
 _REQUEST_TIMEOUT_S: Final = 30.0
-_AUTH_CLAIM: Final = "https://api.openai.com/auth"
 
 UNOFFICIAL_NOTICE: Final = (
     "This sign-in uses Codex's public client registration, which OpenAI has not offered to "
@@ -233,20 +232,6 @@ async def complete_device_login(
         client, device, endpoints, sleep=sleep, clock=clock, max_wait_s=max_wait_s
     )
     return await exchange_approval(client, approval, endpoints, now=now)
-
-
-def account_id_of(id_token: str) -> str:
-    """``chatgpt_account_id`` of the ID token's ``https://api.openai.com/auth`` claim (unverified).
-
-    Codex sends it as the ``chatgpt-account-id`` header to ``chatgpt.com/backend-api/codex``.
-    Only the probe reads it; no agenthicc request does.
-    """
-    claim = oauth.unverified_claims(id_token).get(_AUTH_CLAIM)
-    if isinstance(claim, dict):
-        value = claim.get("chatgpt_account_id")
-        if isinstance(value, str):
-            return value
-    return ""
 
 
 class ChatGPTDeviceLogin:

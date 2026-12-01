@@ -1,4 +1,10 @@
-"""The account's model list: ``GET https://api.openai.com/v1/models`` (PRD-268 section 6.5).
+"""The account's model list (PRD-268 section 6.5): one endpoint per account kind.
+
+A loopback (Sign in with ChatGPT) account lists ``GET https://api.openai.com/v1/models``; a
+device-code account lists ``GET https://chatgpt.com/backend-api/codex/models?client_version=...``
+(its token has no scope for ``/v1/models``: the owner's live probe, 2026-12-01, got 403
+``missing scope api.model.read``). :func:`agenthicc.providers.chatgpt.policy.route_for` pairs
+each kind with its URL.
 
 The plan route answers ``{"models": [...]}``, not OpenAI's usual ``{"data": [...]}``. The live
 Phase 0 probe (2026-11-30) listed twelve models with ``visibility`` ``list`` or ``hide``; each
@@ -9,6 +15,12 @@ Only ``list`` models are offered, in the server's order.
 The probe recorded the *keys*, not the shape of ``supported_reasoning_levels``; this parser
 reads a list of level names or a list of objects with an ``effort`` name, and drops anything
 else, so a shape it does not know costs the level list and never the model.
+
+The codex route's answer was **not** recorded live (the probe's call failed with 400 for want
+of ``client_version``); it is expected to be Codex's own ``{"models": [...]}``, the shape above.
+The parser therefore also accepts a ``data`` array, a bare array, ``id`` for ``slug`` and an
+item with no ``visibility`` (listed); what it cannot read is reported as ``no_list`` or
+``no_models``, never guessed.
 """
 
 from __future__ import annotations
@@ -18,6 +30,8 @@ from dataclasses import dataclass
 from typing import Final
 
 __all__ = [
+    "CODEX_CLIENT_VERSION",
+    "CODEX_MODELS_URL",
     "MODELS_URL",
     "ChatGPTModel",
     "ModelListShapeError",
@@ -27,7 +41,16 @@ __all__ = [
 ]
 
 MODELS_URL: Final = "https://api.openai.com/v1/models"
-#: The only visibility offered; the probe also saw ``hide``.
+#: The device-code account's list (Codex's route; see the module docstring).
+CODEX_MODELS_URL: Final = "https://chatgpt.com/backend-api/codex/models"
+#: The ``client_version`` query parameter the codex models endpoint requires (the owner's probe,
+#: 2026-12-01: 400 ``invalid_request_error`` "client_version ... required"). Codex sends its own
+#: release number, and the server filters the list by it. **Which value is wanted is not
+#: verified**: this is a plausible semver, not a measured one. A wrong value costs at most the
+#: model list (a failure there is non-fatal: ``model = "<slug>"`` can always be set in the
+#: configuration), never the session.
+CODEX_CLIENT_VERSION: Final = "1.0.0"
+#: The only visibility offered (also assumed when absent); the probe also saw ``hide``.
 LISTED: Final = "list"
 #: A model id longer than this is dropped as unusable.
 MAX_SLUG_CHARS: Final = 200
@@ -79,19 +102,24 @@ def _levels(raw: object) -> tuple[str, ...]:
 
 
 def parse_models(payload: object) -> tuple[ChatGPTModel, ...]:
-    """The ``visibility == "list"`` models of a ``/v1/models`` answer, in server order.
+    """The listed models of a model-list answer, in server order.
 
-    :raises ModelListShapeError: ``no_list`` when there is no ``models`` array, ``no_models``
+    A model is listed when its ``visibility`` is ``"list"`` or absent (the codex route's shape
+    is unverified; ``hide`` and anything else is not offered).
+
+    :raises ModelListShapeError: ``no_list`` when there is no model array, ``no_models``
         when it holds no listed model.
     """
-    items = payload.get("models") if isinstance(payload, Mapping) else None
+    items: object = payload
+    if isinstance(payload, Mapping):
+        items = payload.get("models", payload.get("data"))
     if not isinstance(items, list):
         raise ModelListShapeError("no_list")
     found: dict[str, ChatGPTModel] = {}
     for item in items:
-        if not isinstance(item, Mapping) or item.get("visibility") != LISTED:
+        if not isinstance(item, Mapping) or item.get("visibility", LISTED) != LISTED:
             continue
-        slug = _usable(item.get("slug"), MAX_SLUG_CHARS)
+        slug = _usable(item.get("slug", item.get("id")), MAX_SLUG_CHARS)
         if not slug or " " in slug or slug.startswith("-") or slug in found:
             continue
         window = item.get("context_window")

@@ -133,7 +133,10 @@ is how it is kept out of the parent's notices and Ctrl+B offer.
   consult it first: a plan error never consumes the irrecoverable-error budget, and only the
   infrastructure rows retry. `chatgpt` is built on lauren-ai's `provider="openai_responses"`
   transport with agenthicc's policy (`providers/chatgpt/policy.py`) as `ResponsesOptions`, and
-  lauren-ai's SDK-level retry is forced to zero for it.
+  lauren-ai's SDK-level retry is forced to zero for it. The account kind picks the route
+  (`policy.route_for`): a browser sign-in uses `api.openai.com/v1`; a device-code sign-in uses
+  Codex's `chatgpt.com/backend-api/codex` with `chatgpt-account-id` and `originator` headers and
+  without `max_output_tokens`.
 - `runners/failure_kinds.py` classifies a turn or provider error and supplies
   the copy the user reads. An error raised inside a provider SDK while it read a response is
   `provider_protocol`, which no retry budget spends on.

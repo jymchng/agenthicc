@@ -3347,13 +3347,15 @@ def _chatgpt_llm_config(
 ) -> LLMConfig:
     """The ``chatgpt`` branch of :func:`build_llm_config` (PRD-268).
 
-    The plan token is sent only to OpenAI's public API: an explicit ``base_url`` or an
-    ``Authorization`` header is refused rather than ignored, so a configuration can never
-    redirect the token to another host. A model is required; there is no default.
+    The plan token is sent only to the signed-in account's own route (OpenAI's public API, or
+    Codex's route for a device-code account; ``providers.chatgpt.policy``): an explicit
+    ``base_url`` or an ``Authorization`` header is refused rather than ignored, so a
+    configuration can never redirect the token to another host. A model is required; there is
+    no default.
     """
     if base_url:
         raise ValueError(
-            "provider 'chatgpt' uses OpenAI's fixed endpoint; remove base_url from the configuration"
+            "provider 'chatgpt' uses its account's fixed endpoint; remove base_url from the configuration"
         )
     if any(name.lower() == "authorization" for name in default_headers):
         raise ValueError(

@@ -191,7 +191,7 @@ most-used ones:
 | `skills` | `add` | Install a skill |
 | `agents` | `list`, `status`, `resume`, `retry`, `cancel`, `priority`, `approve`, `reject`, `input`, `inbox`, `notifications`, `rename`, `labels`, `archive`, `restore`, `delete`, `purge`, `actions`, `action` | Open the agents hub, or manage background agents, the typed interaction inbox and notification receipts from scripts |
 | `trust` | `list`, `add`, `revoke` | Review and trust the repository's Python extensions |
-| `provider` | `login`, `logout`, `status` | Sign in with ChatGPT to use your ChatGPT plan as the `chatgpt` model provider (see [the guide](./docs/guides/chatgpt-plan.md)), and check which credential a provider uses |
+| `provider` | `login`, `logout`, `status` | Sign in with ChatGPT to use your ChatGPT plan as the `chatgpt` model provider (see [the guide](./docs/guides/chatgpt-plan.md); on a machine with no browser use `provider login chatgpt --device-code`, see [that guide](./docs/guides/chatgpt-headless-login.md)), and check which credential a provider uses |
 | `init`, `run`, `login`, `logout`, `whoami` | — | Project setup, one-shot runs, and agenthicc.ai credentials |
 
 See the [CLI reference](./docs/reference/cli.md) for every flag, path, and

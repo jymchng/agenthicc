@@ -18,6 +18,8 @@ from types import ModuleType
 import httpx
 import pytest
 
+from agenthicc.providers.chatgpt import models, policy
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "chatgpt_device_probe.py"
 REFRESH = "refresh-token-value-0123456789"
 
@@ -84,6 +86,20 @@ async def test_both_routes_are_tried_and_the_codex_one_carries_the_account_heade
     assert "chatgpt-account-id" not in posts[0].headers
     assert posts[1].headers["chatgpt-account-id"] == "acct-123"
     assert all(r.headers["authorization"] == f"Bearer {ACCESS}" for r in requests)
+    # The model lists: the public one has no query; the codex one needs client_version, and the
+    # constants are the product's (policy and models), not a copy.
+    lists = [r for r in requests if r.method == "GET"]
+    assert [str(r.url.copy_with(query=None)) for r in lists] == [
+        "https://api.openai.com/v1/models",
+        "https://chatgpt.com/backend-api/codex/models",
+    ]
+    assert lists[0].url.query == b""
+    assert lists[1].url.params["client_version"] == models.CODEX_CLIENT_VERSION
+    assert "chatgpt-account-id" in lists[1].headers and "chatgpt-account-id" not in lists[0].headers
+    assert [r.url.copy_with(query=None) for r in posts] == [
+        httpx.URL(f"{policy.API_BASE_URL}/responses"),
+        httpx.URL(f"{policy.CODEX_BASE_URL}/responses"),
+    ]
     body = json.loads(posts[1].content)
     assert body["store"] is False and body["stream"] is True and body["instructions"]
     report = probe.build_report(results, model=model, secrets=tuple(tokens.values()))

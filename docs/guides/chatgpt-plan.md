@@ -5,6 +5,8 @@
 > subagents and compaction on your plan. The live Phase 0 probe (2026-11-30, recorded in
 > PRD-268 section 17.5) proved the request shapes; the full agent loop has been exercised
 > only against a fake server, so see [what is not verified](#what-is-not-verified).
+> No browser on the machine? See
+> [Use your ChatGPT subscription on a machine with no browser](chatgpt-headless-login.md).
 
 agenthicc reaches OpenAI with an API key (`OPENAI_API_KEY`). OpenAI also offers
 **Sign in with ChatGPT (SIWC) plan usage**: an open-source application runs a loopback
@@ -32,7 +34,8 @@ model = "gpt-6.1-sol"        # a slug from the list; there is no default model
 
 `chatgpt` has no default model because the list belongs to your account. With no model set,
 pre-flight stops the first prompt and says to run `/model`. `/model` lists the account's
-models (fetched from `GET /v1/models`, cached for 24 hours per account) with their display
+models (fetched from your account's model list endpoint, `GET /v1/models` for a browser sign-in and
+`GET https://chatgpt.com/backend-api/codex/models` for a device-code one, cached for 24 hours per account) with their display
 names, context windows and supported reasoning levels; `/model chatgpt` opens that list.
 
 ## On a machine with no browser (a VPS)
@@ -58,20 +61,29 @@ offer a device flow and have not offered Codex's client id to other programs; PR
 ruled it out, and the repository owner overrode that for this flow only. OpenAI may refuse it
 or stop it working, and your account stays subject to OpenAI's terms. Use your own account.
 
-**What it does not do yet: run a session.** The token a device-code sign-in issues belongs to
-Codex's client, which Codex sends to `chatgpt.com/backend-api/codex`; this provider's route is
-`api.openai.com/v1`. Which of them accepts the token is not known until someone tries it, so
-agenthicc stores the credential, refreshes it, shows it in `provider status` and signs it out,
-and **sends it nowhere**: `provider status chatgpt` says `inference not wired`, pre-flight and
-`/model` treat `chatgpt` as unavailable, and no model list is fetched. To find out where the
-token works, run the probe from an agenthicc checkout and report its table:
+**It runs sessions, on Codex's route.** The token a device-code sign-in issues belongs to Codex's
+client. The owner's live probe (2026-12-01) found that it is refused by `api.openai.com/v1` (missing
+scopes `api.model.read` and `api.responses.write`) and accepted only by
+`https://chatgpt.com/backend-api/codex`. So a device-code account sends its turns there, with your
+token plus the `chatgpt-account-id` (from your ID token) and `originator: agenthicc` headers Codex
+sends, and never sends `max_output_tokens` (Codex does not, and that backend is reported to reject it).
+A browser sign-in is unchanged: `https://api.openai.com/v1`, the bearer alone. The choice is made from
+the kind of sign-in; there is nothing to configure. The login ends by listing your models and the
+line that selects the provider, exactly like the browser sign-in, and `provider status chatgpt` shows
+the account as signed in.
+
+The codex route is Codex's own, **not** OpenAI's documented public API for third parties, and only a
+sign-in and one streaming request were seen working on a real account; see
+[what is not verified](#what-is-not-verified). The full walk-through, with troubleshooting, is in
+[Use your ChatGPT subscription on a machine with no browser](chatgpt-headless-login.md).
+
+To re-check the route against your own account, run the probe from an agenthicc checkout; it uses the
+product's own route constants, keeps its tokens in memory, sends one small request to each endpoint
+and prints a redacted table of what OpenAI answered (it also asks for the codex model list):
 
 ```bash
-uv run python scripts/chatgpt_device_probe.py            # its own sign-in, then one request per route
+uv run python scripts/chatgpt_device_probe.py
 ```
-
-The probe shares the sign-in code with the command, keeps its tokens in memory, sends one small
-request to each endpoint and prints a redacted table of what OpenAI answered.
 
 A device-code account lives beside any SIWC account in the same store (it is the record whose
 client id is Codex's), and signing in with the loopback flow does not touch it. The most
@@ -81,7 +93,8 @@ recent sign-in, of either kind, is the active account.
 
 - It never reads the Codex CLI's `~/.codex/auth.json`. Apart from the opt-in
   `--device-code` sign-in above (and the probe), it never uses the Codex OAuth client, and it
-  never calls ChatGPT's `backend-api`: requests go to `https://api.openai.com/v1`.
+  calls ChatGPT's `backend-api` only for a device-code account: a browser sign-in's requests go to
+  `https://api.openai.com/v1`.
 - It never switches silently between your plan and an API key, never rotates or pools
   accounts, and never falls back to another provider when the plan runs out. agenthicc has no
   provider fallback at all, so `chatgpt` can be neither a fallback source nor a target. When a
@@ -113,8 +126,8 @@ agenthicc provider status [PROVIDER]
   OpenAI's published signing keys (PyJWT, installed with agenthicc); a token that does not verify fails closed. A sign-in that did
   not grant plan usage is reported and leaves plan usage off.
 - `login --device-code` runs Codex's device-code flow described above. It cannot be combined
-  with `--no-browser` or `--new-account`, ends without listing models or selecting the
-  provider, and records the background-use answer like the loopback login. Its refresh is
+  with `--no-browser` or `--new-account`, ends by listing models and printing the select line like
+  the loopback login, and records the background-use answer like it. Its refresh is
   Codex's: a JSON request to `https://auth.openai.com/oauth/token` with only the client id,
   `grant_type` and the refresh token (no `resource`), and an HTTP 401 from it, like
   `refresh_token_expired`, `refresh_token_reused` and `refresh_token_invalidated`, means
@@ -125,8 +138,8 @@ agenthicc provider status [PROVIDER]
   the command says so and points you to ChatGPT, Settings, Security and login, where you
   can disconnect the app yourself.
 - `status chatgpt` shows the state (`signed out`, `signed in`, `plan usage disabled`,
-  `reauthentication required`, or `inference not wired` for a device-code sign-in), the account, the background-use answer and
-  `https://chatgpt.com/settings/usage`.
+  `reauthentication required`), the account, whether it is a device-code sign-in, the
+  background-use answer and `https://chatgpt.com/settings/usage`.
 
 ## In the session
 
@@ -239,7 +252,10 @@ login command as the fix. A missing model and an unsupported effort are blocking
 ## What is not verified
 
 No real account was available to the implementer, so these are unproven on the wire (the
-full list is PRD-268 section 17.7): the **usage-limit body** (built from the documented code,
+full list is PRD-268 section 17.7). For a **device-code** account only a sign-in and one small
+streaming request were seen working (PRD-268 section 17.10); its model list shape and
+`client_version` value, the refresh against the real endpoint and the whole agent loop on the codex
+route are unverified. For every account: the **usage-limit body** (built from the documented code,
 never observed), the `strict: false` field lauren-ai puts on each function tool, a tool
 exchange as lauren-ai assembles it (the probe's was hand-built), `max_output_tokens` at
 agenthicc's default size, the shape of each model's `supported_reasoning_levels`, the

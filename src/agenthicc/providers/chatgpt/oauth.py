@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AGENT_NAME_HINT",
+    "AUTH_CLAIM",
     "CODEX_CLIENT_ID",
     "DYNAMIC_CLIENT_ID",
     "ISSUER",
@@ -69,6 +70,7 @@ __all__ = [
     "error_code",
     "exchange_code",
     "grants_plan_usage",
+    "account_id_of",
     "is_device_client",
     "is_terminal_refresh_failure",
     "json_object",
@@ -96,6 +98,8 @@ AGENT_NAME_HINT: Final = "agenthicc"
 #: device-code sign-in uses it, which OpenAI has not offered to other programs; see the module
 #: docstring. It is also what tells a device-code record apart from a SIWC one.
 CODEX_CLIENT_ID: Final = "app_EMoamEEZ73f0CkXaXp7hrann"
+#: The ID-token claim that carries the ChatGPT account id (``chatgpt_account_id``).
+AUTH_CLAIM: Final = "https://api.openai.com/auth"
 #: Without this granted scope "a valid ID token alone does not authorize ChatGPT plan usage".
 PLAN_SCOPE: Final = "chatgpt.tokens.use.direct"
 SCOPES: Final[tuple[str, ...]] = (
@@ -406,6 +410,21 @@ def unverified_claims(token: str) -> dict[str, object]:
     if not isinstance(decoded, dict):
         return {}
     return {str(key): value for key, value in decoded.items()}
+
+
+def account_id_of(id_token: str) -> str:
+    """``chatgpt_account_id`` of the ID token's ``https://api.openai.com/auth`` claim (unverified).
+
+    Codex sends it as the ``chatgpt-account-id`` header to ``chatgpt.com/backend-api/codex``,
+    the route a device-code token is accepted on. Read it from a record's ID token, which was
+    verified when the account signed in; ``""`` when the claim is absent.
+    """
+    claim = unverified_claims(id_token).get(AUTH_CLAIM)
+    if isinstance(claim, dict):
+        value = claim.get("chatgpt_account_id")
+        if isinstance(value, str):
+            return value
+    return ""
 
 
 def parse_instant(value: object) -> float | None:

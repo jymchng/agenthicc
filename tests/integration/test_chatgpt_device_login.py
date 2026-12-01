@@ -1,7 +1,8 @@
-"""Codex's device-code sign-in, refresh and refusal against a fake server (PRD-268 section 17).
+"""Codex's device-code sign-in, refresh and commands against a fake server (PRD-268 section 17).
 
 The fake server (``tests/chatgpt_fake_server.py``) reproduces Codex's protocol as its source
-writes it. Nothing here was run against OpenAI.
+writes it. Nothing here was run against OpenAI; the request path of a device-code account is in
+``test_chatgpt_codex_route.py``.
 """
 
 from __future__ import annotations
@@ -17,11 +18,11 @@ import pytest
 from agenthicc.cli.commands import provider as provider_commands
 from agenthicc.cli.context import CLIContext
 from agenthicc.providers.chatgpt import gate, oauth
+from agenthicc.providers.chatgpt import models
 from agenthicc.providers.chatgpt.credentials import ChatGPTCredentials, logout
-from agenthicc.providers.chatgpt.device import ChatGPTDeviceLogin, account_id_of
+from agenthicc.providers.chatgpt.device import ChatGPTDeviceLogin
 from agenthicc.providers.chatgpt.errors import (
     ChatGPTAuthError,
-    ChatGPTInferenceNotWiredError,
     ChatGPTLoginError,
     ChatGPTReauthenticationRequired,
     ChatGPTRefreshError,
@@ -29,6 +30,7 @@ from agenthicc.providers.chatgpt.errors import (
 from agenthicc.providers.chatgpt.login import LoginResult
 from agenthicc.providers.chatgpt.state import ChatGPTSignIn, chatgpt_status
 from agenthicc.providers.chatgpt.store import ChatGPTRecord, ChatGPTStore
+from tests.chatgpt_session import point_at_fake
 from tests.chatgpt_fake_server import (
     CODEX_ACCOUNT_ID,
     CODEX_CLIENT_ID,
@@ -88,12 +90,6 @@ async def device_sign_in(store: ChatGPTStore, server: FakeSIWC) -> ChatGPTRecord
     return record
 
 
-@pytest.fixture
-def wired(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The route gate open, to exercise refresh (a later change wires inference for real)."""
-    monkeypatch.setattr(gate, "DEVICE_CODE_INFERENCE_WIRED", True)
-
-
 # -- the sign-in -----------------------------------------------------------------------------
 
 
@@ -141,7 +137,7 @@ async def test_prd268_device_login_waits_through_pending_polls_then_stores_the_a
     assert record.scopes == () and record.earliest_refresh_at is None
     assert record.expires_in in range(3590, 3601)  # from the access token's exp
     assert record.ext_agent_host_id == store.host_id()
-    assert account_id_of(record.id_token) == CODEX_ACCOUNT_ID  # the claim Codex routes by
+    assert oauth.account_id_of(record.id_token) == CODEX_ACCOUNT_ID  # the claim Codex routes by
     if sys.platform != "win32":
         assert stat.S_IMODE(store.record_path(CODEX).stat().st_mode) == 0o600
     for secret in (record.access_token, record.refresh_token, record.id_token):
@@ -275,10 +271,10 @@ async def test_prd268_the_loopback_login_never_reauthorizes_the_codex_client(
     assert store.load(CODEX) is not None and store.load(CODEX).is_device_code  # type: ignore[union-attr]
 
 
-# -- the refusal ----------------------------------------------------------------------------------
+# -- the token ---------------------------------------------------------------------------------------
 
 
-async def test_prd268_a_device_credential_hands_out_no_token_while_the_route_gate_is_closed(
+async def test_prd268_a_device_credential_hands_out_its_token_and_reads_as_signed_in(
     tmp_path: Path,
     fake_siwc: FakeSIWC,  # noqa: F811
 ) -> None:
@@ -287,36 +283,10 @@ async def test_prd268_a_device_credential_hands_out_no_token_while_the_route_gat
     credentials = ChatGPTCredentials(
         store, CODEX, endpoints=oauth.ChatGPTEndpoints.for_issuer(fake_siwc.issuer)
     )
-    with pytest.raises(ChatGPTInferenceNotWiredError) as raised:
-        await credentials.access_token()
-    assert "chatgpt_device_probe.py" in str(raised.value)
-    assert record.access_token not in str(raised.value)
-    assert fake_siwc.codex_refresh_grants == 0
+    assert await credentials.access_token() == record.access_token
+    assert fake_siwc.codex_refresh_grants == 0  # still fresh: nothing was refreshed
     status = chatgpt_status(store)
-    assert status.state is ChatGPTSignIn.INFERENCE_NOT_WIRED and not status.usable
-
-
-async def test_prd268_the_model_list_is_never_requested_with_a_device_token(
-    tmp_path: Path,
-    fake_siwc: FakeSIWC,  # noqa: F811
-) -> None:
-    from agenthicc.runners.model_catalog import ModelCatalogError, list_chatgpt_models
-
-    store_root = tmp_path / ".agenthicc" / "providers" / "chatgpt"
-    await device_sign_in(ChatGPTStore(store_root), fake_siwc)
-    import os
-
-    previous = os.environ.get("HOME")
-    os.environ["HOME"] = str(tmp_path)
-    try:
-        with pytest.raises(ModelCatalogError):
-            await list_chatgpt_models(CODEX, url=f"{fake_siwc.api_base}/models")
-    finally:
-        if previous is None:
-            os.environ.pop("HOME")
-        else:
-            os.environ["HOME"] = previous
-    assert fake_siwc.models_bearers == [] and fake_siwc.response_bearers == []
+    assert status.state is ChatGPTSignIn.SIGNED_IN and status.usable and status.device_code
 
 
 # -- refresh (Codex's request) -------------------------------------------------------------------
@@ -346,7 +316,6 @@ def credentials_for(store: ChatGPTStore, server: FakeSIWC) -> ChatGPTCredentials
 async def test_prd268_a_device_refresh_sends_codexs_json_request_and_rotates_the_token(
     tmp_path: Path,
     fake_siwc: FakeSIWC,  # noqa: F811
-    wired: None,
 ) -> None:
     store = ChatGPTStore(tmp_path)
     old = aged(store, await device_sign_in(store, fake_siwc))
@@ -372,7 +341,6 @@ async def test_prd268_a_device_refresh_sends_codexs_json_request_and_rotates_the
 async def test_prd268_concurrent_device_refreshes_spend_the_refresh_token_once(
     tmp_path: Path,
     fake_siwc: FakeSIWC,  # noqa: F811
-    wired: None,
 ) -> None:
     store = ChatGPTStore(tmp_path)
     aged(store, await device_sign_in(store, fake_siwc))
@@ -394,7 +362,6 @@ async def test_prd268_concurrent_device_refreshes_spend_the_refresh_token_once(
 async def test_prd268_a_terminal_device_refresh_error_clears_the_tokens_and_names_the_device_login(
     tmp_path: Path,
     fake_siwc: FakeSIWC,  # noqa: F811
-    wired: None,
     failure: tuple[int, dict[str, object]],
 ) -> None:
     store = ChatGPTStore(tmp_path)
@@ -414,7 +381,6 @@ async def test_prd268_a_terminal_device_refresh_error_clears_the_tokens_and_name
 async def test_prd268_a_reused_device_refresh_token_is_terminal_against_the_server(
     tmp_path: Path,
     fake_siwc: FakeSIWC,  # noqa: F811
-    wired: None,
 ) -> None:
     store = ChatGPTStore(tmp_path)
     old = aged(store, await device_sign_in(store, fake_siwc))
@@ -428,7 +394,6 @@ async def test_prd268_a_reused_device_refresh_token_is_terminal_against_the_serv
 async def test_prd268_a_server_error_keeps_the_device_credentials_and_retries(
     tmp_path: Path,
     fake_siwc: FakeSIWC,  # noqa: F811
-    wired: None,
 ) -> None:
     store = ChatGPTStore(tmp_path)
     old = aged(store, await device_sign_in(store, fake_siwc))
@@ -474,6 +439,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def command(
     fake_siwc: FakeSIWC,  # noqa: F811
+    home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> FakeSIWC:
     monkeypatch.setattr(
@@ -481,7 +447,7 @@ def command(
         "_endpoints",
         lambda: oauth.ChatGPTEndpoints.for_issuer(fake_siwc.issuer),
     )
-    monkeypatch.setattr(provider_commands, "_models_url", lambda: f"{fake_siwc.api_base}/models")
+    point_at_fake(fake_siwc, home, monkeypatch)
     return fake_siwc
 
 
@@ -497,10 +463,14 @@ async def test_prd268_the_command_signs_in_reports_status_and_signs_out(
     assert "ABCD-1234" in out and "/codex/device" in out and "unofficial" in out
     assert "Signed in to ChatGPT as person@example.com (device code)." in out
     assert "Background use: allowed." in out
-    # No models are listed and no session is offered: the route is not wired.
-    assert "Models on your plan" not in out and "/model" not in out
-    assert "chatgpt_device_probe.py" in out
-    assert command.models_bearers == []
+    # The models come from the codex route, with the account header and the version query.
+    assert "Models on your plan:" in out and "gpt-6.1-sol  (GPT-6.1 Sol)" in out
+    assert "Select it with /model" in out and '[execution] provider = "chatgpt"' in out
+    (query,) = command.codex_models_queries
+    assert query == {"client_version": models.CODEX_CLIENT_VERSION}
+    (headers,) = command.codex_models_headers
+    assert headers["chatgpt-account-id"] == CODEX_ACCOUNT_ID
+    assert command.models_bearers == []  # the public API never saw the device token
     store = ChatGPTStore()
     record = store.load_active()
     assert record is not None and record.is_device_code
@@ -509,13 +479,10 @@ async def test_prd268_the_command_signs_in_reports_status_and_signs_out(
 
     provider_commands.provider_status(CLIContext(), "chatgpt")
     status = capsys.readouterr().out
-    assert "ChatGPT plan: inference not wired" in status
+    assert "ChatGPT plan: signed in" in status and "not wired" not in status
     assert "Sign-in: device code (Codex's client registration; unofficial)" in status
-    assert (
-        "Fix: from an agenthicc checkout, run `uv run python scripts/chatgpt_device_probe.py`"
-        in status
-    )
-    assert "Select it with /model" not in status
+    assert "Fix:" not in status
+    assert "Select it with /model" in status
     for secret in (record.access_token, record.refresh_token, record.id_token):
         assert secret not in status
 
