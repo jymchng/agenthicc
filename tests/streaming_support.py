@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from collections.abc import AsyncIterator
+from collections.abc import Callable, AsyncIterator
 from unittest.mock import MagicMock
 
 from lauren_ai._agents._runner import AgentRunnerBase
@@ -99,8 +99,12 @@ async def run_streaming_turn(
     *,
     text: str = "explain the parser",
     retry_delay_s: float | None = None,
+    live_effort: Callable[[], str] | None = None,
 ) -> None:
-    """Run one agent turn on *transport* into ``state.conversation``."""
+    """Run one agent turn on *transport* into ``state.conversation``.
+
+    *live_effort* is the session's live effort source (what ``/effort`` changes mid-turn).
+    """
     cfg = AgenthiccConfig()
     if retry_delay_s is not None:
         cfg = replace(
@@ -126,4 +130,5 @@ async def run_streaming_turn(
         approval_svc=None,
         output_collector=[],
         system_prompt_suffix="",
+        live_effort=live_effort,
     )
