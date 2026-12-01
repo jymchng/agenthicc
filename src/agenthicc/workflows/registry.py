@@ -74,6 +74,11 @@ _BUILTIN_WORKFLOW_DESCRIPTORS = (
         "MakeBookWorkflow",
     ),
     BuiltinWorkflowDescriptor(
+        "mobile_friendly",
+        "agenthicc.workflows.mobile_friendly.definition",
+        "MobileFriendlyWorkflow",
+    ),
+    BuiltinWorkflowDescriptor(
         "reconstruct_site", "agenthicc.workflows.reconstruct_site", "ReconstructSiteWorkflow"
     ),
     BuiltinWorkflowDescriptor(

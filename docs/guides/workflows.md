@@ -558,6 +558,39 @@ are documented in the [UI/UX Pro Max workflow guide](ui-ux-pro-max-workflow.md).
 uv run agenthicc workflows run ui_ux_pro_max --intent "Improve the mobile checkout"
 ```
 
+### `mobile_friendly`
+
+`mobile_friendly` audits and, unless told otherwise, improves the mobile
+experience of an existing web application. It is evidence-led: each phase saves
+its records under `artifacts/mobile-friendly/` before the next begins, and a
+finding is never claimed fixed without the evidence for it. The thirteen phases
+are `reconnaissance`, `application_interrogation`, `findings_preservation`,
+`gap_analysis`, `enhancement_proposal`, `design_research`, `mobile_architecture`,
+`implementation_plan`, `scope_approval`, `implementation`, `responsive_testing`,
+`refinement_verification` and `final_report`. Every phase ends only when the
+model calls one of its transition tools, each of which takes a single `summary`
+and carries a fixed outcome; prose never advances the run, and a phase that ends
+without one is retried up to three times.
+
+Two branches matter. `scope_approval` asks you before any code changes: approving
+goes to `implementation`, and asking for changes returns to `implementation_plan`.
+`refinement_verification` either passes to the report or sends the run back to
+`implementation`.
+
+| Parameter (`[workflows.mobile_friendly]`) | Default | Meaning |
+|---|---|---|
+| `scope` | `entire application` | What to cover, for example a route or a flow |
+| `audit_only` | `false` | Stop after the plan: no approval, implementation, testing or verification phase exists in the run, and the report says it is an audit |
+
+An audit-only run has its own, shorter checkpoint topology (`implementation_plan`
+leads to `final_report`), and a restored checkpoint whose cursor is in an excluded
+phase is refused before any tool runs. The workflow is resumable at the phase it
+stopped in, interactive, and not callable by the agent.
+
+```bash
+uv run agenthicc workflows run mobile_friendly --intent "Make the dashboard usable on a phone"
+```
+
 ### `make_book` and its standalone builder
 
 The `make_book` workflow produces a technical PDF and a matching reflowable

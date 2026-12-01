@@ -72,6 +72,7 @@ lazily, so listing workflows does not import them.
 | `create_workflow` | `workflows/create_workflow/` | Author a new workflow, validate it in a sandbox, publish it |
 | `create_tools`, `create_skills` | `workflows/create_tools/`, `workflows/create_skills/` | Author tools and skills into a staging directory |
 | `ui_ux_pro_max` | `workflows/ui_ux_pro_max/` | Design-intelligence and implementation specialists |
+| `mobile_friendly` | `workflows/mobile_friendly/` | Evidence-led mobile audit and enhancement; an `audit_only` topology skips approval and implementation |
 | `reconstruct_site`, `site_imitate`, `copy_website` | their packages | Study a site in a browser and rebuild it |
 | `make_book` | `workflows/make_book/` | Write and compile a book |
 
