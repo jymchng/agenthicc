@@ -2016,6 +2016,7 @@ class TUISession:
 
     #: The active workflow run; set through ``_workflow_handle`` (see below).
     _workflow_handle_value: WorkflowRunHandle | None = None
+    _subagent_notices: JournalNoticeSource | None = None
     #: ``/bg`` arrived while a tool ran: hand off at the next tool boundary.
     _handoff_pending: bool = False
     #: A successful hand-off to say once the turn it cancelled has finished unwinding.
@@ -2027,6 +2028,12 @@ class TUISession:
     #: Opens the transcript view; built on first use (TUX-09).
     _transcript: TranscriptController | None = None
     _hosted_view: HostedView | None = None
+    #: The phase pools that were still running when the person paused the run
+    #: with Esc. The run resumes itself once the last of them finishes; a run
+    #: paused with no pool running, stopped, or paused by a failure never does.
+    _pause_awaits_pools: frozenset[str] = frozenset()
+    #: Why the next resume happens, when nobody asked for it; shown on its row.
+    _resume_cause: str = ""
 
     @property
     def _workflow_handle(self) -> WorkflowRunHandle | None:
@@ -2089,6 +2096,7 @@ class TUISession:
             else ""
         )
         phase = self._workflow_phase_label(handle)
+        self._pause_awaits_pools = frozenset()
         if handle.stopped:
             conv.mark_activity_stopped()
             if handle.pause_reason != "user_cancelled":
@@ -2100,11 +2108,15 @@ class TUISession:
             )
         elif after == "paused" and handle.pause_reason == "escape":
             marker = "paused"
-            continuation = (
-                "Use /workflow resume to continue."
-                if self._phase_delivery_paused()
-                else "Send a message to continue, or /workflow resume."
-            )
+            self._pause_awaits_pools = self._live_phase_pools(handle.run_id)
+            if self._pause_awaits_pools:
+                continuation = (
+                    "It resumes when its subagents finish; /workflow resume continues it now."
+                )
+            elif self._phase_delivery_paused():
+                continuation = "Use /workflow resume to continue."
+            else:
+                continuation = "Send a message to continue, or /workflow resume."
             text = f"{handle.workflow_name} paused at {phase}{attempt}. {continuation}"
         elif (
             after == "resuming"
@@ -2113,6 +2125,9 @@ class TUISession:
         ):
             marker = "resumed"
             text = f"{handle.workflow_name} resumed at {phase}"
+            if self._resume_cause:
+                text += f" after {self._resume_cause}"
+                self._resume_cause = ""
             if handle.attempt_budget_restored:
                 text += f"; {attempt_budget_restored_text(handle.phase_attempt_limit)}"
             else:
@@ -2253,7 +2268,7 @@ class TUISession:
         # (closed with it), and the open picker is re-queried when one finishes.
         ctx.model_catalog_schedule = lambda coro: self._tasks.start(coro, name="model-catalog")
         ctx.model_catalog_updated = lambda: self._input_session.refresh_picker()
-        self._subagent_notices: JournalNoticeSource | None = None
+        self._subagent_notices = None
         self._phase_subagents: PhaseSubagentHost | None = None
         self._subagent_reconciler: asyncio.Task[None] | None = None
         self._subagent_input_listeners: set[Callable[[TurnInputReason], None]] = set()
@@ -5112,6 +5127,40 @@ class TUISession:
             run_ids.add(self._workflow_handle.run_id)
         return self._has_outstanding_phase_pools(run_ids)
 
+    def _live_phase_pools(self, run_id: str) -> frozenset[str]:
+        """The pools a phase of run *run_id* started that are still running."""
+        source = self._subagent_notices
+        if source is None:
+            return frozenset()
+        return frozenset(
+            pool.pool_id
+            for pool in source.registry.handles()
+            if not pool.task.done()
+            and pool.phase_owner is not None
+            and pool.phase_owner.run_id == run_id
+        )
+
+    def _resume_after_awaited_pools(self) -> bool:
+        """Resume a run paused while its phase's subagents ran, once they have finished.
+
+        The person paused with Esc and the pool kept running, so its results would
+        otherwise wait for a ``/workflow resume`` nobody knows to type. This takes
+        the same guarded path as that command, once: a resume that is refused
+        leaves the run paused and says why. Returns whether a turn was started.
+        """
+        handle = self._workflow_handle
+        if not self._pause_awaits_pools or handle is None or handle.lifecycle != "paused":
+            return False
+        if self._live_phase_pools(handle.run_id):
+            return False
+        self._pause_awaits_pools = frozenset()
+        self._resume_cause = "its subagents finished"
+        self._handle_workflow_resume(handle.run_id)
+        started = self._agent_task is not None and not self._agent_task.done()
+        if not started:
+            self._resume_cause = ""
+        return started
+
     def _phase_delivery_paused(self) -> bool:
         handle = self._workflow_handle
         return (
@@ -6056,6 +6105,8 @@ class TUISession:
         if self._handoff_pending:
             # The turn ended before another tool boundary: hand off now.
             self._run_background_handoff()
+            return
+        if self._resume_after_awaited_pools():
             return
         if self._phase_delivery_paused():
             self._pending_subagent_notices()

@@ -976,7 +976,9 @@ the undo stack (the up arrow and Ctrl+Z bring it back) and says so:
 Esc in a workflow run prints one persistent row, `⏸ goal_flow paused at Clarify
 (attempt 4 of 5). Send a message to continue, or /workflow resume.`, and a
 resume prints `▶ goal_flow resumed at Clarify; attempt budget restored (1 of
-5)`. Ctrl+C in a run prints `goal_flow stopped at Clarify … /workflow resume
+5)`. A run paused while its phase's subagents are still running says `It
+resumes when its subagents finish` and does so on its own, with a resume row
+ending `after its subagents finished`. Ctrl+C in a run prints `goal_flow stopped at Clarify … /workflow resume
 <id>`: the run is saved as stopped and resumes the same way. Under
 `screen_reader` the rows carry the words `Paused:`, `Resumed:` and `Stopped:`
 instead of glyphs, and the hint row is the plain sentence the announcer reads.

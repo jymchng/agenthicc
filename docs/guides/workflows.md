@@ -284,6 +284,10 @@ table is in [Esc and Ctrl+C](tui.md#esc-and-ctrlc)):
 - **Esc pauses the run.** One persistent row says so, once:
   `⏸ goal_flow paused at Clarify (attempt 4 of 5). Send a message to continue,
   or /workflow resume.` The status line says `paused` while the run is paused.
+  If the phase's subagents are still running, the row reads `It resumes when
+  its subagents finish; /workflow resume continues it now.`, and the run does
+  resume by itself when the last of them finishes (see
+  [Subagents](subagents.md)).
 - **Ctrl+C stops the run.** The turn ends, the run is saved with the reason
   `user_cancelled` and is **not** discarded: the status line says `stopped`, one
   row says `goal_flow stopped at Clarify (attempt 3 of 5). Send a message to
@@ -1278,7 +1282,8 @@ Supported interactive phases can do independent work while their subagents
 run. The session routes questions and worker-finished notices to the phase
 invocation that started the pool. When the phase yields, it waits without
 making provider calls. A phase can resume on a notice or queued input.
-After an operator pause, use `/workflow resume`.
+After an operator pause, use `/workflow resume`; a run paused while its pool
+was still running resumes by itself when that pool finishes.
 
 A hosted interactive session can detach while a phase runs or waits for its
 workers. The same phase invocation continues in the background. Its existing
