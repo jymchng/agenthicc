@@ -19,7 +19,6 @@ from agenthicc.workflows.mobile_friendly.state import (
 )
 from agenthicc.workflows.plugin import (
     PhaseSpec,
-    WorkflowInvocation,
     WorkflowParams,
     WorkflowPlugin,
 )
@@ -102,12 +101,6 @@ class MobileFriendlyParams(WorkflowParams):
 class MobileFriendlyWorkflow(WorkflowPlugin):
     name = "mobile_friendly"
     description = "Evidence-led mobile experience audit and enhancement."
-    invocation = WorkflowInvocation(
-        when_to_use="Audit or improve an existing web application's mobile experience.",
-        returns="A resumable evidence-backed audit and, unless audit-only, verified improvements.",
-        interactive=True,
-        agent_callable=False,
-    )
     mode_bindings: list[str] = []
     required_integrations: tuple[str, ...] = ()
     optional_integrations: tuple[str, ...] = ()

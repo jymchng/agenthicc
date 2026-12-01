@@ -585,7 +585,7 @@ goes to `implementation`, and asking for changes returns to `implementation_plan
 An audit-only run has its own, shorter checkpoint topology (`implementation_plan`
 leads to `final_report`), and a restored checkpoint whose cursor is in an excluded
 phase is refused before any tool runs. The workflow is resumable at the phase it
-stopped in, interactive, and not callable by the agent.
+stopped in and is not callable by the agent.
 
 ```bash
 uv run agenthicc workflows run mobile_friendly --intent "Make the dashboard usable on a phone"
