@@ -20,7 +20,7 @@ never wired. Nothing here is implemented; every PRD is `Proposed`.
 
 | PRD | Title | Priority | Needs | VERIFIED | LEAD |
 |---|---|---|---|---|---|
-| [UXR-02](UXR-02-transient-notices-reach-the-screen.md) | Transient notices reach the screen, through one channel | P0 | none | 3 | 1 |
+| [UXR-02](UXR-02-transient-notices-reach-the-screen.md) | Transient notices reach the screen, through one channel | P0 | none | 2 | 1 |
 | [UXR-03](UXR-03-show-the-answer-as-it-is-written.md) | Show the answer as it is written | P0 | none | 3 | 1 |
 | [UXR-04](UXR-04-say-what-esc-and-ctrl-c-will-do.md) | Say what Esc and Ctrl+C will do, and what state they left | P0 | UXR-02 (channel), UXR-03 (partial answer) | 6 | 1 |
 | [UXR-05](UXR-05-chrome-that-stays-true.md) | Chrome that stays true (banner, modes, title, exit, resize) | P1 | UXR-02 (confirmations) | 6 | 3 |
@@ -127,8 +127,7 @@ proposed again:
 | Observation | Status | PRD |
 |---|---|---|
 | `/logs` (and every one-line command `info`) shows nothing | VERIFIED | UXR-02 §1.1 |
-| Unknown-workflow list vanishes after 2 s; two notice channels | VERIFIED | UXR-02 §1.2 |
-| "Press Ctrl+C again to exit." never expires | VERIFIED | UXR-02 §1.3 |
+| "Press Ctrl+C again to exit." never expires | VERIFIED | UXR-02 §1.2 |
 | Assistant text appears only when the turn ends; `Thinking` throughout | VERIFIED | UXR-03 §1.1-1.2 |
 | An interrupted answer vanishes from screen and `/history` | VERIFIED | UXR-03 §1.3 |
 | `Esc pause` / `Ctrl+C cancel` for a plain turn: same effect | VERIFIED | UXR-04 §1.1 |
