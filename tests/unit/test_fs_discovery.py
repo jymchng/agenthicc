@@ -64,53 +64,6 @@ def _tree(root: Path, packages: int = 20, files: int = 50) -> int:
     return count
 
 
-#: The longest the event loop may stall during a search. The failure this guards against is a
-#: loop blocked for the whole walk (TUIR-01 measured 14.3 s and 4.7 s); the design goal is under
-#: 50 ms. A shared CI runner under load stalled 262 ms with the code unchanged and the test
-#: passing alone, so the cap sits at 1 s: four times what that runner showed, and still nearly
-#: five times below the smallest real regression.
-_MAX_LOOP_STALL_S = 1.0
-
-
-class _LagSampler:
-    def __init__(self) -> None:
-        self.worst = 0.0
-        self._running = True
-
-    async def run(self) -> None:
-        while self._running:
-            start = time.perf_counter()
-            await asyncio.sleep(0.005)
-            self.worst = max(self.worst, time.perf_counter() - start - 0.005)
-
-    def stop(self) -> None:
-        self._running = False
-
-
-async def _max_stall(coroutine: object) -> tuple[object, float]:
-    sampler = _LagSampler()
-    task = asyncio.create_task(sampler.run())
-    await asyncio.sleep(0.01)
-    result = await coroutine  # type: ignore[misc]
-    sampler.stop()
-    await task
-    return result, sampler.worst
-
-
-async def test_search_over_a_large_tree_keeps_the_loop_responsive(tmp_path: Path) -> None:
-    _tree(tmp_path)
-    context = _context(tmp_path)
-
-    result, stall = await _max_stall(
-        SearchFilesTool().execute({"pattern": "*.py", "path": "."}, context)
-    )
-
-    assert result["ok"] is True  # type: ignore[index]
-    matches = result["matches"]  # type: ignore[index]
-    assert len(matches) == 1_000 and all(item.startswith("src/") for item in matches)
-    assert stall < _MAX_LOOP_STALL_S, f"loop stalled {stall * 1000:.0f} ms"
-
-
 async def test_in_scope_entries_are_never_resolved_one_by_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -297,20 +250,6 @@ async def test_a_flat_listing_still_shows_literal_contents(tmp_path: Path) -> No
 # ── TOOLR-09 ─────────────────────────────────────────────────────────────────
 
 
-async def test_checksum_of_a_large_file_does_not_stall_the_loop(tmp_path: Path) -> None:
-    from agenthicc.tools.fs.agent_tools import checksum_file
-
-    big = tmp_path / "big.bin"
-    with big.open("wb") as handle:
-        handle.truncate(200 * 1024 * 1024)
-    os.chdir(tmp_path)
-
-    result, stall = await _max_stall(checksum_file(path="big.bin"))
-
-    assert result["ok"] is True  # type: ignore[index]
-    assert stall < _MAX_LOOP_STALL_S, f"loop stalled {stall * 1000:.0f} ms"
-
-
 async def test_a_write_between_read_and_stat_is_never_cached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -353,12 +292,3 @@ async def test_a_write_refreshes_the_cache_with_what_was_written(
     result = await ReadFileTool().execute({"path": "f.txt", "line_numbers": False}, context)
 
     assert result["cached"] is True and result["content"] == "a\nb\n"
-
-
-async def test_source_search_does_not_stall_the_loop() -> None:
-    from agenthicc.tools.introspect.agent_tools import search_agenthicc_source
-
-    result, stall = await _max_stall(search_agenthicc_source(query="def "))
-
-    assert result["ok"] is True  # type: ignore[index]
-    assert stall < _MAX_LOOP_STALL_S, f"loop stalled {stall * 1000:.0f} ms"

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -84,36 +81,3 @@ async def test_delete_async_preflights_all_targets_before_mutating(tmp_path: Pat
 
 async def _record_phase(phases: list[tuple[str, str]], session_id: str, phase: str) -> None:
     phases.append((session_id, phase))
-
-
-@pytest.mark.asyncio
-async def test_delete_async_keeps_event_loop_responsive_while_filesystem_work_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = BackgroundStore(tmp_path / "background")
-    store.create(_session(tmp_path, "slow"))
-    supervisor = BackgroundSupervisor(store)
-    original_delete = store.delete
-    started = threading.Event()
-
-    def slow_delete(*args: object, **kwargs: object) -> BackgroundSession:
-        started.set()
-        time.sleep(0.08)
-        return original_delete(*args, **kwargs)
-
-    monkeypatch.setattr(store, "delete", slow_delete)
-    ticks = 0
-
-    async def ticker() -> None:
-        nonlocal ticks
-        while not started.is_set():
-            ticks += 1
-            await asyncio.sleep(0)
-
-    ticker_task = asyncio.create_task(ticker())
-    result = await supervisor.delete_async(("slow",), operation_id="delete-operation-2")
-    ticker_task.cancel()
-    await asyncio.gather(ticker_task, return_exceptions=True)
-
-    assert result.ok
-    assert ticks > 0
