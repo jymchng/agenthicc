@@ -100,7 +100,9 @@ def test_dynamic_session_tools_generate_warning_free_schemas(caplog, monkeypatch
     spawn_input = spawn_tool.__lauren_ai_tool__.parameters["input_schema"]
     task_schema = spawn_input["properties"]["tasks"]["items"]
     assert "context" in task_schema["properties"]
-    assert task_schema["required"] == ["type", "task"]
+    # A fork has no type (SUBAGENT-33), so only the task is always required.
+    assert task_schema["required"] == ["task"]
+    assert {"type", "fork"} <= set(task_schema["properties"])
 
 
 async def test_recording_transport_accepts_lauren_dict_tool_schemas(tmp_path: Path):
