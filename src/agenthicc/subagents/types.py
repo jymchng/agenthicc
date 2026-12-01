@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_REGISTRY",
+    "FORK_SPEC",
+    "FORK_TYPE",
     "SubagentAggregator",
     "SubagentPermissionConstraints",
     "SubagentTypeRegistry",
@@ -37,6 +39,12 @@ __all__ = [
 #: (a successful workspace-mutating tool call) or ``action`` (a successful
 #: mutating or execute-capability tool call).
 CompletionEvidence = Literal["none", "mutation", "action"]
+
+#: The reserved role name of a forked worker (SUBAGENT-33). It is not a registered
+#: type: ``SubagentTypeRegistry.get`` answers it with ``FORK_SPEC`` in every registry,
+#: ``names()`` and ``in`` do not list it, and ``register`` refuses it, so no plugin or
+#: user definition can stand in for it and the model never sees it as a ``type``.
+FORK_TYPE = "fork"
 
 # ── type specifications ───────────────────────────────────────────────────────
 
@@ -128,6 +136,17 @@ class SubagentTypeSpec:
     def __post_init__(self) -> None:
         if self.output_schema is not None:
             self.output_schema = normalize_output_schema(self.output_schema)
+
+
+#: The role of a fork. It declares nothing: no prompt (the system text is the
+#: parent's), no tool allow-list, no capability ceiling, no policy of its own. A
+#: fork runs under exactly the policy its parent runs under.
+FORK_SPEC = SubagentTypeSpec(
+    name=FORK_TYPE,
+    allowed_tools=None,
+    system_prompt="",
+    description="A copy of the calling agent that starts from the conversation so far.",
+)
 
 
 # ── system prompts ────────────────────────────────────────────────────────────
@@ -316,6 +335,8 @@ class SubagentTypeRegistry:
 
     def register(self, spec: SubagentTypeSpec) -> None:
         """Register or replace a subagent type."""
+        if spec.name == FORK_TYPE:
+            raise ValueError(f"{FORK_TYPE!r} is a reserved subagent type name")
         target = _registration_target.get()
         if self._compatibility_registry and target is not None:
             target.register(spec)
@@ -364,6 +385,8 @@ class SubagentTypeRegistry:
 
     def get(self, name: str) -> SubagentTypeSpec | None:
         """Return the spec for *name*, or ``None`` if not registered."""
+        if name == FORK_TYPE:
+            return FORK_SPEC
         return self._types.get(name)
 
     def register_aggregator(self, aggregator: SubagentAggregator) -> None:

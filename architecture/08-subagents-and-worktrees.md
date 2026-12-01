@@ -23,6 +23,7 @@ judged by what the runtime observed it do, not by what it says.
 | `subagents/spawn_mode.py` | Foreground or background spawn, and the background receipt |
 | `subagents/transcripts.py`, `subagents/events.py` | Per-worker transcripts and the event contract |
 | `subagents/workflow_worker.py` | Running a delegated workflow in a worker's private conversation |
+| `subagents/fork.py` | Recording the parent's last request and starting a fork from it (SUBAGENT-33) |
 
 ## A pool's life
 
@@ -66,6 +67,18 @@ Rules the pool enforces:
   the parent's turn bound, after the role, policy and communication sections and
   before the task's own `[ADDITIONAL CONTEXT]`. Siblings of a role therefore send
   identical system text up to the task. The block is guidance and grants nothing.
+- **A fork is the parent's request repeated.** A task with `fork: true`
+  (SUBAGENT-33) runs as the reserved role `fork`. `PrefixRecorder` wraps the
+  parent's transport and keeps its last request that carried tools; at spawn,
+  `ForkSource.capture` copies it into a `ForkBase` (system text, tool names in
+  order, model, request options, messages). The fork sends the recorded system
+  text and tools unchanged and the recorded messages plus one new user message,
+  so a provider's prompt cache can serve the history. The recorded request ends
+  before the parent's reply, so the open `spawn_subagents` call is never copied.
+  The fork's tools are the parent's own, not narrowed; `spawn_subagents` and its
+  companions are rebuilt for the fork's depth and lineage with the parent's
+  schema, and the fork runs under the parent's policy snapshot. With several
+  forks, `ForkWarmup` holds the rest until the first one's request is answered.
 - **Evidence.** Success is runtime-observed (`completion_evidence`). A worker
   that only narrates fails at once with a named reason (`missing_mutation`,
   `missing_action`). There is no hidden corrective turn.

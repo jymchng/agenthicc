@@ -2038,11 +2038,22 @@ class AgentTurnRunner:
 
             runner_class = _QueuedInputRunner
 
+        # The agent's last provider request is what a ``fork: true`` worker repeats (SUBAGENT-33).
+        from agenthicc.subagents.fork import ForkSource, PrefixRecorder
+
+        fork_recorder = PrefixRecorder(ctx.runner._transport)
+        fork_source = ForkSource()
         active_runner = runner_class(
-            transport=ctx.runner._transport,
+            transport=fork_recorder,
             signals=getattr(ctx.runner, "_signals", None),
             global_hooks=hooks or None,
         )
+
+        def _agent_tool_map() -> dict[str, ToolLike]:
+            tool_meta = vars(type(agent_instance))[AGENT_META]
+            return {name: cast("ToolLike", entry[0]) for name, entry in tool_meta.tools.items()}
+
+        fork_source.bind(fork_recorder, _agent_tool_map)
 
         # PRD-124: inject spawn_subagents into every turn so any agent can
         # optionally spawn a concurrent subagent pool.
@@ -2153,6 +2164,7 @@ class AgentTurnRunner:
                 default_model=_default_model,
                 allowed_models=_allowed_models,
                 provider_router=provider_router,
+                fork_source=fork_source,
             )
             registry.register(spawn_tool, source="builtin")
             session_controls.append(spawn_tool)

@@ -6077,6 +6077,51 @@ become this task's context, and a failed dependency fails the task with
 `error_code="dependency_failed"`), and the workflow fields `workflow` and
 `workflow_refusal`.
 
+### FORK_TYPE
+
+`FORK_TYPE = "fork"` is the reserved role name of a worker forked from its
+parent's conversation (SUBAGENT-33). A `spawn_subagents` task sets `fork: true`
+instead of a `type`; it may carry `task`, `context`, `id` and `depends_on` only
+(`fork_has_no_type`, `fork_option_conflict`, `fork_unavailable` refuse the
+rest). `SubagentTypeRegistry.get("fork")` answers `FORK_SPEC` in every registry;
+`names()` and `in` never list it and `register` refuses it. A fork sends its
+parent's last request again (same model and options, tools in the same order,
+system text and messages) plus one new user message, under the parent's own
+policy and with the parent's whole tool list.
+
+### PrefixRecorder
+
+```python
+class PrefixRecorder
+```
+
+A transport wrapper (`agenthicc.subagents.fork`) that keeps the most recent
+request that carried tools as a `RecordedRequest` (`messages`, `system`,
+`tool_names`, `model`, `options`). The agent turn wraps its active runner's
+transport with one; so does every worker.
+
+### ForkSource
+
+```python
+class ForkSource
+```
+
+Pairs a `PrefixRecorder` with the agent's tool map. `capture()` returns a
+`ForkBase` (a deep copy of the recorded request and the parent's own tool
+objects in the recorded order) or a `ForkRefusal` (`fork_unavailable`) when no
+request was recorded or a recorded tool has left the tool list.
+
+### ForkBase
+
+```python
+@dataclass(frozen=True)
+class ForkBase
+```
+
+What a fork starts from: `request` (a `RecordedRequest`) and `tools`.
+`ForkWarmup` holds sibling forks until the first fork's request is answered, so
+they read the provider cache entry it wrote.
+
 ### SubagentResult
 
 ```python

@@ -119,7 +119,7 @@ evidence.
 - [SUBAGENT-30 — Run a worker on another provider profile (issue #66)](subagents-nov/SUBAGENT-30-worker-on-another-provider.md)
 - [SUBAGENT-31 — No subagent time cap (implemented; supersedes SUBAGENT-21)](subagents-nov/SUBAGENT-31-no-subagent-time-cap.md)
 - [SUBAGENT-32 — Project instruction files for the agent and every worker (implemented; issue #60 part 1)](subagents-nov/SUBAGENT-32-worker-project-instructions.md)
-- SUBAGENT-33 — Fork a worker from the parent's conversation (issue #60 part 2; planned, no PRD yet)
+- [SUBAGENT-33 — Fork a worker from the parent's conversation (issue #60 part 2)](subagents-nov/SUBAGENT-33-fork-a-worker-from-the-parents-conversation.md)
 - [SUBAGENT-34 — Subagent start and stop hooks (implemented; issue #63)](subagents-nov/SUBAGENT-34-subagent-start-and-stop-hooks.md)
 - [SUBAGENT-35 — A background session stays alive for its subagent pools and wakes the agent when one finishes (implemented; issue #68)](subagents-nov/SUBAGENT-35-wake-background-runners-for-pools.md)
 

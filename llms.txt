@@ -139,7 +139,8 @@ See `docs/guides/configuration.md` for precedence and the full settings model.
 
 `spawn_subagents` is injected into the normal parent turn when the active
 workflow phase allows it. It accepts task objects with required `type` and
-`task` strings plus optional `context`, runs isolated typed workers under a
+`task` strings (or `fork: true` in place of `type`, which starts the worker from
+the conversation so far with the parent's whole tool list and policy) plus optional `context`, runs isolated typed workers under a
 `max_concurrent` semaphore, and returns one complete labelled text digest.
 Workers receive the parent tool ceiling and capability/approval/workspace
 policy; they do not share parent message memory and cannot spawn recursively.
