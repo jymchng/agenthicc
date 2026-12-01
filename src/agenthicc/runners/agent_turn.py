@@ -3343,7 +3343,11 @@ class AgentTurnRunner:
                 # The configured options plus the session's reasoning effort
                 # (PRD-267): one field, where this turn's transport takes it, and
                 # only when an effort is set.
-                "request_options": _ec.turn_request_options(active_runner._transport),
+                # A runner double may carry no transport: the effort then keeps the
+                # provider-key form, as it does for a transport with no configuration.
+                "request_options": _ec.turn_request_options(
+                    _provider_attribute(active_runner, "_transport")
+                ),
                 "transport_max_retries": _ec.transport_max_retries,
                 "transport_retry_base_delay_s": _ec.transport_retry_base_delay_s,
                 "transport_retry_max_total_s": _ec.transport_retry_max_total_s,
