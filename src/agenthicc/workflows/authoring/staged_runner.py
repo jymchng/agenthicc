@@ -154,6 +154,7 @@ async def run_authoring_phase(
         approval_svc=config.approval_svc,
         workspace_access=config.workspace_access,
         next_queued_message=config.next_queued_message,
+        live_effort=config.live_effort,
         prompt_contract=contract,
         tool_surface_generation=config.tool_surface.current().generation,
         usage_ledger=config.usage_ledger,

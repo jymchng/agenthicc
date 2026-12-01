@@ -237,6 +237,7 @@ class AgentTurnOptions(TypedDict):
     output_collector: "list[str] | None"
     command_outcomes: "list[dict[str, object]] | None"
     next_queued_message: NotRequired[Callable[[], str | None] | None]
+    live_effort: NotRequired[Callable[[], str] | None]
     usage_ledger: NotRequired["UsageLedger | None"]
     browser_manager: NotRequired[object | None]
     system_prompt_suffix: str
@@ -345,6 +346,12 @@ class AgentTurnContext:
     #: before the next model call; slash commands remain FIFO-gated until the
     #: outer turn is idle and can route them locally.
     next_queued_message: "Callable[[], str | None] | None" = None
+
+    #: The session's live reasoning effort in stored form (empty: none set), read
+    #: before every provider request of the turn so a ``/effort`` typed while the
+    #: turn runs applies from the next request. ``None`` (headless, background and
+    #: scheduled runs, subagent workers): the turn keeps ``exec_cfg``'s effort.
+    live_effort: "Callable[[], str] | None" = None
 
     #: Canonical session-scoped provider usage accounting (PRD-157).
     usage_ledger: "UsageLedger | None" = None

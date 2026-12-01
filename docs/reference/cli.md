@@ -263,6 +263,16 @@ The effort applies to the session's own turns and their compaction. Subagents ke
 theirs from the call, the agent's `effort:`, `[subagents] default_effort` and the provider's
 own setting, in that order; the session's effort is not a fallback for them.
 
+`/effort` can change the effort while a turn is running. The turn reads the value in force
+before each provider request, so the request already in flight keeps the old value and the
+next one, and every later one in that turn (a retry included), carries the new one. This
+holds for the TUI session's own direct and workflow-phase turns. A turn without a live session
+to read from (`--headless`, a detached or scheduled run, a subagent worker) keeps the effort it
+started with. **Cost:** a reasoning setting is part of the request prefix, so on Anthropic a
+mid-conversation change invalidates the provider's prompt cache from the next request on, and
+that request pays full input price for the whole conversation. `/effort` says so when the
+provider is Anthropic, and answers "unchanged" when the value is already in force.
+
 ## Two session surfaces
 
 The singular `session` group and the plural `sessions` group are deliberately
@@ -343,9 +353,11 @@ TUI commands are a separate registry from CLI subcommands. The built-ins are
 
 `/effort` shows the reasoning effort in use, where it came from (`--effort`, session or
 config) and the ladder with that value marked, and it runs even while a turn is busy.
-`/effort LEVEL` changes the live session from the next turn; `/effort custom STRING` sends
+`/effort LEVEL` changes the live session at once, also while a turn runs: the running turn
+sends the new value with its next provider request; `/effort custom STRING` sends
 `STRING` as written. Neither writes a file. `/effort save` (or `/effort --save`) saves the
-value in use as `[execution] effort` and says which value and which file. See
+value in use as `[execution] effort` and says which value and which file; typed while a turn
+runs it waits for the turn to end, like any queued command. See
 [Reasoning effort](#reasoning-effort).
 
 `/model` completes its argument in the composer: the providers and saved profiles, then

@@ -50,8 +50,8 @@ _OPTION_KEYS = (
 )
 
 
-class _Completer(Protocol):
-    """The one transport method a recorder or a gate calls."""
+class TransportCompleter(Protocol):
+    """The one transport method a recorder, a gate or an effort wrapper calls."""
 
     async def complete(self, messages: Sequence[object], **kwargs: object) -> object: ...
 
@@ -82,7 +82,7 @@ class PrefixRecorder:
 
     def __init__(self, inner: object) -> None:
         # Transports are duck-typed by lauren-ai; only ``complete`` is called here.
-        self._inner = cast(_Completer, inner)
+        self._inner = cast(TransportCompleter, inner)
         self.last: RecordedRequest | None = None
 
     async def complete(self, messages: Sequence[object], **kwargs: object) -> object:
@@ -101,10 +101,10 @@ class PrefixRecorder:
         return await self._inner.complete(messages, **kwargs)
 
     def __getattr__(self, name: str) -> object:
-        return _delegate(self._inner, name)
+        return delegate_attribute(self._inner, name)
 
 
-def _delegate(inner: object, name: str) -> object:
+def delegate_attribute(inner: object, name: str) -> object:
     """*name* from the wrapped transport, through its own ``__getattr__`` when it has one.
 
     ``object.__getattribute__`` is the precedent in ``_UsageNormalisingTransport``; the
@@ -255,7 +255,7 @@ class ReleaseOnFirstAnswer:
     """
 
     def __init__(self, inner: object, warmup: ForkWarmup) -> None:
-        self._inner = cast(_Completer, inner)
+        self._inner = cast(TransportCompleter, inner)
         self._warmup = warmup
 
     async def complete(self, messages: Sequence[object], **kwargs: object) -> object:
@@ -278,4 +278,4 @@ class ReleaseOnFirstAnswer:
             self._warmup.release()
 
     def __getattr__(self, name: str) -> object:
-        return _delegate(self._inner, name)
+        return delegate_attribute(self._inner, name)

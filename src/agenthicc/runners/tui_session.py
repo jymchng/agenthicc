@@ -2224,6 +2224,7 @@ class TUISession:
             workspace_access=ctx.workspace_access,
             startup=ctx.startup,
             next_queued_message=self._next_queued_message,
+            live_effort=self._live_effort,
         )
         # Loads the conversation memory and provider after the first frame;
         # input that needs them is queued until it finishes (AGX-02).
@@ -4445,12 +4446,22 @@ class TUISession:
             return f"Could not save the model: {exc}"
         return f"Saved {choice.profile or choice.label} as the default in {path}"
 
+    def _live_effort(self) -> str:
+        """The session's effective effort, read before every provider request of a turn.
+
+        This is what lets ``/effort`` change a running turn: the turn's transport
+        asks here for each request instead of keeping the value it started with.
+        """
+        return self._ctx.effort.resolution().value
+
     def set_effort(self, value: str) -> None:
-        """Use *value* (already validated) as this session's effort from the next turn.
+        """Use *value* (already validated) as this session's effort, at once.
 
         ``--effort`` still wins while it is set: the value is recorded, and the
-        effective effort the turns read from ``cfg.execution`` is re-resolved.
-        ``/effort`` is queued while a turn runs, so this only runs between turns.
+        effective effort is re-resolved into ``cfg.execution`` (read by the next turn
+        and by compaction) and the status line. ``/effort LEVEL`` runs immediately
+        while a turn runs; that turn reads :meth:`_live_effort` before each provider
+        request, so it applies from its next request, not to one already in flight.
         """
         ctx = self._ctx
         ctx.effort.session = value
@@ -6437,6 +6448,7 @@ class TUISession:
                     resume_turn_id=getattr(resume, "turn_id", None),
                     resume_ledger=getattr(resume, "ledger", None),
                     next_queued_message=self._next_queued_message,
+                    live_effort=self._live_effort,
                     usage_ledger=ctx.usage_ledger,
                     browser_manager=ctx.browser_manager,
                     subagent_wake_key=wake_key,

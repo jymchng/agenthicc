@@ -66,8 +66,10 @@ def test_prd267_effort_command_registered_and_reports_source() -> None:
     resolver = command.busy_policy_resolver
     assert resolver is not None
     assert resolver("") is BusyPolicy.IMMEDIATE_READ_ONLY
-    assert resolver("high") is BusyPolicy.QUEUE
+    assert resolver("high") is BusyPolicy.IMMEDIATE_CONTROL
+    assert resolver("custom Ultra") is BusyPolicy.IMMEDIATE_CONTROL
     assert resolver("save") is BusyPolicy.QUEUE
+    assert resolver("--save") is BusyPolicy.QUEUE
 
 
 def test_prd267_completion_is_in_ladder_order_then_custom_and_save() -> None:
@@ -91,8 +93,15 @@ def test_prd267_the_command_is_visible_to_the_picker_and_its_busy_lane_is_right(
     assert "/effort" in idle
     assert "[runs now]" in busy["/effort"].detail  # the argument-free report is read-only
     assert classify_busy_command("/effort", registry).policy is BusyPolicy.IMMEDIATE_READ_ONLY
-    assert classify_busy_command("/effort high", registry).policy is BusyPolicy.QUEUE
+    # A change runs at once and reaches the running turn's next provider request.
+    assert classify_busy_command("/effort high", registry).policy is BusyPolicy.IMMEDIATE_CONTROL
+    assert (
+        classify_busy_command("/effort custom Ultra", registry).policy
+        is BusyPolicy.IMMEDIATE_CONTROL
+    )
+    # Writing the configuration file waits for the turn to end.
     assert classify_busy_command("/effort save", registry).policy is BusyPolicy.QUEUE
+    assert classify_busy_command("/effort --save", registry).policy is BusyPolicy.QUEUE
 
 
 # ── reporting ─────────────────────────────────────────────────────────────────
@@ -143,13 +152,36 @@ def test_prd267_reporting_works_outside_the_tui() -> None:
 # ── changing the session ──────────────────────────────────────────────────────
 
 
-def test_prd267_a_level_changes_the_next_turn_and_says_where_it_came_from() -> None:
+def test_prd267_a_level_applies_from_the_next_request_and_says_where_it_came_from() -> None:
     harness = _Harness(config="low")
     out = harness.run("xhigh")
-    assert "xhigh (from session) from the next turn" in out
+    assert "xhigh (from session) applies from the next provider request" in out
+    assert "in a running turn too" in out
     assert harness.cfg.execution.effort == "xhigh"
     options = harness.cfg.execution.turn_request_options()
     assert options.provider == {"reasoning_effort": "xhigh"}  # type: ignore[union-attr]
+
+
+def test_a_level_on_anthropic_says_the_prompt_cache_restarts() -> None:
+    harness = _Harness(config="low")
+    harness.cfg.execution.provider = "anthropic"
+    out = harness.run("high")
+    assert "Anthropic's prompt cache restarts" in out
+    assert "full input price" in out
+
+
+def test_a_level_on_another_provider_makes_no_cache_claim() -> None:
+    harness = _Harness(config="low")
+    harness.cfg.execution.provider = "openai"
+    assert "cache" not in harness.run("high")
+
+
+def test_setting_the_value_already_in_force_says_it_is_unchanged() -> None:
+    harness = _Harness(config="high")
+    harness.cfg.execution.provider = "anthropic"
+    out = harness.run("high")
+    assert "high (from session) is unchanged" in out
+    assert "cache" not in out
 
 
 def test_prd267_a_level_is_case_insensitive() -> None:

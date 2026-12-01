@@ -171,7 +171,7 @@ class CommandContext:
     save_model: "Callable[[ModelChoice], str] | None" = None
     #: The session's ``--effort``, ``/effort`` and configured effort, for reporting (PRD-267).
     effort: "EffortState | None" = None
-    #: Uses a validated effort from the next turn (PRD-267); TUI only.
+    #: Uses a validated effort from the next provider request, a running turn's too (PRD-267); TUI only.
     set_effort: "Callable[[str], None] | None" = None
     #: The TUI's presentation state, for ``/status`` (TUX-02); TUI only.
     app_state: "AppState | None" = None

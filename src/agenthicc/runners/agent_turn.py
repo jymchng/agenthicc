@@ -2049,8 +2049,21 @@ class AgentTurnRunner:
 
         fork_recorder = PrefixRecorder(ctx.runner._transport)
         fork_source = ForkSource()
+        # A session turn reads its reasoning effort per provider request, so a
+        # ``/effort`` typed mid-turn applies from the next request. The recorder sits
+        # inside, so a fork repeats the effort its parent's last request really carried.
+        # Workers use ``ctx.runner`` directly and never see this wrapper (PRD-267 D-4).
+        turn_transport: object = fork_recorder
+        if ctx.live_effort is not None:
+            from agenthicc.runners.live_effort import LiveEffortTransport
+
+            turn_transport = LiveEffortTransport(
+                fork_recorder,
+                baseline=_execution(ctx.exec_cfg).request_options,
+                effort=ctx.live_effort,
+            )
         active_runner = runner_class(
-            transport=fork_recorder,
+            transport=turn_transport,
             signals=getattr(ctx.runner, "_signals", None),
             global_hooks=hooks or None,
         )
@@ -4046,6 +4059,7 @@ async def _run_agent_turn(
     resume_ledger: IdempotencyLedger | None = None,
     command_outcomes: list[dict[str, object]] | None = None,
     next_queued_message: Callable[[], str | None] | None = None,
+    live_effort: Callable[[], str] | None = None,
     usage_ledger: UsageLedger | None = None,
     browser_manager: object | None = None,
     workspace_access: WorkspaceAccessPolicy | None = None,
@@ -4120,6 +4134,7 @@ async def _run_agent_turn(
         resume_ledger=resume_ledger,
         command_outcomes=command_outcomes,
         next_queued_message=next_queued_message,
+        live_effort=live_effort,
         usage_ledger=usage_ledger,
         browser_manager=browser_manager,
         provider_diagnostic_context=provider_diagnostic_context,

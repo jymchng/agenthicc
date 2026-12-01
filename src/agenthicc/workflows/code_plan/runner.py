@@ -1018,6 +1018,7 @@ class CodePlanRunner(BaseWorkflowRunner):
                     memory_router=self._cfg.memory_router,
                     semantic_index=self._cfg.semantic_index,
                     next_queued_message=self._cfg.next_queued_message,
+                    live_effort=self._cfg.live_effort,
                     usage_ledger=self._cfg.usage_ledger,
                     browser_manager=self._cfg.browser_manager,
                 )
