@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from agenthicc.tui.retry_episode import RetryCause
     from agenthicc.tui.workspace.notice import Notice, Severity
     from agenthicc.tui.suggestions import Suggestion
+    from agenthicc.tui.workspace.streaming import AnswerStream
     from agenthicc.tui.runtime.mode_manager import RuntimeMode
     from agenthicc.workflows.plugin import WorkflowRun
     from agenthicc.subagents.pool import SubagentPoolState
@@ -133,6 +134,45 @@ class _NotificationEntry:
     #: Drawn for a :meth:`ConversationStore.notify` notice, which screen readers
     #: hear through ``transient_notice`` (so not a second time from the stack).
     announced_as_notice: bool = False
+
+
+# ── The answer as it is written (UXR-03) ─────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class StreamingAnswer:
+    """The assistant's text while the model is still writing it (UI state, never persisted).
+
+    ``committed`` counts the characters of the answer already printed to the
+    scrollback; ``tail`` is the block still being written, which the live
+    region shows above the status line.
+    """
+
+    turn_id: str
+    committed: int
+    tail: str
+
+
+@dataclass(frozen=True, slots=True)
+class StreamCommit:
+    """Finished blocks of a streaming answer, to be printed once to the scrollback.
+
+    ``offset`` is the character offset of ``text`` in the answer, so a block is
+    printed once whatever else happens. ``markdown`` is what to render: the
+    text, after the opening of a code fence or table header that a long block's
+    earlier commit left open. ``carry`` is what the text after this commit
+    continues in.
+    """
+
+    turn_id: str
+    offset: int
+    text: str
+    markdown: str
+    carry: str
+
+
+#: How long after its last change a streaming answer still counts as flowing.
+ANSWER_FLOWING_S: float = 2.0
 
 
 # ── Running tools (operator request) ─────────────────────────────────────────
@@ -467,6 +507,11 @@ class ConversationStore:
         # The workspace renders this as a live "└ …and N more" bridge row.
         self.live_tool_overflow: Signal[int] = Signal(0, name="live_tool_overflow")
 
+        self.streaming_text: Signal[StreamingAnswer | None] = Signal(None, name="streaming_text")
+        """The answer being written, or ``None`` (UXR-03). UI state: never persisted."""
+        self.answer_flowing: Signal[bool] = Signal(False, name="answer_flowing")
+        """Text arrived in the last :data:`ANSWER_FLOWING_S` seconds: the status line says ``Writing``."""
+
         # ── computed values ───────────────────────────────────────────────────
         self.is_running: Computed[bool] = Computed(
             lambda: (
@@ -515,6 +560,9 @@ class ConversationStore:
         # events are seeded during transcript replay so a later recovery
         # signal cannot append the same notice a second time.
         self._events_by_id: dict[str, ConversationEvent] = {}
+        self._commit_subscribers: list[Callable[[StreamCommit], None]] = []
+        self._answer_stream: AnswerStream | None = None
+        self._answer_changed_at: float = 0.0
         # Subscribe to detect external notification.set(None) and cancel stacked timers.
         self.notification.subscribe(self._on_notification_externally_cleared)
 
@@ -650,6 +698,7 @@ class ConversationStore:
         now = time.monotonic()
         self._advance_display_clock(now)
         self._advance_retry(now)
+        self.age_answer(now)
         if self.subagent_last_activity or self.subagent_activity_ages():
             wall = time.time()
             self.subagent_activity_ages.set(
@@ -1033,6 +1082,7 @@ class ConversationStore:
             if interrupted:
                 ending["interrupted"] = True
             self.append_event("turn_complete", ending)
+        self.end_answer()
         activity_active = self._activity_active
         external_activity = self._activity_external_scope
         self._current_turn = None
@@ -1060,6 +1110,65 @@ class ConversationStore:
     def fail_turn(self, error: str) -> None:
         """Close the turn with an error. Prefer ``close_turn(error=...)`` for new code."""
         self.close_turn(error=error)
+
+    # ── the answer as it is written (UXR-03) ──────────────────────────────────
+
+    def stream_answer(self, turn_id: str, delta: str, *, paragraphs_only: bool = False) -> None:
+        """Take one text delta of the answer being written.
+
+        This is the one way a delta reaches the UI. The stream behind it commits
+        finished blocks (:meth:`on_stream_commit`) and publishes the block in
+        progress (:attr:`streaming_text`), at most 20 times a second. With
+        *paragraphs_only* it commits whole paragraphs and publishes no tail.
+        """
+        stream = self._answer_stream
+        if stream is None:
+            # Imported on the first delta: it is not on the first-prompt path.
+            from agenthicc.tui.workspace.streaming import AnswerStream
+
+            stream = self._answer_stream = AnswerStream(
+                self, turn_id, paragraphs_only=paragraphs_only
+            )
+        stream.push(delta)
+
+    def end_answer(self) -> None:
+        """The answer ended, was interrupted or failed: stop publishing and clear the tail."""
+        stream, self._answer_stream = self._answer_stream, None
+        if stream is not None:
+            stream.close()
+        self.streaming_text.set(None)
+        self.answer_flowing.set(False)
+
+    def publish_answer(self, answer: StreamingAnswer, now: float) -> None:
+        """Publish the answer's tail (called by the stream); *now* is its monotonic time."""
+        self._answer_changed_at = now
+        self.streaming_text.set(answer)
+        self.answer_flowing.set(True)
+
+    def age_answer(self, now: float) -> None:
+        """Say ``Thinking`` again once no text has arrived for :data:`ANSWER_FLOWING_S`."""
+        if self.answer_flowing() and now - self._answer_changed_at > ANSWER_FLOWING_S:
+            self.answer_flowing.set(False)
+
+    def on_stream_commit(self, fn: Callable[[StreamCommit], None]) -> Callable[[], None]:
+        """Subscribe to the blocks a streaming answer commits. Returns unsubscribe callable."""
+        self._commit_subscribers.append(fn)
+
+        def unsubscribe() -> None:
+            try:
+                self._commit_subscribers.remove(fn)
+            except ValueError:
+                pass
+
+        return unsubscribe
+
+    def emit_stream_commit(self, commit: StreamCommit) -> None:
+        """Hand finished blocks to the scrollback (called by the stream)."""
+        for sub in list(self._commit_subscribers):
+            try:
+                sub(commit)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ── tool state ────────────────────────────────────────────────────────────
 

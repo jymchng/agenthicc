@@ -86,7 +86,29 @@ def _episode(
 CASES: dict[str, list[dict[str, object]]] = {
     "turn_start": [{"agent": "reviewer", "model": "sonnet-4.6", "agent_name": "x"}],
     "user_message": [{"text": "Fix the failing tests in @src/app.py please"}],
-    "text": [{"text": "I'll run the tests first."}],
+    "text": [
+        {"text": "I'll run the tests first."},
+        {"text": "Then the lint, which I will cut s", "interrupted": True},
+        {"text": "Half an answer when the provider fa", "interrupted": True, "incomplete": True},
+    ],
+    # The finished blocks of an answer still being written (UXR-03): printed once.
+    "text_stream": [
+        {"turn_id": "t1", "offset": 0, "text": "First.\n\n", "markdown": "First.\n\n", "carry": ""},
+        {
+            "turn_id": "t1",
+            "offset": 8,
+            "text": "Second.\n\n",
+            "markdown": "Second.\n\n",
+            "carry": "",
+        },
+        {
+            "turn_id": "t1",
+            "offset": 8,
+            "text": "Second.\n\n",
+            "markdown": "Second.\n\n",
+            "carry": "",
+        },
+    ],
     "model_changed": [
         {"provider": "openai", "model": "gpt-4o", "profile": "", "previous": "anthropic/x"},
         {"provider": "openai", "model": "gpt-w", "profile": "work", "previous": "openai/gpt-4o"},

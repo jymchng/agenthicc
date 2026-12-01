@@ -2049,16 +2049,30 @@ class AgentTurnRunner:
 
         fork_recorder = PrefixRecorder(ctx.runner._transport)
         fork_source = ForkSource()
-        # A session turn reads its reasoning effort per provider request, so a
-        # ``/effort`` typed mid-turn applies from the next request. The recorder sits
-        # inside, so a fork repeats the effort its parent's last request really carried.
-        # Workers use ``ctx.runner`` directly and never see this wrapper (PRD-267 D-4).
+        # The transport is wrapped from the inside out: the fork recorder (it records what
+        # was really sent), the UXR-03 answer tap (the answer shows while the provider
+        # streams it; ``[ui] stream_text = false`` simply gives the runner no tap), then
+        # the live-effort wrapper (a session turn reads its reasoning effort per provider
+        # request, so a ``/effort`` typed mid-turn applies from the next request). Workers
+        # use ``ctx.runner`` directly and never see any wrapper (PRD-267 D-4).
+        from agenthicc.tui.preferences import ui_settings
+
+        ui_prefs = ui_settings(ctx.app_state)
         turn_transport: object = fork_recorder
+        if ctx.conv_store is not None and (ui_prefs is None or ui_prefs.stream_text):
+            from agenthicc.runners.answer_tap import AnswerTap
+
+            turn_transport = AnswerTap(
+                fork_recorder,
+                ctx.conv_store,
+                self._intent_id,
+                paragraphs_only=ui_prefs is not None and ui_prefs.screen_reader,
+            )
         if ctx.live_effort is not None:
             from agenthicc.runners.live_effort import LiveEffortTransport
 
             turn_transport = LiveEffortTransport(
-                fork_recorder,
+                turn_transport,
                 baseline=_execution(ctx.exec_cfg).request_options,
                 effort=ctx.live_effort,
             )
@@ -3492,6 +3506,10 @@ class AgentTurnRunner:
                     turn_text = "".join(local_turn).strip()
                     local_turn = []
                     _partial_stream_text.clear()
+                    if ctx.conv_store:
+                        # The answer is whole: its text event prints what the
+                        # scrollback does not hold yet (UXR-03).
+                        ctx.conv_store.end_answer()
                     if turn_text and ctx.conv_store:
                         ctx.conv_store.append_event("text", {"text": turn_text})
                     # Auto-index completed turn text for semantic search (PRD-101).

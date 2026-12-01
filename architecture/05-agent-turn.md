@@ -110,12 +110,52 @@ changing their model-facing signatures and a subagent worker can bind its own:
 | Workspace access policy | `tools/workspace_access.py` | The paths this turn may touch |
 | Terminal manager, wait policy, foreground offer | `background/terminals.py` | Owned processes for this turn |
 | Workflow execution identity | `runners/workflow_execution_context.py` | Run id, policy, model request |
-| Last provider request | `subagents/fork.py` (`PrefixRecorder` on the active runner's transport) | The system text, tool names, model, options and messages a `fork: true` worker repeats (SUBAGENT-33) |
+| Last provider request | `subagents/fork.py` (`PrefixRecorder` on the active runner's transport, under `AnswerTap`) | The system text, tool names, model, options and messages a `fork: true` worker repeats (SUBAGENT-33) |
 | Project instruction block | `project_instructions.py` (`bind_project_instructions`) | The `## PROJECT INSTRUCTIONS` text this turn's system prompt carries; a worker reads the same bytes |
 | Phase pools | `subagents/phase.py` | Pools a workflow phase owns |
 
 A subagent worker rebinds several of these to `None` or to its own values, which
 is how it is kept out of the parent's notices and Ctrl+B offer.
+
+## The answer as it is written (UXR-03)
+
+lauren-ai's runner collects a whole provider step before it yields any of it (a
+step that fails half-way is retried, and a consumer handed the failed attempt's
+text would show it twice). The deltas the loop in `_stream_once` sees therefore
+arrive together, at the end of the step, and the one `text` event written there
+is the whole answer. To show the answer while it is written, `_build_agent`
+wraps the runner's transport in `runners/answer_tap.py` (`AnswerTap`), where the
+deltas still arrive one by one:
+
+```text
+provider -> AnswerTap -> lauren-ai runner (buffers a step) -> _stream_once -> text event
+                |
+                +-> ConversationStore.stream_answer(turn id, delta)
+                        | AnswerStream (tui/workspace/streaming.py, at most 20 a second)
+                        +-> emit_stream_commit: finished blocks -> ScrollBufferAppender, once
+                        +-> streaming_text: the block in progress -> the live region
+```
+
+- `AnswerStream` cuts the text with `split_blocks` / `split_committable`: never
+  inside a fenced code block, a `|` table or a list item, and a block longer than
+  40 rows commits its first 32 (the rest carries the fence's opening line or the
+  table's header, so it renders as the same block). It keeps only the uncommitted
+  text, so the cost of a delta and of a frame does not depend on the answer's
+  length. `[ui] screen_reader` commits whole paragraphs only and publishes no tail.
+- The appender prints a committed block once, keyed by the turn id and the
+  answer's character offset. The `text` event that ends the message (written at
+  the stop reason, as before) prints only the part after what was printed; a
+  log replayed or paged into `/history` has no streaming state and prints the
+  event whole.
+- When a try ends without its message (Esc, or a provider failure) the tap
+  writes the one `text` event for it: the text so far, `"interrupted": true`
+  (and `"incomplete": true` when it was not the user), before the turn's
+  `error` and `turn_complete` events. The appender prints the rest and a dim
+  `(interrupted)` or `(incomplete)`. A retried try writes its own such event, so
+  the retry's text appears below it from its start. Older readers ignore both
+  flags.
+- `[ui] stream_text = false` gives the runner no tap: nothing else changes in the
+  turn, and the answer prints once, when the message ends.
 
 ## Failure and retry
 

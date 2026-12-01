@@ -37,6 +37,7 @@ __all__ = [
     "PrefixRecorder",
     "RecordedRequest",
     "ReleaseOnFirstAnswer",
+    "delegate_attribute",
     "fork_directive",
 ]
 

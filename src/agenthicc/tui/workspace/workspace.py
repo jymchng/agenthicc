@@ -189,6 +189,8 @@ class Workspace:
             self._state.pending_approval,  # PRD-78: approval overlay
             self._state.workflow_run,  # PRD-81: workflow progress
             conv.live_tool_overflow,  # overflow bridge row
+            conv.streaming_text,  # UXR-03: the block of the answer being written
+            conv.answer_flowing,  # UXR-03: Thinking -> Writing
             conv.workflow_stack,
             conv.staged_authored_sets,
             conv.mcp_attention,  # MCP-01: an enabled server failed or needs sign-in
@@ -506,6 +508,7 @@ class Workspace:
         cols = max(1, self._console.width)
         overlay = self.overlays.widget
         lines: list[Line] = self._overflow_rows(cols)
+        lines += self._answer_rows(cols)
         # Calls still running, under the transcript, with a blinking dot.
         for row in running_rows(self._state, cols):
             if row:
@@ -566,6 +569,24 @@ class Workspace:
             if hint is not None:
                 lines += self._markup(hint, cols)
         return lines
+
+    def _answer_rows(self, cols: int) -> list[Line]:
+        """The block of the answer still being written, as plain rows (UXR-03)."""
+        from agenthicc.tui.conversation_store import StreamingAnswer
+
+        answer = self._state.conversation.streaming_text()
+        if not isinstance(answer, StreamingAnswer) or not answer.tail:
+            return []
+        # Imported with the first tail: it is not on the first-prompt path.
+        from agenthicc.tui.workspace.streaming import tail_rows
+
+        rows: list[Line] = []
+        for row in tail_rows(answer.tail, cols):
+            if row:
+                rows += self._markup(row, cols)
+            else:
+                rows.append(())
+        return rows
 
     def _notice_lines(self, cols: int) -> list[Line]:
         rows: list[Line] = []

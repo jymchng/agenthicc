@@ -8,7 +8,10 @@ is unaffected by a loaded host preempting the process:
   for 4,000- and 10,000-character prompts and a 200-line prompt;
 - the cost of a frame after an ordinary state change;
 - the bytes and time of one spinner frame;
-- frames drawn while idle, and CPU used while a turn animates the spinner.
+- frames drawn while idle, and CPU used while a turn animates the spinner;
+- a frame, and one delta's handling, while the answer streams (UXR-03): after
+  1,000 and after 100,000 characters of paragraphs, one unbroken line and one
+  code block. Neither may grow with the answer.
 
 Example::
 
@@ -132,6 +135,55 @@ def _spinner(samples: int) -> dict[str, float]:
         workspace.stop()
 
 
+def _answer_text(shape: str, chars: int) -> list[str]:
+    """*chars* characters of an answer as 60-character deltas, in the given *shape*."""
+    unit = {
+        "paragraphs": "A sentence of the answer, with some words in it.\n\n",
+        "one_line": "word " * 12,
+        "code_block": "value = compute(argument, other)  # a line of code\n",
+    }[shape]
+    text = ("```python\n" if shape == "code_block" else "") + (unit * (chars // len(unit) + 1))
+    text = text[:chars]
+    return [text[index : index + 60] for index in range(0, len(text), 60)]
+
+
+def _streaming(shape: str, chars: int) -> dict[str, float]:
+    """A frame and one delta's handling after *chars* characters of a streaming answer."""
+    from agenthicc.tui.workspace.streaming import AnswerStream
+
+    state, workspace, _output = _workspace()
+    workspace.start()
+    try:
+        conv = state.conversation
+        conv.begin_turn("agent", "turn-1")
+        now = [1_000.0]
+
+        def clock() -> float:
+            return now[0]
+
+        stream = AnswerStream(conv, "turn-1", clock=clock)
+        push = _Timer()
+        for delta in _answer_text(shape, chars):
+            now[0] += 1.0  # past the throttle: every delta publishes
+            with push:
+                stream.push(delta)
+        frame = _Timer()
+        for _ in range(50):
+            workspace._markup_rows.clear()
+            with frame:
+                workspace._flush_redraw()
+        answer = conv.streaming_text()
+        return {
+            "frame_cpu_p50_ms": frame.summary()["cpu_p50_ms"],
+            "frame_cpu_p95_ms": frame.summary()["cpu_p95_ms"],
+            "push_cpu_p50_ms": push.summary()["cpu_p50_ms"],
+            "push_cpu_p95_ms": push.summary()["cpu_p95_ms"],
+            "tail_chars": float(len(answer.tail)) if answer is not None else 0.0,
+        }
+    finally:
+        workspace.stop()
+
+
 async def _loop(seconds: float, *, running: bool) -> dict[str, float]:
     """Run the workspace with the session's 10 Hz tick for *seconds*."""
     state, workspace, _output = _workspace()
@@ -167,6 +219,11 @@ def main() -> int:
         "keystroke_200_lines": _keystrokes(lines_200, args.samples),
         "frame_after_state_change": _state_change(args.samples),
         "spinner_frame": _spinner(args.samples),
+        "streaming_answer": {
+            f"{shape}_{chars}_chars": _streaming(shape, chars)
+            for shape in ("paragraphs", "one_line", "code_block")
+            for chars in (1_000, 100_000)
+        },
         "idle": asyncio.run(_loop(args.idle_seconds, running=False)),
         "animating": asyncio.run(_loop(args.idle_seconds, running=True)),
     }

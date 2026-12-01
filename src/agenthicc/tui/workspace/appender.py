@@ -21,7 +21,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Final
 
-from agenthicc.tui.conversation_store import ConversationEvent
+from agenthicc.tui.conversation_store import ConversationEvent, StreamCommit
 from agenthicc.tui.theme import glyphs, palette, style
 from agenthicc.tui.tool_summary import (
     ToolFamily,
@@ -360,8 +360,23 @@ _TOOL_KINDS: Final = frozenset({"tool_complete", "file_modified"})
 _MIN_DETAIL_CELLS: Final = 16
 #: Kinds whose renderer places its own blank line and pending turn header.
 _SELF_SPACED_KINDS: Final = _TOOL_KINDS | {"mention_chips", "turn_start", "compaction_status"}
+#: The presentation-only event for the finished blocks of an answer that is still
+#: being written (UXR-03). Like ``announcement`` it is never persisted.
+_STREAM_KIND: Final = "text_stream"
 #: Presentation-only kinds whose timestamp is "now", not the conversation's.
-_UNTIMED_KINDS: Final = frozenset({"announcement", "replay_separator"})
+_UNTIMED_KINDS: Final = frozenset({"announcement", "replay_separator", _STREAM_KIND})
+
+
+@dataclass(frozen=True, slots=True)
+class _Streamed:
+    """The part of an answer already printed while the model was writing it."""
+
+    turn_id: str
+    text: str
+    #: What the rest of the answer continues in (a code fence or table header).
+    carry: str
+
+
 #: The kinds a retry episode is made of, and the one that settles it (PRD-277).
 #: No other kind reaches the fold before one of these has, and the first of
 #: them loads :mod:`agenthicc.tui.retry_episode`: the first frame does not.
@@ -445,6 +460,10 @@ class ScrollBufferAppender:
         #: While held (the transcript view or the fullscreen pane owns the
         #: screen) events queue instead of printing (TUX-09).
         self._held = False
+        #: The answer being written, as far as it is printed (UXR-03); the
+        #: ``text`` event that ends it prints the rest.
+        self._streamed: _Streamed | None = None
+        self._unsub_stream: Callable[[], None] | None = None
         # ``/details`` lasts for the session that owns this appender.
         if fixed_detail is None:
             set_session_tool_detail(None)
@@ -453,6 +472,7 @@ class ScrollBufferAppender:
         conversation = self._state.conversation
         self._unsub = conversation.on_event(self._queue_event)
         self._unsub_retry = conversation.retry.subscribe(self._on_retry_changed)
+        self._unsub_stream = conversation.on_stream_commit(self._on_stream_commit)
 
     def unmount(self) -> None:
         # Shutdown can race the final cancellation/turn event.  Drain queued
@@ -466,6 +486,20 @@ class ScrollBufferAppender:
         if self._unsub_retry:
             self._unsub_retry()
             self._unsub_retry = None
+        if self._unsub_stream:
+            self._unsub_stream()
+            self._unsub_stream = None
+
+    def _on_stream_commit(self, commit: StreamCommit) -> None:
+        """Queue the finished blocks of the answer being written, in order with the events."""
+        payload: dict[str, object] = {
+            "turn_id": commit.turn_id,
+            "offset": commit.offset,
+            "text": commit.text,
+            "markdown": commit.markdown,
+            "carry": commit.carry,
+        }
+        self._queue_event(ConversationEvent(event_id="", kind=_STREAM_KIND, payload=payload))
 
     def _on_retry_changed(self) -> None:
         """The live retry line went: settle the episode, in order with the events.
@@ -654,6 +688,10 @@ class ScrollBufferAppender:
         if renderer is None:
             # Invisible kinds (tokens, cache diagnostics) never split a group.
             return
+        if ev.kind in ("turn_start", "turn_complete"):
+            # An answer whose ending never reached this appender (the pane held
+            # it) must not be taken for the next one's beginning.
+            self._streamed = None
         if ev.kind != "tool_complete":
             self._flush_exploration_group()
             # Close regular tool groups before any boundary event, so the
@@ -1200,22 +1238,83 @@ def _render_tool_complete_ev(self: ScrollBufferAppender, ev: ConversationEvent) 
         self._state.conversation.live_tool_overflow.set(self._group_hidden)
 
 
+def _print_answer(self: ScrollBufferAppender, source: str) -> None:
+    """Print Markdown *source* as the assistant's answer."""
+    from rich.markdown import Markdown
+
+    if self.links.enabled:
+        from agenthicc.tui.terminal.hyperlinks import autolink_urls
+
+        source = autolink_urls(source)
+    # Off: the address is spelled out after the words, not hidden behind a link.
+    self._print(Markdown(source, hyperlinks=self.links.enabled), end="")
+
+
+@register_renderer(_STREAM_KIND)
+def _render_text_stream(self: ScrollBufferAppender, ev: ConversationEvent) -> None:
+    """Finished blocks of an answer that is still being written (UXR-03), printed once.
+
+    The answer's character offset keys them: a block already printed is not
+    printed again, and the ``text`` event that ends the answer prints what is
+    left.
+    """
+    payload = ev.payload
+    turn_id = _text(payload, "turn_id")
+    offset = _nonnegative_int(payload, "offset")
+    text = _text(payload, "text")
+    before = self._streamed
+    if offset == 0 or before is None or before.turn_id != turn_id:
+        before = None  # the first block of an answer
+    elif offset < len(before.text):
+        return  # printed already
+    markdown = _text(payload, "markdown")
+    if not markdown.strip():
+        return
+    self._streamed = _Streamed(
+        turn_id, (before.text if before is not None else "") + text, _text(payload, "carry")
+    )
+    _print_answer(self, markdown)
+    self._blank()
+
+
 @register_renderer("text")
 def _render_text(self: ScrollBufferAppender, ev: ConversationEvent) -> None:
+    """The assistant's answer; the part not printed while it was written (UXR-03).
+
+    A log replayed, or a session with ``[ui] stream_text`` off, has nothing
+    printed already and prints it whole. An answer that was cut short (the
+    user interrupted it, or the provider failed) ends with a dim suffix.
+    """
     text = _text(ev.payload, "text")
+    streamed, self._streamed = self._streamed, None
+    carry = ""
+    if streamed is not None:
+        if text.startswith(streamed.text):
+            text, carry = text[len(streamed.text) :], streamed.carry
+        elif streamed.text.startswith(text):
+            text = ""  # the answer ended inside a block already printed
+        # Else this is not the answer that was streamed: print all of it.
+    suffix = _cut_short_suffix(ev.payload)
     if text.strip():
-        from rich.markdown import Markdown
+        _print_answer(self, carry + text)
+    elif not suffix:
+        return
+    if suffix:
+        from rich.style import Style
+        from rich.text import Text
 
-        if self.links.enabled:
-            from agenthicc.tui.terminal.hyperlinks import autolink_urls
+        self._print(Text(suffix, style=style("muted") + Style(dim=True)), highlight=False)
+    # Keep each LLM response visually separated from the next event.
+    # Markdown is printed with ``end=""`` so Rich controls its rendering;
+    # this explicit empty print adds the trailing blank line consistently.
+    self._blank()
 
-            text = autolink_urls(text)
-        # Off: the address is spelled out after the words, not hidden behind a link.
-        self._print(Markdown(text, hyperlinks=self.links.enabled), end="")
-        # Keep each LLM response visually separated from the next event.
-        # Markdown is printed with ``end=""`` so Rich controls its rendering;
-        # this explicit empty print adds the trailing blank line consistently.
-        self._blank()
+
+def _cut_short_suffix(payload: Mapping[str, object]) -> str:
+    """``(interrupted)`` or ``(incomplete)`` for an answer the model did not finish, else ``""``."""
+    if payload.get("interrupted") is not True:
+        return ""
+    return "(incomplete)" if payload.get("incomplete") is True else "(interrupted)"
 
 
 @register_renderer("thinking_step")

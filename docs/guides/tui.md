@@ -80,12 +80,14 @@ of the top rule, and one status line follows.
   empty prompt it sits on the first letter of the dimmed placeholder.
 - **The state segment** says what the agent is doing (TUX-10), in words, never
   as an internal tool name. While it works it turns agenthicc's flower
-  (`✿ ❀ ❁ ❃ …`); while the model is thinking a bold letter sweeps back and
-  forth across `Thinking`. The word comes from the tool's family:
+  (`✿ ❀ ❁ ❃ …`); while the model is thinking or writing, a bold letter
+  sweeps back and forth across `Thinking` or `Writing`. The word comes from
+  the tool's family:
 
   | The agent is… | The line reads |
   |---|---|
-  | streaming with no tool | `Thinking` |
+  | thinking, before the first text or while the model is reasoning | `Thinking` |
+  | writing the answer: its text arrived in the last 2 s ([UXR-03](#the-answer-as-it-is-written)) | `Writing` |
   | reading or listing | `Reading src/app.py`, `Listing src/` |
   | searching | `Searching "TODO" in docs/` |
   | running a command | `Running npm test` |
@@ -128,7 +130,7 @@ of the top rule, and one status line follows.
 
   | Priority | Segment | Shown when |
   |---|---|---|
-  | 1 | `● Idle`, a spinner with `Thinking` / `Running <tool>` and the elapsed time, or `◆ Waiting for you` | always |
+  | 1 | `● Idle`, a spinner with `Thinking` / `Writing` / `Running <tool>` and the elapsed time, or `◆ Waiting for you` | always |
   | 2 | `◆ N sessions need you ←` (AGX-10) | a background session needs you |
   | 3 | `ctx 42% ▰▰▱▱▱`, green below 60 %, amber below 85 %, red above | after the first response that reported usage |
   | 4 | the model, short (`opus-4.8`; the provider when it is not the default) | always |
@@ -379,6 +381,43 @@ scrollback rows alongside tool headings; only the worker previews below a pool
 heading are indented as child rows. A pool that does not fully succeed is
 labeled `Subagents Failed` and ends with one blank row before the next scrollback
 block.
+
+### The answer as it is written
+
+The model's text shows while it writes it, not when it has finished (UXR-03):
+
+- **Finished blocks go to the scrollback.** Everything up to the last blank line
+  outside a code fence is printed once, with the same renderer as the final
+  answer. A fenced code block, a `|` table and a list item are never cut in the
+  middle; a block of more than 40 rows prints its first 32 (the rest continues
+  as the same code block or table).
+- **The block in progress shows above the composer** as at most 8 plain rows;
+  `…` stands for earlier rows of the same block. It is replaced as it grows and
+  leaves when the message ends. At most 20 updates a second are drawn.
+- **The state says `Writing`** while text arrived in the last 2 s, and `Thinking`
+  before the first text and while the model reasons.
+- **The message ending prints the rest.** Each paragraph appears exactly once;
+  a transcript that is replayed or paged into `/history` has no streaming state
+  and prints the whole event, as before.
+- **A stopped answer keeps its text.** On `Esc` or `Ctrl+C` the finished blocks
+  stay and the block in progress is printed with a dim `(interrupted)`. When the
+  provider fails mid-answer the same happens with `(incomplete)`, and the error
+  notice follows. The log gets one `text` event with `"interrupted": true`
+  (and `"incomplete": true` for a failure) before the closing row, so the
+  replay, a resume and `/history` show the same text. A try that is retried
+  keeps its text the same way, and the retry's text follows it from its start.
+- **A screen reader** gets whole paragraphs only, each printed once, and no
+  block in progress; `reduced_motion` draws the block in progress but turns no
+  flower.
+
+```toml
+[ui]
+stream_text = true   # false: print the answer once, when the model has ended its message
+```
+
+`stream_text = false` is for a terminal that cannot afford the redraws. It
+applies to the whole session and gives the agent turn nothing to stream to, so
+an interrupted answer then leaves no text, as before this setting existed.
 
 ### Retries
 

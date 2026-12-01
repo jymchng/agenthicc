@@ -1,10 +1,28 @@
 ── compact ──
 I'll run the tests first.
 
+Then the lint, which I will cut s
+(interrupted)
+
+Half an answer when the provider fa
+(incomplete)
+
 
 ── normal ──
 I'll run the tests first.
 
+Then the lint, which I will cut s
+(interrupted)
+
+Half an answer when the provider fa
+(incomplete)
+
 
 ── verbose ──
 I'll run the tests first.
+
+Then the lint, which I will cut s
+(interrupted)
+
+Half an answer when the provider fa
+(incomplete)

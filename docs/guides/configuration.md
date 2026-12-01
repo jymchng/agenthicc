@@ -674,6 +674,12 @@ which looks like Claude Code's input panel, or `"box"`) and by `[ui.statusline] 
 part of the status line; a project file may set the command only once it is
 trusted (`agenthicc trust add <file>`). See
 [a user status line](tui.md#a-user-status-line).
+`stream_text` (UXR-03, default `true`) shows the assistant's answer as it is
+written: finished blocks print to the scrollback while the model is still
+writing, the block in progress shows above the status line, and the state
+says `Writing`. `false` prints the answer once, when the model ends its
+message, for a terminal that cannot afford the redraws; it applies to the
+whole session. See [the answer as it is written](tui.md#the-answer-as-it-is-written).
 `banner` (TUX-03) sets the start-up header: `"compact"` (the default: three
 lines, and the mascot only on the first run on a machine), `"full"` (the mascot
 and tagline every time) or `"off"` (nothing before the composer, except a failed
