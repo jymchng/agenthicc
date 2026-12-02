@@ -642,7 +642,8 @@ authoring_max_generation_attempts = 20
 authoring_max_phase_turns = 20
 auto_compact = true
 transport_max_retries = 10
-irrecoverable_error_max_retries = 5
+transport_retry_max_total_s = 600
+irrecoverable_error_max_retries = 1
 
 [security]
 # Use the real absolute project path, not the illustrative /workspace path.

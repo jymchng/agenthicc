@@ -188,7 +188,7 @@ CASES: dict[str, list[dict[str, object]]] = {
     # Presentation only: the retry events of one episode, folded (PRD-277).
     "retry_episode": [
         {"episode": _episode("recovered", attempts=3)},
-        {"episode": _episode("gave_up", attempts=2, provider="openai", trailing=4)},
+        {"episode": _episode("ended", attempts=2, provider="openai", trailing=4)},
         {"episode": _episode("cancelled", attempts=1)},
         {"episode": _episode("open", attempts=2, trailing=1)},
     ],

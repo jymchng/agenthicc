@@ -1310,6 +1310,21 @@ class ComposerFrame:
         return _hint_row(tuple(found), cols, reader, current_theme(), tail)
 
 
+def retry_stop_hint(app: AppState) -> str:
+    """``Esc stops``: the key that ends a retrying turn, for the live retry line (UXR-06).
+
+    The key comes from the keymap and what it does from the same table as the hint row
+    (:func:`agenthicc.tui.actions.interrupt_hint`), so the two never disagree: in a plain
+    turn Esc stops it (a retrying turn has nothing to pause), and in a workflow run it
+    pauses the run.
+    """
+    hint = app.keymap().hint("composer.interrupt")
+    label = interrupt_hint("composer.interrupt", _interrupt_context(app))
+    if hint is None or label is None:
+        return ""
+    return f"{hint.keys} {'stops' if label == 'stop' else label}"
+
+
 def _interrupt_context(app: AppState) -> InterruptContext:
     """What Esc and Ctrl+C would interrupt: a workflow run, subagents, or a plain turn."""
     conv = app.conversation

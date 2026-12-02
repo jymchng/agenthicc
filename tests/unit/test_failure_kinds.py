@@ -283,7 +283,7 @@ def test_the_copy_is_agenthicc_text_with_values_substituted(tmp_path: object) ->
     assert missing.action.commands == ("/model",)
 
     rejected = failure_copy(FailureKind.REJECTED_CREDENTIALS, provider="anthropic", profile="work")
-    assert rejected.message == "anthropic rejected the API key (profile work)."
+    assert rejected.message == ("anthropic rejected the API key (ANTHROPIC_API_KEY, profile work).")
 
     limited = failure_copy(
         FailureKind.RATE_LIMITED,

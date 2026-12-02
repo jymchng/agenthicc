@@ -256,6 +256,8 @@ class _WorkerReport:
             attempt=notice.attempt,
             max_retries=notice.max_retries,
             quick_retries=notice.quick_retries,
+            host=notice.host,
+            network=notice.network,
         )
 
     def observe_event(self, event: ConversationEvent) -> None:

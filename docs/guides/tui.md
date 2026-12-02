@@ -433,62 +433,79 @@ While the episode runs, one row sits under the transcript, above the composer,
 and updates in place. The transcript does not grow:
 
 ```text
-⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s
-⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · 4 quick retries · next try in 16s
-◜ Rate limited by openai (HTTP 429) · attempt 7 of 10 · trying now
+⟳ Server error from anthropic (HTTP 500) · attempt 3 of 10 · next try in 4s · gives up in 8m · Esc stops
+⟳ Cannot connect to 127.0.0.1:9 (connection refused) · attempt 5 of 10 · next try in 14s · gives up in 8m · Esc stops
+⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 (4 retries) · next try in 16s · gives up in 6m · Esc stops
+◜ Rate limited by openai (HTTP 429) · attempt 7 of 10 · trying now · gives up in 6m · Esc stops
 ```
 
 - The wait counts down once a second. While the request is out, a ring turns
   in place of the `⟳` mark and the row says `trying now`, until the provider's
   reply begins to arrive. Both use the clock the live block already has; there
   is no new timer.
-- `attempt 7 of 10` is the transport loop's retry and its limit
-  (`[execution] transport_max_retries`). `quick retries` counts the
-  provider-step retries inside the current attempt.
-- The heading is the failure's kind: `Rate limited by …` (HTTP 429),
-  `… is overloaded` (5xx), `… did not answer in time` (a timeout),
-  `Network issue reaching …` (a connection error, and only that),
-  `Request rejected by …` (a request the provider refused) and
-  `Request to … failed` when only the provider-step loop has retried, which
-  does not say why.
-- A narrow terminal drops fields in this order: the provider's name, the HTTP
-  status, the quick retries, the attempt. The wait stays.
+- `attempt 7 of 10` is the try that failed and the transport loop's limit
+  (`[execution] transport_max_retries`; the first try is attempt 1). The
+  provider-step retries inside that try are counted with it, `(4 quick
+  retries)`; `quick` is dropped when the wait is longer than 10 s.
+- The line says how long the retries go on. With the default
+  `[execution] transport_retry_max_total_s = 600` it reads `gives up in 8m`,
+  counted from the episode's first failure (a ten-minute ceiling), and with
+  `0` it reads `no time limit`. The time spent working before the first failure
+  never counts, and a turn that recovers and fails again starts a new episode.
+- `Esc stops` names the key that ends the retries. In a workflow run Esc pauses
+  the run instead, and the line says so (`Esc pause run`), as the hint row does.
+  A `/model` typed during the wait is queued behind the turn and does not
+  change the next try: press Esc, then `/model`.
+- The heading is the failure's kind, provider-step retries included:
+  `Rate limited by …` (HTTP 429), `Server error from …` (HTTP 500 and the other
+  5xx) or `… is overloaded` (503, 529), `… did not answer in time` (a timeout),
+  `Cannot connect to host:port (connection refused | host not found | TLS
+  handshake failed | network unreachable)` and `Lost connection to host:port
+  (connection reset | connection closed)` (a network failure), `Request
+  rejected by …` (a request the provider refused) and `Request to … failed`
+  only for a failure agenthicc could not classify. The host is the request's
+  `host[:port]` (or the configured base URL's), never its user information,
+  path or query. A 429's `retry-after` header sets the wait when it is longer
+  than the backoff, and the wait is then exactly the provider's number.
+- A narrow terminal drops fields in this order: the key, the provider's name,
+  the HTTP status (and the network reason), the quick retries, the time limit,
+  the attempt. The wait stays.
 - With `reduced_motion` or `screen_reader` there is no ring, no countdown and
   no quick-retry count: the row ends in the time the attempt's request was
   scheduled for (`next try at 10:21:13 AM`), so it changes only when the
-  attempt does, and nothing is written to the terminal in between. Before the
-  first transport retry it reads `Request to openai failed · retrying`. A
-  screen reader hears each attempt once (`Rate limited by openai. Attempt 7 of
-  10.`).
+  attempt does, and nothing is written to the terminal in between. The time
+  limit is the time of day too (`gives up at 10:31:00 AM`). Before the first
+  transport retry it reads `retrying`. A screen reader hears each attempt once
+  (`Rate limited by openai. Attempt 7 of 10. Gives up at 10:31:00 AM.`).
 - The status line's state segment reads `Retrying` for as long as the row shows.
 - With the ASCII glyph set the mark is `~`.
 
-When the episode ends it leaves one row:
+When the episode ends without failing the turn it leaves one row:
 
 ```text
  ⟳ Rate limited by openai · recovered after 3 retries (2m 41s)
- ⟳ Rate limited by openai · gave up after 10 attempts (17m 15s, 121 requests)
  ⟳ Rate limited by openai · stopped by you after 4 retries
 ```
 
 | The episode… | The row says | Then |
 |---|---|---|
 | recovered: the provider answered | `recovered after N retries (time)` | the reply |
-| gave up: the turn failed | `gave up after N attempts (time, R requests)` | the [failure block](#turn-failures), which states the same count |
+| gave up: the turn failed | no row | the [failure block](#turn-failures), the one failure notice, which states `gave up after N attempts over time (R requests)` |
 | was stopped: Esc or Ctrl+C | `stopped by you after N retries` | `✾ Interrupted after …` |
 | has no outcome in the log (the session ended) | `ended after N retries` | |
 
 `R requests` is the first request and one more for every retry of either loop,
 counted from the events. One retry that worked in under five seconds leaves no
 row. The time of a recovery runs from the first failure to the retry that
-worked.
+worked. One failure is one notice: an episode that gave up leaves no row of its
+own, so the count is never printed twice.
 
 The per-attempt detail is one step away. `/details verbose` prints each attempt
 under the row, and in the [transcript view](#the-transcript-view) the episode
 is one item that Enter expands:
 
 ```text
- ⟳ Rate limited by openai · gave up after 2 attempts (1m 58s, 11 requests)
+ ⟳ Rate limited by openai · stopped by you after 2 retries
   └ 5:04:43 AM  attempt 1 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate limit reached
   └ 5:05:23 AM  attempt 2 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate limit reached
   └ last try · 4 quick retries
@@ -517,8 +534,12 @@ a resumed session whose log ends in the middle of an episode shows `ended
 after N retries` when the next message is sent; a session that closes while
 one is running prints where it stood (`attempt k of n`).
 
-The events are unchanged. `network_retry`, `provider_recovery_retry` and the
-provider-step `system` text are written to the session log one per retry, and
+The events keep their shape; a retry event now also records why the request
+failed, in optional fields (`cause`, `host`, `network`, and `status_code` on the
+provider-step `system` event), which a log written by an older release lacks and
+a reader that does not know them ignores. `network_retry`,
+`provider_recovery_retry` and the provider-step `system` text are written to the
+session log one per retry, and
 the kernel still receives `TransportRetryScheduled` and
 `ProviderRecoveryRetryScheduled`. Folding happens when a transcript is drawn, so
 a log written by an older release folds the same way; such a log does not name
@@ -711,7 +732,7 @@ prefixes, tested against the installed SDKs.
 | `kind` | Message (example) | Action |
 |---|---|---|
 | `missing_credentials` | No API key for anthropic. | Set ANTHROPIC_API_KEY, or run /model to switch provider. |
-| `rejected_credentials` | anthropic rejected the API key (profile work). | Check the key, or run /model to switch provider. |
+| `rejected_credentials` | anthropic rejected the API key (ANTHROPIC_API_KEY, profile work). | Set a valid key, or run /model to use another provider. |
 | `rate_limited` | Rate limited by anthropic. | Wait 40 s, then send the message again. |
 | `overloaded` | anthropic is overloaded. | Send the message again to retry. |
 | `context_too_long` | The conversation is longer than opus-4.8's context. | Run /compact, then send the message again. |
@@ -758,8 +779,19 @@ transcript:
 A failure that was retried first says so in its message, whatever its kind:
 `Rate limited by openai; gave up after 10 attempts over 17m 15s (121
 requests).` The attempts and requests are those of the
-[retry episode](#retries) the failure ended, counted from its events, so the
-block and the episode's row agree. The action is unchanged.
+[retry episode](#retries) the failure ended, counted from its events. The episode
+leaves no row of its own: the failure block is the one notice. The action is
+unchanged.
+
+A rejected key (HTTP 401 or 403) names the key and the profile, so the block says
+what to fix: the environment variable it was read from (`ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, a profile's `api_key_env`), or `configured key` when the
+key is set in the configuration, and `profile default` when no profile is active.
+Only the name is shown, never the value. A request the provider refuses with a
+4xx other than 429 is retried at most `[execution] irrecoverable_error_max_retries`
+times (default `1`), because a rejected credential does not fix itself while the
+turn waits: the second request is the only one that can succeed, after a token
+refresh.
 
 ### Diagnostics log
 

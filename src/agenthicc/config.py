@@ -1243,7 +1243,9 @@ class ExecutionSettings:
     #     multiplier with the turn-level retry.
     transport_max_retries: int = 10
     transport_retry_base_delay_s: float = 1.0
-    transport_retry_max_total_s: float = 0.0  # wall-clock ceiling; 0 = no cap
+    # Wall-clock ceiling of one retry episode, from its first failure to the provider
+    # answering again: ten minutes (UXR-06); 0 = no cap.
+    transport_retry_max_total_s: float = 600.0
     llm_sdk_max_retries: int = 2
     # LLM provider selection
     profile: str = ""
@@ -1270,7 +1272,7 @@ class ExecutionSettings:
     # compatibility. Provider-originated permanent/client errors (for example
     # an unsupported model) receive this separate bounded recovery budget
     # before the workflow owner checkpoints the same run and phase (PRD-198).
-    irrecoverable_error_max_retries: int = 5
+    irrecoverable_error_max_retries: int = 1
     # Appended after the original fields to preserve positional construction
     # compatibility.  Top-level reasoning effort (PRD-267): a ladder value or
     # ``custom:<string>``; empty sends no ``reasoning_effort``.  It never applies
@@ -2859,11 +2861,11 @@ def _dict_to_config(data: dict[str, object]) -> AgenthiccConfig:
         file_cache=_as_bool(ex.get("file_cache"), True),
         transport_max_retries=_as_int(ex.get("transport_max_retries"), 10),
         transport_retry_base_delay_s=_as_float(ex.get("transport_retry_base_delay_s"), 1.0),
-        transport_retry_max_total_s=_as_float(ex.get("transport_retry_max_total_s"), 0.0),
+        transport_retry_max_total_s=_as_float(ex.get("transport_retry_max_total_s"), 600.0),
         llm_sdk_max_retries=_as_int(ex.get("llm_sdk_max_retries"), 2),
         irrecoverable_error_max_retries=_as_retry_count(
             ex.get("irrecoverable_error_max_retries"),
-            5,
+            1,
             path="execution.irrecoverable_error_max_retries",
         ),
         effort=_as_str(ex.get("effort"), ""),

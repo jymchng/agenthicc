@@ -58,8 +58,11 @@ def _retry(conversation: ConversationStore, attempt: int, delay: float = 72.0) -
     )
 
 
-def _step_retry(conversation: ConversationStore, number: int) -> None:
-    conversation.begin_step_retry(4.0, provider="openai")
+def _step_retry(conversation: ConversationStore, number: int, attempt: int) -> None:
+    """A quick retry inside the try that follows transport retry *attempt* (so try attempt + 1)."""
+    conversation.begin_step_retry(
+        4.0, attempt=attempt + 1, max_retries=10, cause=RetryCause.UNKNOWN, provider="openai"
+    )
     conversation.append_event("system", {"text": step_retry_text(number, 10)})
 
 
@@ -100,19 +103,20 @@ async def test_an_episode_is_one_line_that_updates_and_then_one_row(sessions: Pa
         for attempt in range(1, 8):
             _retry(conversation, attempt)
             for number in (1, 2):
-                _step_retry(conversation, number)
+                _step_retry(conversation, number, attempt)
             await _drawn(workspace)
             rows = _retry_rows(terminal)
             assert len(rows) == 1, rows
             seen.append(rows[0].strip())
             text = terminal.text()
             assert "Provider step failed" not in text and "Network issue" not in text
+        # The rig is narrow: the stop hint is the first part the line gives up.
         assert seen[0] == (
-            "⟳ Rate limited by openai (HTTP 429) · attempt 1 of 10 · 2 quick retries "
-            "· next try in 4s"
+            "⟳ Rate limited by openai (HTTP 429) · attempt 2 of 10 (2 quick retries) "
+            "· next try in 4s · no time limit"
         )
-        assert [row.split(" · ")[1] for row in seen] == [
-            f"attempt {attempt} of 10" for attempt in range(1, 8)
+        assert [row.split(" · ")[1].split(" (")[0] for row in seen] == [
+            f"attempt {attempt + 1} of 10" for attempt in range(1, 8)
         ]
         # Nothing was added above the live block: only its one row is new.
         live = [row for row in terminal.screen() if row.strip()]
@@ -143,14 +147,20 @@ async def test_the_countdown_moves_the_one_line_and_nothing_else(sessions: Path)
         conversation.begin_turn("assistant (gpt)", "t1")
         _retry(conversation, 7, delay=72.0)
         await _drawn(workspace)
-        assert _retry_rows(terminal)[0].endswith("attempt 7 of 10 · next try in 1m 12s")
+        assert _retry_rows(terminal)[0].endswith(
+            "attempt 7 of 10 · next try in 1m 12s · no time limit · Esc stops"
+        )
         _pass(conversation, 61.0)
         await _drawn(workspace)
-        assert _retry_rows(terminal)[0].endswith("attempt 7 of 10 · next try in 11s")
+        assert _retry_rows(terminal)[0].endswith(
+            "attempt 7 of 10 · next try in 11s · no time limit · Esc stops"
+        )
         _pass(conversation, 30.0)
         await _drawn(workspace)
         rows = _retry_rows(terminal)
-        assert len(rows) == 1 and rows[0].endswith("attempt 7 of 10 · trying now")
+        assert len(rows) == 1 and rows[0].endswith(
+            "attempt 7 of 10 · trying now · no time limit · Esc stops"
+        )
         assert not rows[0].lstrip().startswith("⟳")  # the ring turns while the request is out
     finally:
         workspace.stop()
@@ -172,7 +182,7 @@ async def test_with_reduced_motion_nothing_is_written_between_attempts(sessions:
         written = len(terminal.raw)
         for step in range(1, 4):
             _pass(conversation, 20.0)
-            _step_retry(conversation, step)
+            _step_retry(conversation, step, 0)
             await _drawn(workspace)
         _pass(conversation, 60.0)
         await _drawn(workspace)

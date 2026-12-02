@@ -115,7 +115,8 @@ code needing provider-specific branches.
 profile = "modal_kimi"
 max_output_tokens = 32768
 transport_max_retries = 10
-irrecoverable_error_max_retries = 5
+irrecoverable_error_max_retries = 1
+transport_retry_max_total_s = 600
 llm_sdk_max_retries = 2
 
 [providers.modal_kimi]
@@ -272,9 +273,9 @@ checkpoint. The phase attempt and turn limits are set separately under
 | `file_cache` | true | Enable freshness-validated workspace file cache |
 | `transport_max_retries` | 10 | Transient provider-stream retry count; preserves the latest committed/current conversation prefix |
 | `transport_retry_base_delay_s` | 1.0 | Exponential transport-retry base delay; provider `retry_after` hints are honored |
-| `transport_retry_max_total_s` | 0 | Optional provider-step retry wall-clock ceiling |
+| `transport_retry_max_total_s` | 600 | Wall-clock ceiling of one retry episode, counted from its first failure; the live retry line says `gives up in 8m`. `0` removes the ceiling (the line then says `no time limit`) |
 | `llm_sdk_max_retries` | 2 | Provider SDK retry count |
-| `irrecoverable_error_max_retries` | 5 | Bounded retries for provider-originated permanent 4xx errors before resumable checkpointing |
+| `irrecoverable_error_max_retries` | 1 | Bounded retries for provider-originated permanent 4xx errors (a rejected key is one) before resumable checkpointing |
 
 The live usable context budget is derived from the resolved model window and
 reservations; it is not a second independent `session_memory_max_tokens`

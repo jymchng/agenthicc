@@ -213,7 +213,9 @@ async def test_a_rejected_key_names_the_provider() -> None:
     error = anthropic.AuthenticationError("sk-ant-x", response=response, body=response.json())
     payload = await _fail_turn(error)
     assert payload["kind"] == "rejected_credentials"
-    assert payload["message"] == "anthropic rejected the API key."
+    assert payload["message"] == (
+        "anthropic rejected the API key (ANTHROPIC_API_KEY, profile default)."
+    )
     assert payload["http_status"] == 401
     assert "sk-ant-x" not in json.dumps(payload)
 

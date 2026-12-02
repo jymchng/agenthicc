@@ -96,6 +96,8 @@ def plain_text(kind: str, payload: Mapping[str, object]) -> str:
                         status_code=status
                         if isinstance(status, int) and not isinstance(status, bool)
                         else None,
+                        host=_field(payload, "host"),
+                        network=_field(payload, "network"),
                     ),
                     reason,
                     provider_message(_field(payload, "detail"), reason),
