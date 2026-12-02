@@ -1,20 +1,20 @@
 ── compact ──
  ⟳ Rate limited · recovered after 3 retries (2m 38s)
 
- ⟳ Rate limited by openai · gave up after 2 attempts (1m 58s, 11 requests)
+ ⟳ Rate limited by openai · ended after 2 retries
 
  ⟳ Rate limited · stopped by you after 1 retry
 
- ⟳ Rate limited · attempt 2 of 5 · 1 quick retry
+ ⟳ Rate limited · attempt 2 of 5 (1 quick retry)
 
 ── normal ──
  ⟳ Rate limited · recovered after 3 retries (2m 38s)
 
- ⟳ Rate limited by openai · gave up after 2 attempts (1m 58s, 11 requests)
+ ⟳ Rate limited by openai · ended after 2 retries
 
  ⟳ Rate limited · stopped by you after 1 retry
 
- ⟳ Rate limited · attempt 2 of 5 · 1 quick retry
+ ⟳ Rate limited · attempt 2 of 5 (1 quick retry)
 
 ── verbose ──
  ⟳ Rate limited · recovered after 3 retries (2m 38s)
@@ -23,7 +23,7 @@
   └ 5:06:03 AM  attempt 3 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate l…
   └ provider said: You've exceeded your current quota, please check your plan.
 
- ⟳ Rate limited by openai · gave up after 2 attempts (1m 58s, 11 requests)
+ ⟳ Rate limited by openai · ended after 2 retries
   └ 5:04:43 AM  attempt 1 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate l…
   └ 5:05:23 AM  attempt 2 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate l…
   └ last try · 4 quick retries
@@ -33,7 +33,7 @@
   └ 5:04:43 AM  attempt 1 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate l…
   └ provider said: You've exceeded your current quota, please check your plan.
 
- ⟳ Rate limited · attempt 2 of 5 · 1 quick retry
+ ⟳ Rate limited · attempt 2 of 5 (1 quick retry)
   └ 5:04:43 AM  attempt 1 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate l…
   └ 5:05:23 AM  attempt 2 of 5 · HTTP 429 · wait 38s · 2 quick retries · Rate l…
   └ last try · 1 quick retry

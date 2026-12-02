@@ -33,8 +33,8 @@ While a provider request is retried, one row says so and updates in place: the
 transcript does not grow (PRD-277). The wait counts down, and a ring turns while
 the request is out::
 
-    ⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s
-    ◜ Rate limited by openai (HTTP 429) · attempt 7 of 10 · trying now
+    ⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s · gives up in 8m · Esc stops
+    ◜ Rate limited by openai (HTTP 429) · attempt 7 of 10 · trying now · gives up in 8m · Esc stops
 """
 
 from __future__ import annotations
@@ -113,12 +113,13 @@ def handoff_row(state: AppState) -> str:
 
 
 def retry_row(state: AppState, notice: RetryNotice, cols: int) -> str:
-    """``⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s``.
+    """``⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s · gives up in 8m · Esc stops``.
 
     The one line of a retry episode. While the wait runs the mark is still and
     the seconds count down; while the request is out a ring turns on the frame
-    clock. A narrower terminal drops the provider's name first, then the HTTP
-    status, the quick retries and the attempt; the wait stays. ``reduced_motion``
+    clock. A narrower terminal drops the key, the provider's name, the HTTP
+    status, the quick retries, the time limit and the attempt, in that order; the
+    wait stays (:func:`agenthicc.tui.retry_episode.live_forms`). ``reduced_motion``
     and the screen reader show neither a ring nor a countdown: the wait is the
     time of the next try, so the line changes only when the attempt does.
     """
@@ -126,8 +127,9 @@ def retry_row(state: AppState, notice: RetryNotice, cols: int) -> str:
     from rich.markup import escape
 
     from agenthicc.tui.preferences import ui_settings
-    from agenthicc.tui.retry_episode import live_forms
+    from agenthicc.tui.retry_episode import live_forms, retry_wait
     from agenthicc.tui.theme import glyphs, palette
+    from agenthicc.tui.workspace.components import retry_stop_hint
 
     p, g = palette(), glyphs()
     ui = ui_settings(state)
@@ -137,13 +139,18 @@ def retry_row(state: AppState, notice: RetryNotice, cols: int) -> str:
     else:
         mark = g.retry
     room = max(1, cols - cell_len(mark) - 1)
-    forms = live_forms(notice, sep=g.sep, ticking=animated)
+    forms = live_forms(notice, sep=g.sep, ticking=animated, stop_hint=retry_stop_hint(state))
     text = next((form for form in forms if cell_len(form) <= room), forms[-1])
     if cell_len(text) > room:
         keep = max(0, room - cell_len(g.ellipsis))
         text = text[:keep].rstrip() + g.ellipsis if keep else ""
-    head, separator, wait = text.rpartition(f" {g.sep} ")
-    body = f"{escape(head)}[{p.muted}]{escape(separator + wait)}[/]" if head else escape(wait)
+    # What is being retried reads at full strength; the wait, the time limit and the key are muted.
+    at = text.find(retry_wait(notice, ticking=animated))
+    if at > 0:
+        head = text[:at].rstrip().removesuffix(g.sep).rstrip()
+        body = f"{escape(head)}[{p.muted}]{escape(text[len(head) :])}[/]"
+    else:
+        body = escape(text)
     return f"[bold {p.warning}]{escape(mark)}[/] {body}"
 
 

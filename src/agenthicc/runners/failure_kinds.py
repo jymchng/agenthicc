@@ -19,13 +19,17 @@ import re
 import socket
 import ssl
 import sys
-from collections.abc import Mapping
+import errno
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, cast
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
+    from lauren_ai._transport import CompletionChunk
+
     from agenthicc.providers.chatgpt.errors import ChatGPTPlanError
 
 __all__ = [
@@ -34,7 +38,11 @@ __all__ = [
     "FailureAction",
     "FailureCopy",
     "FailureKind",
+    "FailureProbe",
     "MESSAGE_PREFIXES",
+    "NETWORK_CONNECT_REASONS",
+    "RequestFailure",
+    "base_url_host",
     "classify_turn_failure",
     "exception_chain",
     "failure_copy",
@@ -42,10 +50,12 @@ __all__ = [
     "failure_payload",
     "failure_reason",
     "is_transient_provider_error",
+    "network_reason",
     "plan_error",
     "plan_failure_detail",
     "reported_failure",
     "protocol_failure_package",
+    "request_failure",
     "status_failure_kind",
 ]
 
@@ -182,12 +192,20 @@ _TYPE_NAMES: Mapping[str, FailureKind] = {
 }
 
 
-def _attribute(value: object, name: str) -> object:
+def optional_attribute(value: object, name: str) -> object:
     """Read optional SDK metadata (``status_code``, ``body``) without a dynamic call."""
     try:
         return object.__getattribute__(value, name)
-    except AttributeError:
+    except (AttributeError, RuntimeError):
+        # httpx's ``RequestError.request`` is a property that raises ``RuntimeError`` when the
+        # exception was raised without a request: that is "not set", as for any other SDK.
         return None
+
+
+def _group_members(item: object) -> Sequence[object]:
+    """The exceptions an ``ExceptionGroup`` (or any object that names its ``exceptions``) holds."""
+    members = optional_attribute(item, "exceptions")
+    return members if isinstance(members, (tuple, list)) else ()
 
 
 def exception_chain(exc: BaseException) -> tuple[BaseException, ...]:
@@ -208,14 +226,14 @@ def exception_chain(exc: BaseException) -> tuple[BaseException, ...]:
             continue
         seen.add(id(item))
         found.append(item)
-        pending.extend((item.__cause__, item.__context__, _attribute(item, "cause")))
+        pending.extend((item.__cause__, item.__context__, optional_attribute(item, "cause")))
     return tuple(found)
 
 
 def _status(exc: BaseException) -> int | None:
     for code in (
-        _attribute(exc, "status_code"),
-        _attribute(_attribute(exc, "response"), "status_code"),
+        optional_attribute(exc, "status_code"),
+        optional_attribute(optional_attribute(exc, "response"), "status_code"),
     ):
         if isinstance(code, int) and not isinstance(code, bool) and code > 0:
             return code
@@ -224,7 +242,7 @@ def _status(exc: BaseException) -> int | None:
 
 def _body_error(exc: BaseException) -> Mapping[str, object]:
     """The structured provider error object (``body["error"]`` or ``body``)."""
-    body = _attribute(exc, "body")
+    body = optional_attribute(exc, "body")
     if isinstance(body, Mapping):
         inner = body.get("error")
         if isinstance(inner, Mapping):
@@ -235,7 +253,7 @@ def _body_error(exc: BaseException) -> Mapping[str, object]:
 
 def _identifiers(exc: BaseException) -> tuple[str, ...]:
     """Provider error ``type`` and ``code`` values, lower-cased."""
-    values: list[object] = [_attribute(exc, "type"), _attribute(exc, "code")]
+    values: list[object] = [optional_attribute(exc, "type"), optional_attribute(exc, "code")]
     error = _body_error(exc)
     values += [error.get("type"), error.get("code")]
     return tuple(value.casefold() for value in values if isinstance(value, str) and value)
@@ -333,7 +351,7 @@ _PLAN_TYPE_NAMES = frozenset({"ChatGPTAuthError", "ResponsesStreamError"})
 def plan_error(exc: BaseException, provider: str = "") -> ChatGPTPlanError | None:
     """The ChatGPT plan reading of *exc*, or ``None`` for any other provider's failure."""
     if provider != "chatgpt" and not any(
-        _attribute(item, "provider") == "openai_responses"
+        optional_attribute(item, "provider") == "openai_responses"
         or any(cls.__name__ in _PLAN_TYPE_NAMES for cls in type(item).__mro__)
         for item in exception_chain(exc)
     ):
@@ -432,19 +450,201 @@ def protocol_failure_package(exc: BaseException) -> str:
     return ""
 
 
-_HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_HOST = re.compile(r"^[A-Za-z0-9.:-]{1,253}$")
+
+
+def _host_label(host: object, port: object) -> str:
+    """``host`` or ``host:port`` (``[::1]:9`` for IPv6), or ``""`` when *host* is not a host name.
+
+    The one place a host is shaped for display: it takes the two parts of a URL and never the
+    whole of it, so user information, a path and a query cannot reach the screen (UXR-06 FR-7).
+    """
+    if not isinstance(host, str) or not _HOST.match(host):
+        return ""
+    name = f"[{host}]" if ":" in host else host
+    if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65_536:
+        return f"{name}:{port}"
+    return name
 
 
 def failure_host(exc: BaseException) -> str:
-    """The provider host of a failed request (``api.anthropic.com``), or ``""``.
+    """The provider host of a failed request (``api.anthropic.com``, ``127.0.0.1:9``), or ``""``.
 
-    Read from the request object the SDK attached, never from message text.
+    Read from the request object the SDK attached, never from message text. The port is shown
+    only when it is not the scheme's default.
     """
     for item in exception_chain(exc):
-        host = _attribute(_attribute(_attribute(item, "request"), "url"), "host")
-        if isinstance(host, str) and _HOST.match(host):
-            return host
+        url = optional_attribute(optional_attribute(item, "request"), "url")
+        label = _host_label(optional_attribute(url, "host"), optional_attribute(url, "port"))
+        if label:
+            return label
     return ""
+
+
+def base_url_host(base_url: str) -> str:
+    """The ``host[:port]`` of a configured base URL, or ``""``.
+
+    For a request that failed before the SDK attached one. Only the host and the port are read
+    from the URL: ``http://user:secret@host:9/v1`` is ``host:9``.
+    """
+    text = base_url.strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text if "//" in text else f"//{text}")
+        return _host_label(parts.hostname, parts.port)
+    except ValueError:
+        return ""
+
+
+#: What a failure to reach the provider says it was, in agenthicc's own words. The vocabulary is
+#: fixed: it is chosen from the exception *types* of the chain, never from message text.
+NETWORK_CONNECT_REASONS: frozenset[str] = frozenset(
+    {"connection refused", "host not found", "TLS handshake failed", "network unreachable"}
+)
+_UNREACHABLE_ERRNOS = frozenset({errno.ENETUNREACH, errno.EHOSTUNREACH})
+_RESET_NAMES = frozenset({"RemoteProtocolError", "RemoteDisconnected", "IncompleteRead"})
+
+
+def network_reason(exc: BaseException) -> str:
+    """Why a request did not reach the provider, or lost it: one fixed phrase, or ``""``.
+
+    ``connection refused``, ``host not found``, ``TLS handshake failed`` and ``network
+    unreachable`` mean the connection was never made (:data:`NETWORK_CONNECT_REASONS`);
+    ``connection reset`` and ``connection closed`` mean it broke. An exception group (what
+    anyio raises when every address of a host was tried) is searched member by member.
+    """
+    pending: list[object] = [exc]
+    seen: set[int] = set()
+    while pending and len(seen) < 16:
+        item = pending.pop(0)
+        if not isinstance(item, BaseException) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        found = _network_phrase(item)
+        if found:
+            return found
+        pending.extend(
+            (
+                item.__cause__,
+                item.__context__,
+                optional_attribute(item, "cause"),
+                *_group_members(item),
+            )
+        )
+    return ""
+
+
+def _network_phrase(item: BaseException) -> str:
+    if isinstance(item, ssl.SSLError):
+        return "TLS handshake failed"
+    if isinstance(item, socket.gaierror):
+        return "host not found"
+    if isinstance(item, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(item, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return "connection reset"
+    if isinstance(item, OSError) and item.errno in _UNREACHABLE_ERRNOS:
+        return "network unreachable"
+    if any(cls.__name__ in _RESET_NAMES for cls in type(item).__mro__):
+        return "connection closed"
+    return ""
+
+
+@dataclass(frozen=True, slots=True)
+class RequestFailure:
+    """Why one provider request failed, as the retry line says it (UXR-06).
+
+    Identifiers and agenthicc's own phrases only: no provider text, header or URL.
+    """
+
+    kind: FailureKind
+    #: The failing HTTP status (400 and above), or ``None``.
+    status_code: int | None = None
+    #: ``host[:port]`` the request went to, or ``""``.
+    host: str = ""
+    #: :func:`network_reason` of a ``NETWORK`` failure, else ``""``.
+    network: str = ""
+
+
+def request_failure(exc: BaseException, provider: str = "", base_url: str = "") -> RequestFailure:
+    """The :class:`RequestFailure` of *exc*, raised by a request to *provider*.
+
+    *base_url* is the configured endpoint, the host's fallback when the exception carries no
+    request. It is reduced to its host and port by :func:`base_url_host`.
+    """
+    kind = classify_turn_failure(exc, provider)
+    status = next(
+        (
+            code
+            for item in exception_chain(exc)
+            if (code := _status(item)) is not None and code >= 400
+        ),
+        None,
+    )
+    return RequestFailure(
+        kind=kind,
+        status_code=status,
+        host=failure_host(exc) or base_url_host(base_url),
+        network=network_reason(exc) if kind is FailureKind.NETWORK else "",
+    )
+
+
+class _Completer(Protocol):
+    """The one transport method the probe calls."""
+
+    async def complete(self, messages: Sequence[object], **kwargs: object) -> object: ...
+
+
+class FailureProbe:
+    """A transport wrapper that remembers why the last provider request failed (UXR-06).
+
+    lauren-ai's provider-step loop retries a failed request itself and reports only the name of
+    the exception type, so the retry line would say nothing about the cause. The probe sits
+    between the runner and the transport, sees the exception as it passes, and keeps its
+    :class:`RequestFailure` for the retry line. It forwards every request, chunk and exception
+    untouched, and every attribute of the wrapped transport.
+    """
+
+    def __init__(self, inner: object, *, provider: str, base_url: str = "") -> None:
+        # Transports are duck-typed by lauren-ai; only ``complete`` is called here.
+        self._inner = cast(_Completer, inner)
+        self._provider = provider
+        self._base_url = base_url
+        #: The failure of the most recent request that failed, or ``None``.
+        self.last: RequestFailure | None = None
+
+    async def complete(self, messages: Sequence[object], **kwargs: object) -> object:
+        try:
+            result = await self._inner.complete(messages, **kwargs)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            raise
+        except BaseException as exc:
+            self._note(exc)
+            raise
+        if kwargs.get("stream") is not True:
+            return result
+        return self._watched(cast("AsyncIterator[CompletionChunk]", result))
+
+    def __getattr__(self, name: str) -> object:
+        from agenthicc.subagents.fork import delegate_attribute
+
+        return delegate_attribute(self._inner, name)
+
+    async def _watched(
+        self, stream: AsyncIterator[CompletionChunk]
+    ) -> AsyncIterator[CompletionChunk]:
+        try:
+            async for chunk in stream:
+                yield chunk
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            raise
+        except BaseException as exc:
+            self._note(exc)
+            raise
+
+    def _note(self, exc: BaseException) -> None:
+        self.last = request_failure(exc, self._provider, self._base_url)
 
 
 def _display_path(path: Path) -> str:
@@ -472,8 +672,12 @@ def failure_copy(
     log_path: Path | None = None,
     detail: str = "",
     raised_at: str = "",
+    key_source: str = "",
 ) -> FailureCopy:
     """The message and action for *kind*, with every value substituted.
+
+    *key_source* names where a rejected key comes from (``ANTHROPIC_API_KEY``, or
+    ``configured key``); empty, the provider's own variable is named (UXR-06).
 
     *raised_at* is where an unexpected failure was raised (``module.py:LINE in function``).
 
@@ -495,6 +699,7 @@ def failure_copy(
         log_path=log_path,
         detail=detail,
         raised_at=raised_at,
+        key_source=key_source,
     )
     if not gave_up or kind is FailureKind.CANCELLED:
         return copy
@@ -514,6 +719,7 @@ def _copy_for(
     log_path: Path | None,
     detail: str,
     raised_at: str,
+    key_source: str,
 ) -> FailureCopy:
     from agenthicc.config import PROVIDER_API_KEY_ENVVAR
 
@@ -536,11 +742,13 @@ def _copy_for(
         )
         return FailureCopy(kind, f"No API key for {name}.", FailureAction(hint, ("/model",)))
     if kind is FailureKind.REJECTED_CREDENTIALS:
-        suffix = f" (profile {profile})" if profile and profile != "default" else ""
+        # Which key, and under which profile, so the person knows what to fix (UXR-06 FR-4).
+        source = key_source or PROVIDER_API_KEY_ENVVAR.get(provider, "")
+        where = ", ".join(part for part in (source, f"profile {profile or 'default'}") if part)
         return FailureCopy(
             kind,
-            f"{name} rejected the API key{suffix}.",
-            FailureAction("Check the key, or run /model to switch provider.", ("/model",)),
+            f"{name} rejected the API key ({where}).",
+            FailureAction("Set a valid key, or run /model to use another provider.", ("/model",)),
         )
     if kind in _PLAN_KINDS:
         return _plan_copy(kind, detail)
@@ -710,7 +918,7 @@ def failure_payload(
 def reported_failure(exc: BaseException) -> dict[str, object] | None:
     """The failure payload a turn attached to *exc* or one of its causes."""
     for item in exception_chain(exc):
-        value = _attribute(item, FAILURE_ATTRIBUTE)
+        value = optional_attribute(item, FAILURE_ATTRIBUTE)
         if isinstance(value, dict) and isinstance(value.get("kind"), str):
             return {str(key): field for key, field in value.items()}
     return None

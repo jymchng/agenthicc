@@ -1771,8 +1771,10 @@ def _render_retry_episode(self: ScrollBufferAppender, ev: ConversationEvent) -> 
     """The one row a retry episode leaves, however many retries it took (PRD-277)::
 
      ⟳ Rate limited by openai · recovered after 3 retries (2m 41s)
-     ⟳ Rate limited by openai · gave up after 10 attempts (17m 15s, 121 requests)
      ⟳ Rate limited by openai · stopped by you after 4 retries
+
+    An episode that failed the turn leaves no row: the failure block is the one notice and
+    carries the counts (UXR-06).
 
     The event is presentation only: :class:`agenthicc.tui.retry_episode.RetryFolder`
     builds it from the durable retry events, which print nothing themselves.

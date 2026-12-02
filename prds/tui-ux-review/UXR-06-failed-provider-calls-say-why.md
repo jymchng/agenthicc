@@ -1,7 +1,7 @@
 ---
 title: "UXR-06: A failed provider call says why, how long it will keep trying, and stops when trying cannot help"
-status: Proposed
-version: 1.0.0
+status: Implemented
+version: 1.1.0
 date: 2026-11-30
 scope: "what the operator sees while a provider request is failing and after it has failed for good: the live retry line, the retry budget and its wall-clock bound, the treatment of rejected credentials, and the one failure notice"
 related_prds: [UXR-01, UXR-02, PRD-277, TUX-08, PRD-274, PRD-267]
@@ -212,9 +212,13 @@ unchanged.
 
 ## 11. Decisions for the owner
 
-1. A ten-minute default wall-clock cap on retries (today none). Recommended: yes.
-2. One retry for rejected credentials (today five). Recommended: one, because a
-   token refresh is the only recoverable case.
+Both decided by the owner (2026-12-02), as recommended:
+
+1. **Decided: yes.** A ten-minute default wall-clock cap on retries
+   (`transport_retry_max_total_s = 600`; `0` still means no cap).
+2. **Decided: one retry.** Rejected credentials get one retry
+   (`irrecoverable_error_max_retries = 1`), because a token refresh is the only
+   recoverable case.
 
 ## 12. Traceability
 
@@ -222,3 +226,64 @@ PRD-277 (live retry line: this adds cause and bound), TUX-08 (failure kinds:
 this routes them into the live line), PRD-274 (workflow attempt exhaustion, the
 sibling case for phases). Neither PRD names the cause in the quick-retry line or
 folds the summary row into the failure notice.
+
+## 13. Implementation record
+
+Implemented 2026-12-02. Where the code audit contradicted the text above, the
+audit was followed; the deviations come first.
+
+### Deviations from the text above
+
+1. **The episode clock is the failure's, not the turn's.** The ten-minute cap is
+   counted by `RetryWindow` from the episode's first failure (either loop) and
+   closes when the provider answers, so a long answer before a later failure
+   never uses it up. lauren-ai's own `transport_retry_max_total_s` is per step;
+   the provider-step loop is now given only the time the episode has left.
+2. **`attempt N of M` is the try that is running.** Provider-step retries after
+   transport retry *k* belong to attempt *k + 1*, and the first request's quick
+   retries are attempt 1. Quick retries are shown as `(K quick retries)` on the
+   same line, not `K quick retries inside attempt N`.
+3. **FR-1 reaches the quick retries through a probe, not the signal.** lauren-ai's
+   step-retry signals carry only the exception type name, so `FailureProbe` wraps
+   the transport and records the last request failure (status, host, network
+   reason); `retry_heading` still names `Request to X failed` for a failure
+   agenthicc could not classify, not only for `internal`.
+4. **FR-5 is stricter than the text.** An episode that gave up leaves no row at all
+   (`worth_a_row` is false), so the failure block is the only notice, and it
+   states `gave up after N attempts over T (R requests)`. Recovered, ended and
+   stopped-by-you episodes keep their row.
+5. **FR-6.** The hint row was not changed; the live line itself says `Esc stops`
+   (`Esc pause run` in a workflow run), and it is the first field a narrow
+   terminal drops.
+6. **New optional event fields.** Retry events also record `cause`, `host`,
+   `network` (and `status_code` on the provider-step `system` event). A log
+   written earlier lacks them and replays as before.
+7. **Defaults.** Both section 11 decisions are in `config.py`. This is a breaking
+   change for anyone who relied on retries that never stopped: set
+   `transport_retry_max_total_s = 0`.
+
+### LEAD items 1.5 to 1.7
+
+- **1.5 (confirmed by test, not by a live run).** The outer loop read
+  `retry_after` from the exception only. It now also reads the response's
+  `Retry-After` header along the exception chain, and when the provider's number
+  is at least the back-off the wait is exactly that number (no jitter), so
+  `next try in 3s` shows the provider's `3`.
+  `tests/unit/test_retry_causes_uxr06.py` covers it.
+- **1.6 (read in code; wording not implemented).** A stream that drops after
+  partial text keeps the text as an `assistant_partial` record and the next
+  request restarts the step (`_record_partial_fragment`, UXR-03's streaming
+  tests). The text `retrying from the last complete step` is not shown: no
+  signal separates a request that failed before its first byte from one that
+  failed in the stream, and the line says no more than it knows.
+- **1.7 (confirmed in code).** `/model` typed during a retry wait is queued
+  behind the turn; the next try uses the old model. The user guide now says so:
+  press Esc, then `/model`.
+
+### Tests
+
+`tests/unit/test_retry_causes_uxr06.py` (every cause, the bound, degradation,
+redaction, the probe, the window, the defaults) and
+`tests/integration/test_retry_uxr06.py` (acceptance 1 to 6 through lauren-ai's
+real Anthropic transport and a scripted loopback provider,
+`tests/scripted_provider.py`).

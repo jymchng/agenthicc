@@ -33,6 +33,7 @@ from agenthicc.tui.retry_episode import (
     RETRY_EPISODE_KIND,
     RetryCause,
     RetryEpisode,
+    RetryFolder,
     fold_retry_events,
     gave_up_phrase,
     step_retry_text,
@@ -86,6 +87,17 @@ def _reported_session() -> list[tuple[str, dict[str, object]]]:
     ]
 
 
+def _recovered_session() -> list[tuple[str, dict[str, object]]]:
+    """The reported session, but the provider answered after the tenth attempt."""
+    return [
+        ("user_message", {"text": "summarise the design"}),
+        ("turn_start", {"turn_id": "t1", "agent": "default", "model": "gpt"}),
+        *_retries(10),
+        ("text", {"text": "Here is the summary."}),
+        ("turn_complete", {"elapsed_s": 1035.0, "tools": 0}),
+    ]
+
+
 def _source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -135,13 +147,13 @@ def test_the_log_index_makes_one_item_of_the_whole_episode(tmp_path: Path) -> No
 def test_the_view_shows_the_reported_episode_as_one_row_and_the_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC 1 and AC 3 in the transcript view."""
+    """UXR-06 acceptance 4 in the transcript view: the failure is the only notice."""
     source = _source(tmp_path, monkeypatch, _reported_session())
     view = TranscriptView(source, KEYMAP)
     text = "\n".join(_screen(view))
     assert source.count() == 5
-    assert text.count("Rate limited by openai · gave up after 10 attempts") == 1
-    assert "111 requests" in text
+    assert "gave up after 10 attempts" not in text
+    assert not source.can_expand(2) and source.rows(2, 110, False) == []
     assert "Rate limited by openai; retried 10 times." in text
     assert "Provider step failed" not in text
     assert "Network issue" not in text
@@ -151,8 +163,8 @@ def test_the_view_shows_the_reported_episode_as_one_row_and_the_failure(
 def test_enter_on_the_episode_lists_every_attempt_and_enter_again_folds_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC 6: expanding the summary row lists every attempt."""
-    source = _source(tmp_path, monkeypatch, _reported_session())
+    """AC 6: expanding the summary row of a recovered episode lists every attempt."""
+    source = _source(tmp_path, monkeypatch, _recovered_session())
     view = TranscriptView(source, KEYMAP)
     view.render(110, 40)
     assert source.can_expand(2)
@@ -170,9 +182,9 @@ def test_enter_on_the_episode_lists_every_attempt_and_enter_again_folds_it(
 def test_copy_and_search_read_the_episode_not_its_events(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = _source(tmp_path, monkeypatch, _reported_session())
+    source = _source(tmp_path, monkeypatch, _recovered_session())
     copied = source.plain_text(2)
-    assert copied.splitlines()[0].startswith("Rate limited by openai · gave up after 10 attempts")
+    assert copied.splitlines()[0].startswith("Rate limited · recovered after 10 retries")
     assert len(copied.splitlines()) == 11 and copied.count(" of 10 · HTTP 429") == 10
     # One retry line reads as what failed, for search.
     assert plain_text("network_retry", _network(1)) == (
@@ -181,7 +193,7 @@ def test_copy_and_search_read_the_episode_not_its_events(
     whole = _network(1, detail="You've exceeded your current quota.")
     assert plain_text("network_retry", whole).endswith("\nYou've exceeded your current quota.")
     # Search finds the episode by what its row says, and not by its folded events.
-    for query, hits in (("Rate limited", [2, 3]), ("attempt 7 of 10", [2]), ("step failed", [])):
+    for query, hits in (("Rate limited", [2]), ("attempt 7 of 10", [2]), ("step failed", [])):
         job = source.start_search(query)
         deadline = time.monotonic() + 10
         while not job.done:
@@ -231,8 +243,9 @@ def test_a_running_episode_is_followed_and_its_row_changes_when_it_ends(
     assert view.tick() is True
     ended = "\n".join(_screen(view))
     assert source.count() == 4
-    assert "Rate limited by openai · gave up after 3 attempts" in ended
-    assert "attempt 3 of 10" not in ended
+    # The failure is the notice: the episode it ended leaves no row of its own.
+    assert "gave up" not in ended and "attempt 3 of 10" not in ended
+    assert "Rate limited by openai" in ended
 
 
 def test_the_fullscreen_pane_leaves_a_running_episode_to_the_live_line(
@@ -340,16 +353,13 @@ def _journal(tmp_path: Path, events: list[tuple[str, dict[str, object]]]) -> Pat
     return write_session(tmp_path, "background", events)
 
 
-def test_the_hub_transcript_shows_the_episode_as_one_line(tmp_path: Path) -> None:
+def test_the_hub_transcript_shows_a_failed_episode_as_the_failure_alone(tmp_path: Path) -> None:
     lines = read_transcript(_journal(tmp_path, _reported_session()), tail_bytes=1 << 20)
-    assert [(line.role, line.status) for line in lines] == [
-        ("you", ""),
-        ("system", "⟳"),
-        ("error", "✗"),
-    ]
-    assert lines[1].text.startswith("Rate limited by openai · gave up after 10 attempts (")
-    assert lines[1].text.endswith("111 requests)")
+    assert [(line.role, line.status) for line in lines] == [("you", ""), ("error", "✗")]
     assert not any("Provider step failed" in line.text for line in lines)
+    recovered = read_transcript(_journal(tmp_path, _recovered_session()), tail_bytes=1 << 20)
+    rows = [line for line in recovered if line.status == "⟳"]
+    assert len(rows) == 1 and rows[0].text.startswith("Rate limited · recovered after 10 retries (")
 
 
 def test_a_running_sessions_last_line_is_where_its_episode_stands(tmp_path: Path) -> None:
@@ -360,7 +370,7 @@ def test_a_running_sessions_last_line_is_where_its_episode_stands(tmp_path: Path
     ]
     lines = read_transcript(_journal(tmp_path, running), tail_bytes=1 << 20)
     assert lines[-1].role == "system" and lines[-1].status == "⟳"
-    assert lines[-1].text == "Rate limited · attempt 7 of 10 · 1 quick retry"
+    assert lines[-1].text == "Rate limited · attempt 7 of 10 (1 quick retry)"
 
 
 def test_the_peek_shows_the_episode_when_it_is_the_newest_thing(tmp_path: Path) -> None:
@@ -406,8 +416,10 @@ def test_the_background_workers_activity_is_the_running_retry(tmp_path: Path) ->
     conversation.begin_retry(
         2, 5, 30.0, cause=RetryCause.RATE_LIMITED, provider="openai", status_code=429
     )
-    conversation.begin_step_retry(1.0)
-    assert report.activity == ("Rate limited by openai (HTTP 429) · attempt 2 of 5 · 1 quick retry")
+    conversation.begin_step_retry(
+        1.0, attempt=2, max_retries=5, cause=RetryCause.UNKNOWN, provider="openai"
+    )
+    assert report.activity == ("Rate limited by openai (HTTP 429) · attempt 2 of 5 (1 quick retry)")
     # A completed attempt keeps the report line, never the retry.
     assert report.line == "Reading the scheduler."
     conversation.end_retry()
@@ -474,6 +486,8 @@ async def test_a_transport_retry_records_the_same_event_and_starts_the_live_line
                 "reason": "Rate limit reached",
                 "detail": "rate limited",
                 "status_code": 429,
+                # UXR-06: the failure's own cause is recorded with it.
+                "cause": "rate_limited",
             },
         )
     ]
@@ -695,9 +709,14 @@ async def test_a_turn_that_gives_up_states_the_attempts_and_requests_of_its_even
     kinds = [event.kind for event in events]
     assert kinds.count("network_retry") == 3
     error = next(event for event in events if event.kind == "error")
-    folded = [event for event in fold_retry_events(events) if event.kind == RETRY_EPISODE_KIND]
-    assert len(folded) == 1
-    episode = _episode_of(folded[0])
+    # The episode that ended in the failure leaves no row: the failure says its count.
+    assert not [event for event in fold_retry_events(events) if event.kind == RETRY_EPISODE_KIND]
+    folder = RetryFolder()
+    for event in events[: events.index(error)]:
+        folder.feed(event)
+    pending = folder.pending("gave_up", ended_at=error.timestamp)
+    assert pending is not None
+    episode = pending
     assert (len(episode.attempts), episode.requests, episode.outcome) == (3, 4, "gave_up")
     # The failure block and the summary row are counted from the same events.
     assert error.payload["message"] == f"Rate limited by openai; {gave_up_phrase(episode)}."
@@ -768,9 +787,7 @@ async def test_a_failure_after_an_answer_counts_its_own_episode_in_the_row_and_t
     assert message.startswith("Rate limited by openai; gave up after 2 attempts over ")
     assert message.endswith("(3 requests).")
     rows = [row.rstrip() for row in console.export_text().splitlines() if row.strip()]
-    episodes = [row for row in rows if row.startswith(" ⟳ ")]
-    # The first episode recovered at once and leaves no row; the second is the failure's.
-    assert len(episodes) == 1
-    assert episodes[0].startswith(" ⟳ Rate limited by openai · gave up after 2 attempts (")
-    assert episodes[0].endswith(", 3 requests)")
-    assert rows[rows.index(episodes[0]) + 1] == f" ✗ {message}"
+    # The first episode recovered at once and leaves no row; the second ended in the failure,
+    # which is the one notice of it.
+    assert not [row for row in rows if row.startswith(" ⟳ ")]
+    assert f" ✗ {message}" in rows

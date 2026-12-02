@@ -329,6 +329,14 @@ class RetryNotice:
     #: The wall-clock time the attempt's request was scheduled for; ``0.0``
     #: while only provider-step retries ran. A provider-step retry leaves it.
     next_try_at: float
+    #: ``host[:port]`` the failed request went to, and why it never reached it (UXR-06).
+    host: str = ""
+    network: str = ""
+    #: The wait the last retry was scheduled with, in seconds: a long one is no quick retry.
+    delay_s: float = 0.0
+    #: The wall-clock time the retries stop, ``[execution] transport_retry_max_total_s``
+    #: after the episode's first failure; ``0.0`` is no time limit (UXR-06).
+    gives_up_at: float = 0.0
 
 
 # ── Store ─────────────────────────────────────────────────────────────────────
@@ -826,6 +834,9 @@ class ConversationStore:
         cause: RetryCause,
         provider: str = "",
         status_code: int | None = None,
+        host: str = "",
+        network: str = "",
+        gives_up_at: float = 0.0,
     ) -> None:
         """A transport retry was scheduled: start or update the live retry line (PRD-277)."""
         self._schedule_retry(
@@ -838,31 +849,64 @@ class ConversationStore:
                 quick_retries=0,
                 seconds_left=0,
                 next_try_at=time.time() + max(0.0, delay_s),
+                host=host,
+                network=network,
+                delay_s=max(0.0, delay_s),
+                gives_up_at=gives_up_at,
             ),
             delay_s,
         )
 
-    def begin_step_retry(self, delay_s: float, *, provider: str = "") -> None:
+    def begin_step_retry(
+        self,
+        delay_s: float,
+        *,
+        attempt: int,
+        max_retries: int,
+        cause: RetryCause,
+        provider: str = "",
+        status_code: int | None = None,
+        host: str = "",
+        network: str = "",
+        gives_up_at: float = 0.0,
+    ) -> None:
         """A provider-step retry was scheduled: count it on the live retry line.
 
-        The step loop says neither why the request failed nor which transport
-        attempt it belongs to, so a running episode keeps its cause and attempt.
+        It is a retry inside try number *attempt*, so the line takes that number and the
+        failure's own cause (UXR-06). When the step loop could not say why the request failed
+        (*cause* is ``UNKNOWN``), a running episode keeps the cause it had.
         """
+        from agenthicc.tui.retry_episode import RetryCause
+
         current = self.retry()
         if current is None:
-            from agenthicc.tui.retry_episode import RetryCause
-
             current = RetryNotice(
-                cause=RetryCause.UNKNOWN,
+                cause=cause,
                 provider=provider,
-                status_code=None,
-                attempt=0,
-                max_retries=0,
+                status_code=status_code,
+                attempt=attempt,
+                max_retries=max_retries,
                 quick_retries=0,
                 seconds_left=0,
                 next_try_at=0.0,
             )
-        self._schedule_retry(replace(current, quick_retries=current.quick_retries + 1), delay_s)
+        known = cause is not RetryCause.UNKNOWN
+        self._schedule_retry(
+            replace(
+                current,
+                cause=cause if known else current.cause,
+                provider=provider or current.provider,
+                status_code=status_code if known else current.status_code,
+                host=host if known else current.host,
+                network=network if known else current.network,
+                attempt=attempt,
+                max_retries=max_retries,
+                quick_retries=current.quick_retries + 1,
+                delay_s=max(0.0, delay_s),
+                gives_up_at=gives_up_at,
+            ),
+            delay_s,
+        )
 
     def end_retry(self) -> None:
         """The provider answered, or the turn ended: take the live retry line down."""

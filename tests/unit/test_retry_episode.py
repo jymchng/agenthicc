@@ -114,11 +114,29 @@ def _reported_episode() -> list[ConversationEvent]:
     return events
 
 
+def _recovered_episode() -> list[ConversationEvent]:
+    """The reported episode, ending in the reply instead of the failure."""
+    return [
+        *_reported_episode()[:-1],
+        ConversationEvent("t", "text", {"text": "Here it is."}, _T0 + 1_800),
+    ]
+
+
 def _episode(events: list[ConversationEvent]) -> RetryEpisode:
     found = [event for event in fold_retry_events(events) if event.kind == RETRY_EPISODE_KIND]
     assert len(found) == 1
     episode = found[0].payload["episode"]
     assert isinstance(episode, RetryEpisode)
+    return episode
+
+
+def _gave_up_episode(events: list[ConversationEvent]) -> RetryEpisode:
+    """The episode a failure ends: it leaves no row, so it is read as the failure reads it."""
+    folder = RetryFolder()
+    for event in events[:-1]:
+        assert folder.feed(event) == ()
+    episode = folder.pending("gave_up", ended_at=events[-1].timestamp)
+    assert episode is not None
     return episode
 
 
@@ -252,19 +270,16 @@ def test_the_reported_episode_folds_to_one_episode_whose_counts_match_the_events
     events = _reported_episode()
     transport = [event for event in events if event.kind == "network_retry"]
     steps = [event for event in events if event.kind == "system"]
-    episode = _episode(events)
+    episode = _gave_up_episode(events)
     assert episode.outcome == "gave_up"
+    # One failure, one notice (UXR-06): the episode that failed the turn leaves no row.
+    assert not [e for e in fold_retry_events(events) if e.kind == RETRY_EPISODE_KIND]
     assert len(episode.attempts) == len(transport) == 10
     assert episode.quick_retries == len(steps) == 110
     # The first request, and one more for every retry of either loop.
     assert episode.requests == 1 + len(transport) + len(steps) == 121
     assert episode.cause is RetryCause.RATE_LIMITED
-    assert episode.provider == "openai"
     assert episode.elapsed_s == pytest.approx(events[-1].timestamp - events[0].timestamp)
-    assert summary_text(episode) == (
-        f"Rate limited by openai · gave up after 10 attempts "
-        f"({compact_duration(episode.elapsed_s)}, 121 requests)"
-    )
     assert gave_up_phrase(episode) == (
         f"gave up after 10 attempts over {compact_duration(episode.elapsed_s)} (121 requests)"
     )
@@ -311,7 +326,7 @@ def test_one_instant_retry_that_worked_leaves_no_row() -> None:
     assert [event.kind for event in fold_retry_events(slow)] == [RETRY_EPISODE_KIND, "text"]
     # A single retry that did not work is never dropped.
     failed = [_transport(1, _T0, delay=1.0), ConversationEvent("e", "error", {}, _T0 + 2)]
-    assert [event.kind for event in fold_retry_events(failed)] == [RETRY_EPISODE_KIND, "error"]
+    assert [event.kind for event in fold_retry_events(failed)] == ["error"]
 
 
 def test_events_that_say_nothing_pass_through_and_leave_the_episode_open() -> None:
@@ -345,7 +360,7 @@ def test_an_episode_the_log_moved_past_or_never_closed_is_still_shown() -> None:
     running = [_transport(7, _T0), _step(1, _T0 + 1), _step(2, _T0 + 3)]
     episode = _episode(running)
     assert episode.outcome == "open"
-    assert summary_text(episode) == "Rate limited · attempt 7 of 10 · 2 quick retries"
+    assert summary_text(episode) == "Rate limited · attempt 7 of 10 (2 quick retries)"
 
 
 def test_two_episodes_of_one_turn_fold_separately() -> None:
@@ -361,9 +376,9 @@ def test_two_episodes_of_one_turn_fold_separately() -> None:
         for event in fold_retry_events(events)
         if event.kind == RETRY_EPISODE_KIND
     ]
+    # The one that ended in the failure leaves no row of its own.
     assert [(e.outcome, len(e.attempts)) for e in episodes if isinstance(e, RetryEpisode)] == [
         ("recovered", 2),
-        ("gave_up", 1),
     ]
 
 
@@ -396,7 +411,7 @@ def test_a_message_is_shown_whole_or_not_at_all() -> None:
 
 
 def test_expanding_an_episode_lists_every_attempt_with_time_status_and_wait() -> None:
-    episode = _episode(_reported_episode())
+    episode = _episode(_recovered_episode())
     lines = attempt_lines(episode)
     attempts = [line for line in lines if "attempt " in line]
     assert len(attempts) == 10
@@ -417,7 +432,7 @@ def test_a_whole_provider_message_closes_the_list_once() -> None:
         _transport(2, _T0 + 7, delay=0.4, detail=message),
         ConversationEvent("e", "error", {}, _T0 + 20),
     ]
-    lines = attempt_lines(_episode(events))
+    lines = attempt_lines(_gave_up_episode(events))
     assert lines[1].endswith("attempt 2 of 10 · HTTP 429 · wait 0.4s · Rate limit reached")
     assert lines[-1] == f"provider said: {message}"
     assert sum("provider said" in line for line in lines) == 1
@@ -433,13 +448,12 @@ def test_no_renderer_prints_a_row_for_one_retry() -> None:
 
 
 def test_a_replay_of_the_reported_episode_is_one_row_and_the_failure_block() -> None:
-    """AC 1: the stored events of the report, replayed, are one row plus the failure."""
+    """AC 1 (UXR-06 acceptance 4): the stored events of the report, replayed, are the failure only."""
     appender, console, _state = _appender()
     appender.replay(_reported_episode())
     appender.flush()
     rows = [row for row in _printed(console) if row]
     assert rows == [
-        " ⟳ Rate limited by openai · gave up after 10 attempts (29m 23s, 121 requests)",
         " ✗ Rate limited by openai; retried 10 times.",
         "   Wait a moment, then send the message again.",
     ]
@@ -468,10 +482,10 @@ def test_the_verbose_level_lists_the_attempts_under_the_row() -> None:
     """AC 6 in the scrollback: ``/details verbose`` expands the row."""
     appender, console, _state = _appender(width=120)
     set_session_tool_detail("verbose")
-    appender.replay(_reported_episode())
+    appender.replay(_recovered_episode())
     appender.flush()
     rows = _printed(console)
-    assert rows[0].startswith(" ⟳ Rate limited by openai · gave up after 10 attempts")
+    assert rows[0].startswith(" ⟳ Rate limited · recovered after 10 retries")
     children = [row for row in rows if row.startswith("  └ ")]
     assert len(children) == 11
     assert "attempt 1 of 10 · HTTP 429 · wait 1m 16s · 10 quick retries" in children[0]
@@ -556,9 +570,10 @@ def test_a_failed_live_turn_closes_the_episode_with_its_error_not_the_settle_sig
     )
     conv.close_turn()
     rows = [row for row in _printed(console) if row]
-    assert rows[0].startswith(" ⟳ openai is overloaded · gave up after 1 attempt (")
-    assert rows[1] == " ✗ openai is overloaded."
-    assert not any("recovered" in row for row in rows)
+    # One failure, one notice: the episode that ended in it leaves no row of its own.
+    assert rows[0] == " ✗ openai is overloaded."
+    assert not any("recovered" in row or "gave up" in row for row in rows)
+    assert len([row for row in rows if "overloaded" in row]) == 1
     appender.unmount()
 
 
@@ -628,28 +643,30 @@ def test_a_replay_feeds_the_open_episodes_events_again_and_counts_them_once() ->
 def test_a_screen_reader_hears_the_row_as_a_note() -> None:
     appender, console, _state = _appender(ui=UISettings(screen_reader=True))
     appender.replay([_transport(1, _T0), _transport(2, _T0 + 9), _step(1, _T0 + 90)])
-    appender.print_events([ConversationEvent("e", "error", {"message": "Failed."}, _T0 + 99)])
+    appender.print_events(
+        [ConversationEvent("c", "turn_complete", {"interrupted": True}, _T0 + 99)]
+    )
     rows = [row for row in _printed(console) if row]
-    assert rows[0] == " Note: Rate limited · gave up after 2 attempts (1m 39s, 4 requests)"
+    assert rows[0] == " Note: Rate limited · stopped by you after 2 retries"
     assert "⟳" not in console.export_text()
 
 
 def test_the_ascii_glyph_set_marks_the_row_in_ascii() -> None:
     use_theme(BUILTIN_THEMES["dark"].with_glyphs(ASCII_GLYPHS))
     appender, console, _state = _appender()
-    appender.replay(_reported_episode())
+    appender.replay(_recovered_episode())
     appender.flush()
     text = console.export_text()
     assert text.isascii()
-    assert " ~ Rate limited by openai - gave up after 10 attempts" in text
+    assert " ~ Rate limited - recovered after 10 retries" in text
 
 
 def test_a_narrow_scrollback_cuts_the_row_and_never_wraps_it() -> None:
     appender, console, _state = _appender(width=40)
-    appender.replay(_reported_episode())
+    appender.replay(_recovered_episode())
     appender.flush()
     rows = _printed(console)
-    assert rows[0] == " ⟳ Rate limited by openai · gave up aft…"
+    assert rows[0] == " ⟳ Rate limited · recovered after 10 re…"
     assert len(rows[0]) <= 40 and rows[1] == ""
 
 
@@ -677,15 +694,17 @@ def _plain(markup: str) -> str:
 
 def test_the_live_line_reads_cause_attempt_and_countdown() -> None:
     state = AppState.create()
-    assert _plain(retry_row(state, _notice(), 100)) == (
-        "⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s"
+    assert _plain(retry_row(state, _notice(), 130)) == (
+        "⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · next try in 1m 12s "
+        "· no time limit · Esc stops"
     )
-    assert _plain(retry_row(state, _notice(quick_retries=4), 100)) == (
-        "⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 · 4 quick retries "
-        "· next try in 1m 12s"
+    assert _plain(retry_row(state, _notice(quick_retries=4), 130)) == (
+        "⟳ Rate limited by openai (HTTP 429) · attempt 7 of 10 (4 quick retries) "
+        "· next try in 1m 12s · no time limit · Esc stops"
     )
-    assert _plain(retry_row(state, _notice(cause=RetryCause.NETWORK, status_code=None), 100)) == (
-        "⟳ Network issue reaching openai · attempt 7 of 10 · next try in 1m 12s"
+    assert _plain(retry_row(state, _notice(cause=RetryCause.NETWORK, status_code=None), 130)) == (
+        "⟳ Network issue reaching openai · attempt 7 of 10 · next try in 1m 12s "
+        "· no time limit · Esc stops"
     )
 
 
@@ -695,8 +714,8 @@ def test_a_ring_turns_while_the_request_is_out() -> None:
     marks = []
     for frame in range(RING_FRAMES):
         state.conversation.frame.set(frame)
-        row = _plain(retry_row(state, out, 100))
-        assert row.endswith("· attempt 7 of 10 · trying now")
+        row = _plain(retry_row(state, out, 130))
+        assert row.endswith("· attempt 7 of 10 · trying now · no time limit · Esc stops")
         marks.append(row[0])
     assert len(set(marks)) > 1 and "⟳" not in marks
     # While the wait runs the mark is still: only the seconds move.
@@ -707,10 +726,12 @@ def test_a_ring_turns_while_the_request_is_out() -> None:
 def test_a_narrow_terminal_drops_the_provider_first_and_keeps_the_wait() -> None:
     forms = live_forms(_notice(quick_retries=4))
     assert forms == (
-        "Rate limited by openai (HTTP 429) · attempt 7 of 10 · 4 quick retries "
-        "· next try in 1m 12s",
-        "Rate limited (HTTP 429) · attempt 7 of 10 · 4 quick retries · next try in 1m 12s",
-        "Rate limited · attempt 7 of 10 · 4 quick retries · next try in 1m 12s",
+        "Rate limited by openai (HTTP 429) · attempt 7 of 10 (4 quick retries) "
+        "· next try in 1m 12s · no time limit",
+        "Rate limited (HTTP 429) · attempt 7 of 10 (4 quick retries) "
+        "· next try in 1m 12s · no time limit",
+        "Rate limited · attempt 7 of 10 (4 quick retries) · next try in 1m 12s · no time limit",
+        "Rate limited · attempt 7 of 10 · next try in 1m 12s · no time limit",
         "Rate limited · attempt 7 of 10 · next try in 1m 12s",
         "Rate limited · next try in 1m 12s",
         "next try in 1m 12s",
@@ -721,7 +742,7 @@ def test_a_narrow_terminal_drops_the_provider_first_and_keeps_the_wait() -> None
         row = _plain(retry_row(state, _notice(quick_retries=4), cols))
         assert len(row) <= cols and "\n" not in row
         if cols >= len("⟳ next try in 1m 12s"):
-            assert row.endswith("next try in 1m 12s"), (cols, row)
+            assert "next try in 1m 12s" in row, (cols, row)
     assert _plain(retry_row(state, _notice(quick_retries=4), 60)) == (
         "⟳ Rate limited · attempt 7 of 10 · next try in 1m 12s"
     )
@@ -745,14 +766,16 @@ def test_without_animation_the_line_changes_only_with_the_attempt() -> None:
         _plain(retry_row(state, replace(quick_only, quick_retries=n, seconds_left=n), 100))
         for n in range(1, 6)
     }
-    assert rows == {"⟳ Request to openai failed · retrying"}
+    assert rows == {"⟳ Request to openai failed · retrying · no time limit · Esc stops"}
 
 
 def test_the_ascii_glyph_set_keeps_the_live_line_ascii() -> None:
     use_theme(BUILTIN_THEMES["dark"].with_glyphs(ASCII_GLYPHS))
     state = AppState.create()
     row = _plain(retry_row(state, _notice(), 100))
-    assert row == "~ Rate limited by openai (HTTP 429) - attempt 7 of 10 - next try in 1m 12s"
+    assert row == (
+        "~ Rate limited by openai (HTTP 429) - attempt 7 of 10 - next try in 1m 12s - no time limit"
+    )
     # Every frame of the ASCII ring is drawn, the backslash included.
     marks = []
     for frame in (0, 5, 10, 15):
@@ -768,9 +791,11 @@ def test_the_live_region_holds_one_retry_row_however_many_attempts_there_were() 
     conv.begin_turn("agent", "t1")
     for attempt in range(1, 8):
         conv.begin_retry(attempt, 10, 72.0, cause=RetryCause.RATE_LIMITED, provider="openai")
-        conv.begin_step_retry(3.0)
+        conv.begin_step_retry(
+            3.0, attempt=attempt + 1, max_retries=10, cause=RetryCause.UNKNOWN, provider="openai"
+        )
         rows = [row for row in running_rows(state, 100) if row]
-        assert len(rows) == 1 and f"attempt {attempt} of 10" in _plain(rows[0])
+        assert len(rows) == 1 and f"attempt {attempt + 1} of 10" in _plain(rows[0])
     conv.end_retry()
     assert running_rows(state, 100) == []
 
@@ -825,13 +850,16 @@ def test_the_notice_counts_down_then_stays_until_the_provider_answers(
 def test_step_retries_are_counted_on_the_running_attempt_and_reset_by_the_next() -> None:
     conv = AppState.create().conversation
     conv.begin_turn("agent", "t1")
-    conv.begin_step_retry(1.0, provider="openai")
-    conv.begin_step_retry(2.0, provider="openai")
+    for delay in (1.0, 2.0):
+        conv.begin_step_retry(
+            delay, attempt=1, max_retries=10, cause=RetryCause.UNKNOWN, provider="openai"
+        )
     notice = conv.retry()
     assert notice is not None
+    # The step loop did not say why, so the cause is unknown; it is inside the first try.
     assert (notice.cause, notice.attempt, notice.quick_retries, notice.seconds_left) == (
         RetryCause.UNKNOWN,
-        0,
+        1,
         2,
         2,
     )
@@ -839,10 +867,13 @@ def test_step_retries_are_counted_on_the_running_attempt_and_reset_by_the_next()
     conv.begin_retry(1, 10, 5.0, cause=RetryCause.RATE_LIMITED, provider="openai")
     assert conv.retry() is not None and conv.retry().quick_retries == 0  # type: ignore[union-attr]
     scheduled_for = conv.retry().next_try_at  # type: ignore[union-attr]
-    conv.begin_step_retry(1.0)
+    conv.begin_step_retry(
+        1.0, attempt=2, max_retries=10, cause=RetryCause.UNKNOWN, provider="openai"
+    )
     again = conv.retry()
     assert again is not None
-    assert (again.cause, again.attempt, again.quick_retries) == (RetryCause.RATE_LIMITED, 1, 1)
+    # The next try is attempt 2; a retry that does not say why keeps the cause the episode had.
+    assert (again.cause, again.attempt, again.quick_retries) == (RetryCause.RATE_LIMITED, 2, 1)
     # The attempt's own time stands; only the countdown follows the quick retry.
     assert (again.next_try_at, again.seconds_left) == (scheduled_for, 1)
     conv.close_turn()
@@ -853,9 +884,11 @@ def test_step_retries_are_counted_on_the_running_attempt_and_reset_by_the_next()
 
 
 def test_a_screen_reader_hears_each_attempt_once() -> None:
-    assert retry_announcement(_notice()) == "Rate limited by openai. Attempt 7 of 10."
+    assert retry_announcement(_notice()) == (
+        "Rate limited by openai. Attempt 7 of 10. No time limit."
+    )
     assert retry_announcement(_notice(attempt=0, cause=RetryCause.UNKNOWN)) == (
-        "Request to openai failed. Retrying."
+        "Request to openai failed. Retrying. No time limit."
     )
     appender, console, state = _appender(ui=UISettings(screen_reader=True))
     conv = state.conversation
@@ -864,13 +897,15 @@ def test_a_screen_reader_hears_each_attempt_once() -> None:
     conv.begin_turn("agent", "t1")
     conv.begin_retry(1, 3, 30.0, cause=RetryCause.RATE_LIMITED, provider="openai")
     conv.tick()
-    conv.begin_step_retry(4.0)
+    conv.begin_step_retry(
+        4.0, attempt=2, max_retries=3, cause=RetryCause.UNKNOWN, provider="openai"
+    )
     conv.begin_retry(2, 3, 30.0, cause=RetryCause.RATE_LIMITED, provider="openai")
     appender.flush()
     spoken = [row for row in _printed(console) if "Rate limited" in row]
     assert spoken == [
-        "Rate limited by openai. Attempt 1 of 3.",
-        "Rate limited by openai. Attempt 2 of 3.",
+        "Rate limited by openai. Attempt 1 of 3. No time limit.",
+        "Rate limited by openai. Attempt 2 of 3. No time limit.",
     ]
     announcer.stop()
 

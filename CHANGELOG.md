@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (breaking) — a failed provider call says why, how long it keeps trying, and stops (UXR-06)
+
+- The live retry line names the failure's own cause (`Server error from anthropic (HTTP 500)`,
+  `Cannot connect to 127.0.0.1:9 (connection refused)`), the attempt out of its limit, and when
+  the retries stop (`gives up in 8m`, or `no time limit`). The host is shown without user
+  information, path or query. A rejected key names the variable it was read from and the profile.
+- A retry episode that fails the turn no longer prints its own summary row: the failure block is
+  the one notice and carries the counts. Episodes that recovered keep their row.
+- **Defaults changed.** `[execution] transport_retry_max_total_s` is now `600` (was `0`: retry
+  without a time limit), and `irrecoverable_error_max_retries` is now `1` (was `5`). Set
+  `transport_retry_max_total_s = 0` to keep retrying for as long as the attempts last.
+- A 429's `Retry-After` header now sets the wait when it is longer than the back-off.
+- Retry events record `cause`, `host` and `network` in optional fields; older logs replay unchanged.
+
 ### Reverted — `create_workflow` (owner decision, 2026-11-30)
 
 - The `src/agenthicc/workflows/create_workflow/` directory is reset to its state at commit

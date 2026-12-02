@@ -89,8 +89,10 @@ A named connection is a `ProviderProfile` (`src/agenthicc/config.py:723`):
     `timeout_s` governs the provider request; `turn_timeout_s` governs a turn
     (default `0.0`, meaning no turn deadline). Set both deliberately, or
     neither. `transport_max_retries` (default 10) controls transient provider
-    stream retries, while `irrecoverable_error_max_retries` (default 5)
-    controls bounded retries for provider-originated permanent 4xx errors.
+    stream retries, while `irrecoverable_error_max_retries` (default 1)
+    controls bounded retries for provider-originated permanent 4xx errors, and
+    `transport_retry_max_total_s` (default 600, ten minutes; `0` for no limit)
+    bounds one retry episode from its first failure.
     `transport_retry_base_delay_s` (default 1.0) controls exponential backoff,
     and `llm_sdk_max_retries` (default 2) controls SDK retries. Exhaustion
     crosses the workflow boundary and is saved as a resumable checkpoint when

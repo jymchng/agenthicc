@@ -11,7 +11,10 @@ provider-step retry loop.
 Bounds and safety:
 
 - **max_retries** — hard attempt cap.
-- **max_total_duration_s** — wall-clock ceiling across all attempts (0 = off).
+- **max_total_duration_s** — wall-clock ceiling of one retry episode, counted from its
+  first failure (:class:`RetryWindow`; 0 = off). Time spent working before the first
+  failure never counts against it, and a caller that sees the provider answer again
+  closes the window, so the next failure starts a new episode (UXR-06).
 - **deadline_monotonic** — absolute ``time.monotonic()`` deadline; when a turn
   timeout wraps the caller, this prevents scheduling a retry that cannot
   meaningfully run before the timeout fires.
@@ -39,6 +42,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from agenthicc.runners.failure_kinds import exception_chain, optional_attribute
 from agenthicc.runners.failure_trace import record_advisory_failure
 from agenthicc.runners.agent_turn import (
     _is_irrecoverable_provider_error,
@@ -48,24 +52,79 @@ from agenthicc.runners.agent_turn import (
 if TYPE_CHECKING:
     from lauren_ai._memory import ShortTermMemory
 
-__all__ = ["RetryConfig", "run_with_transport_retry"]
+__all__ = ["RetryConfig", "RetryWindow", "retry_time_left", "run_with_transport_retry"]
 
 #: Minimum execution window (seconds) that must remain before a turn-timeout
 #: deadline for a retry to be worth scheduling.
 _MIN_EXEC_WINDOW_S: float = 2.0
 
 
-def _retry_after_seconds(exc: BaseException) -> float | None:
-    """Return a finite, non-negative provider retry-after hint, if present."""
-    for candidate in (exc, exc.__cause__, exc.__context__):
-        if candidate is None:
-            continue
-        value = getattr(candidate, "retry_after", None)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            seconds = float(value)
-            if math.isfinite(seconds) and seconds >= 0:
-                return seconds
+def _finite_seconds(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds
     return None
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Return a finite, non-negative provider retry-after hint, if present.
+
+    Read from a ``retry_after`` attribute anywhere in the exception chain, and from the
+    ``Retry-After`` header of the HTTP response the provider's SDK attached to it: lauren-ai
+    wraps a 429 without copying the header, so the header is where the provider's number is.
+    """
+    for candidate in exception_chain(exc):
+        value = _finite_seconds(optional_attribute(candidate, "retry_after"))
+        if value is not None:
+            return value
+        headers = optional_attribute(optional_attribute(candidate, "response"), "headers")
+        header = optional_attribute(headers, "get")
+        if callable(header):
+            value = _finite_seconds(header("retry-after"))
+            if value is not None:
+                return value
+    return None
+
+
+class RetryWindow:
+    """The wall-clock window of one retry episode: open from its first failure.
+
+    :func:`run_with_transport_retry` opens it at the first failure and measures
+    ``max_total_duration_s`` from there. The owner of the call closes it when the provider
+    answers again (:meth:`close`), so a turn that recovered and failed again later gets a
+    whole window for the new episode. A call with no owner keeps one window for its length.
+    """
+
+    def __init__(self) -> None:
+        self._opened: float | None = None
+
+    def open(self) -> None:
+        """A request failed: the window starts at the first failure and stays open."""
+        if self._opened is None:
+            self._opened = time.monotonic()
+
+    def close(self) -> None:
+        """The provider answered: the episode is over."""
+        self._opened = None
+
+    def elapsed(self) -> float:
+        """Seconds since the episode's first failure; ``0`` while no episode is open."""
+        return 0.0 if self._opened is None else time.monotonic() - self._opened
+
+
+def retry_time_left(max_total_s: float, window: RetryWindow) -> float | None:
+    """Seconds before *window* reaches the ceiling *max_total_s*, or ``None`` with no ceiling."""
+    if max_total_s <= 0:
+        return None
+    return max(0.0, max_total_s - window.elapsed())
 
 
 @dataclass(frozen=True)
@@ -78,8 +137,8 @@ class RetryConfig:
         provider-originated permanent HTTP errors. ``0``
         preserves immediate propagation.
     :param base_delay_s: First backoff delay; doubles each attempt.
-    :param max_total_duration_s: Wall-clock ceiling across all attempts.
-        ``0.0`` = no cap (bounded only by ``max_retries`` × per-call timeout).
+    :param max_total_duration_s: Wall-clock ceiling of one retry episode, from its first
+        failure. ``0.0`` = no cap (bounded only by ``max_retries`` × per-call timeout).
     :param jitter: When ``True``, each delay is multiplied by a random factor
         in ``[0.75, 1.25]`` to avoid synchronised retries.
     """
@@ -106,6 +165,7 @@ async def run_with_transport_retry(
         Callable[[int, int, float, BaseException], Awaitable[None] | None] | None
     ) = None,
     session_id: str = "",
+    window: RetryWindow | None = None,
 ) -> None:
     """Run *turn_fn* with scoped retry on transient and permanent provider errors.
 
@@ -127,6 +187,8 @@ async def run_with_transport_retry(
         existing callback contract and allows a distinct UI event.
     :param session_id: The session whose diagnostics log records a rollback callback that
         failed (it never stops the retry); empty records the warning line only.
+    :param window: The episode's clock. A caller that closes it when the provider answers (and
+        reads it for the time left) passes its own; by default the call has one of its own.
     :param reset_fns: Side-effect rollback callbacks run after memory restore.
     :param checkpoint_provider: Optional callback returning the latest safe
         snapshot. When supplied, transient retry restores this snapshot rather
@@ -135,7 +197,7 @@ async def run_with_transport_retry(
     :raises BaseException: The last error when either retry budget is
         exhausted, or immediately for cancellation/unknown errors.
     """
-    start = time.monotonic()
+    episode = window if window is not None else RetryWindow()
     can_snapshot = memory is not None and hasattr(memory, "snapshot") and hasattr(memory, "restore")
 
     transient_retries = 0
@@ -167,6 +229,7 @@ async def run_with_transport_retry(
             else:
                 raise
 
+            episode.open()
             if retry_number > retry_limit:
                 raise
 
@@ -193,21 +256,21 @@ async def run_with_transport_retry(
             # 3. Compute backoff with optional jitter.
             delay = config.base_delay_s * (2 ** (retry_number - 1))
             retry_after = _retry_after_seconds(exc)
-            if retry_after is not None:
+            if retry_after is not None and retry_after >= delay:
                 # Providers use this hint to protect rate limits. Never retry
-                # before the requested window has elapsed; exponential
-                # backoff remains the fallback for errors without a hint.
-                delay = max(delay, retry_after)
-            if config.jitter and delay > 0:
-                jittered = delay * random.uniform(0.75, 1.25)
-                delay = max(retry_after or 0.0, jittered)
+                # before the requested window has elapsed, and wait exactly as
+                # long as the provider said, so the line shows its number.
+                delay = retry_after
+            elif config.jitter and delay > 0:
+                # Exponential backoff, the fallback for errors without a hint
+                # (or with a shorter one), is spread to avoid a thundering herd.
+                delay = max(retry_after or 0.0, delay * random.uniform(0.75, 1.25))
 
             now = time.monotonic()
 
-            # 4. Total-duration ceiling.
-            if (
-                config.max_total_duration_s > 0
-                and (now - start) + delay > config.max_total_duration_s
+            # 4. Total-duration ceiling, counted from the episode's first failure.
+            if config.max_total_duration_s > 0 and episode.elapsed() + delay > (
+                config.max_total_duration_s
             ):
                 raise
 

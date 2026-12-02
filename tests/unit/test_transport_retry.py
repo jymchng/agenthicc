@@ -170,8 +170,8 @@ class TestExecutionSettingsRetryFields:
         cfg = ExecutionSettings(transport_max_retries=0)
         assert cfg.transport_max_retries == 0
 
-    def test_irrecoverable_error_retry_default_is_five(self) -> None:
-        assert ExecutionSettings().irrecoverable_error_max_retries == 5
+    def test_irrecoverable_error_retry_default_is_one(self) -> None:
+        assert ExecutionSettings().irrecoverable_error_max_retries == 1
 
     def test_irrecoverable_error_retry_can_be_disabled(self) -> None:
         cfg = _dict_to_config({"execution": {"irrecoverable_error_max_retries": 0}})
@@ -730,7 +730,7 @@ class TestNewConfigFields:
         assert ExecutionSettings().llm_sdk_max_retries == 2
 
     def test_transport_retry_max_total_default(self) -> None:
-        assert ExecutionSettings().transport_retry_max_total_s == 0.0
+        assert ExecutionSettings().transport_retry_max_total_s == 600.0
 
     def test_toml_override_sdk_retries(self) -> None:
         cfg = _dict_to_config({"execution": {"llm_sdk_max_retries": 0}})

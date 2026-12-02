@@ -121,8 +121,9 @@ honored. Tune it in the execution settings:
 timeout_s = 3600
 transport_max_retries = 10
 transport_retry_base_delay_s = 1.0
+transport_retry_max_total_s = 600   # 0 = retry with no time limit
 llm_sdk_max_retries = 2
-irrecoverable_error_max_retries = 5
+irrecoverable_error_max_retries = 1
 ```
 
 An HTTP 400 such as an unsupported model is not a transient transport error,

@@ -2521,9 +2521,20 @@ def status_failure_kind(status: int) -> FailureKind | None: ...   # the HTTP sta
 def protocol_failure_package(exc: BaseException) -> str: ...   # the SDK package that raised, or ""
 def failure_copy(kind, *, provider, model="", profile="", exception_type="", gave_up="",
                  retry_after_s=None, timeout_s=None, host="", log_path=None,
-                 detail="", raised_at="") -> FailureCopy: ...   # detail: PLAN_UNSUPPORTED's parameter
+                 detail="", raised_at="", key_source="") -> FailureCopy: ...
+# detail: PLAN_UNSUPPORTED's parameter; key_source: where a rejected key comes from (UXR-06)
 def failure_payload(copy: FailureCopy, *, raised_at="", caused_by="") -> dict[str, object]: ...
-def failure_host(exc: BaseException) -> str: ...
+def failure_host(exc: BaseException) -> str: ...        # "host" or "host:port" of the request; never user info
+def base_url_host(base_url: str) -> str: ...            # the same, from a configured URL (user info dropped)
+def network_reason(exc: BaseException) -> str: ...      # "connection refused" | "host not found" | ... or ""
+NETWORK_CONNECT_REASONS: frozenset[str]                 # the reasons that mean the connection was never made
+@dataclass(frozen=True, slots=True)
+class RequestFailure:
+    kind: FailureKind; status_code: int | None = None; host: str = ""; network: str = ""
+def request_failure(exc: BaseException, provider: str = "", base_url: str = "") -> RequestFailure: ...
+class FailureProbe:      # transport wrapper: remembers the RequestFailure of the last failed request
+    def __init__(self, inner: object, *, provider: str, base_url: str = "") -> None: ...
+    last: RequestFailure | None
 def reported_failure(exc: BaseException) -> dict[str, object] | None: ...
 def failure_reason(exc: BaseException) -> str: ...
 ```
@@ -2550,7 +2561,11 @@ exception text) before the `WorkflowRunCompleted` line, which gains `error_kind`
 gave_up=...)` joins the clause of a failure that was retried first to the
 message of any kind but `cancelled` (`Rate limited by openai; gave up after 10
 attempts over 17m 15s (121 requests).`); the action is unchanged. The agent
-turn passes `gave_up_phrase(episode)` for the retry episode the failure ends.
+turn passes `gave_up_phrase(episode)` for the retry episode the failure ends. A
+`REJECTED_CREDENTIALS` message names the key and the profile (`anthropic rejected
+the API key (ANTHROPIC_API_KEY, profile default).`, action `Set a valid key, or run
+/model to use another provider.`): the turn passes `key_source` from
+`credential_state`, the name of a variable or `configured key`, never a value (UXR-06).
 
 `PROVIDER_PROTOCOL` is an `AttributeError`, `KeyError`, `TypeError` or `ValueError` whose
 innermost frame (skipping the standard library, pydantic and httpx) is in the `anthropic`,
@@ -2582,16 +2597,18 @@ RetryOutcome = Literal["recovered", "gave_up", "cancelled", "ended", "open"]
 class RetryAttempt:
     number: int; limit: int; delay_s: float; cause: RetryCause; status_code: int | None
     reason: str; detail: str; at: float; quick_retries: int
+    host: str = ""; network: str = ""          # UXR-06
 
 @dataclass(frozen=True, slots=True)
 class RetryEpisode:
     attempts: tuple[RetryAttempt, ...]; trailing_quick_retries: int; outcome: RetryOutcome
     cause: RetryCause; provider: str; status_code: int | None; started_at: float; ended_at: float
+    host: str = ""; network: str = ""          # of the latest failure, either loop (UXR-06)
     quick_retries: int      # property: provider-step retries of the whole episode
     retries: int            # property: every retry event, of both loops
     requests: int           # property: 1 + retries
     elapsed_s: float        # property
-    worth_a_row: bool       # property: False for one retry that worked in under MIN_ROW_SECONDS
+    worth_a_row: bool       # property: False for one instant retry that worked, and for an episode that gave up
 
 class RetryFolder:
     def __init__(self, *, provider: Callable[[], str] | None = None) -> None: ...
@@ -2606,14 +2623,18 @@ def step_retry_text(retry_number: int, max_retries: int) -> str: ...  # the syst
 def is_retry_event(kind: str, payload: Mapping[str, object]) -> bool: ...
 def retry_cause(kind: str, payload: Mapping[str, object]) -> RetryCause: ...
 def closing_outcome(kind: str, payload: Mapping[str, object]) -> RetryOutcome | None: ...
-def retry_heading(cause: RetryCause, provider: str = "", status_code: int | None = None) -> str: ...
+def cause_of_kind(kind: FailureKind) -> RetryCause: ...   # UNKNOWN for the kinds a retry never has
+def retry_heading(cause: RetryCause, provider: str = "", status_code: int | None = None,
+                  *, host: str = "", network: str = "") -> str: ...
 def retry_state_text(cause, *, provider="", status_code=None, attempt=0, max_retries=0,
-                     quick_retries=0, sep="·") -> str: ...
+                     quick_retries=0, host="", network="", slow=False, sep="·") -> str: ...
+def retry_bound(notice: RetryNotice, *, ticking: bool, now: float) -> str: ...   # "gives up in 8m"
 def summary_text(episode: RetryEpisode, *, sep: str = "·") -> str: ...
 def gave_up_phrase(episode: RetryEpisode) -> str: ...
 def attempt_lines(episode: RetryEpisode, *, sep: str = "·") -> tuple[str, ...]: ...
 def provider_message(detail: str, reason: str = "") -> str: ...
-def live_forms(notice: RetryNotice, *, sep: str = "·", ticking: bool = True) -> tuple[str, ...]: ...
+def live_forms(notice: RetryNotice, *, sep: str = "·", ticking: bool = True,
+               stop_hint: str = "", now: float | None = None) -> tuple[str, ...]: ...
 def retry_announcement(notice: RetryNotice) -> str: ...
 ```
 
@@ -2632,12 +2653,21 @@ the one fed; a closed episode becomes one `retry_episode` event whose payload is
 `{"episode": RetryEpisode}`. The module is pure (no Rich, no I/O) and is
 imported only when a retry event or a `system` event first arrives.
 
-- **Cause.** `retry_cause` reads the event's HTTP status through
-  `status_failure_kind` (429 is a rate limit, 5xx overloaded, 408/504 a
-  timeout), then its stored `reason`; `provider_recovery_retry` is `rejected`.
-  `retry_heading` writes `Network issue` for a network error and nothing else.
-  A failed turn's `error` event supplies the provider's name and, for an
-  episode of provider-step retries alone, the cause.
+- **Cause.** Every retry event records why its request failed (UXR-06):
+  `cause` (a `RetryCause` value, omitted when unclassified), `status_code`,
+  `host` (`host[:port]`, no user information, path or query) and `network` (a
+  fixed phrase of `network_reason`), for the provider-step `system` event as for
+  `network_retry` and `provider_recovery_retry`. The provider-step loop reports
+  only the exception's type name, so the turn's `FailureProbe` (a transport
+  wrapper) keeps the last failed request's `RequestFailure` for it. `retry_cause`
+  reads `cause` first (`provider_recovery_retry` is always `rejected`), and for a
+  log written before that, the HTTP status through `status_failure_kind` (429 is
+  a rate limit, 5xx overloaded, 408/504 a timeout), then its stored `reason`.
+  `retry_heading` writes `Server error from X (HTTP 500)` for a 5xx other than
+  503 and 529, `Cannot connect to host:9 (connection refused)` or `Lost
+  connection to host (connection reset)` for a network failure, and `Request to X
+  failed` for an unclassified one only. A failed turn's `error` event supplies
+  the provider's name and, for an episode with no known cause, the cause.
 - **Counts.** `requests` is the first request plus one for each retry event of
   either loop. A recovery's time runs from the first failure to the retry that
   worked (its event's time plus its delay); any other outcome's runs to the
@@ -2653,13 +2683,19 @@ imported only when a retry event or a `system` event first arrives.
   feeds an open episode's events again), `release(discard=True)` passes the
   dropped events through the fold without printing, and
   `retry_episode_open` says whether a row is still owed. The row's mark is
-  `Glyphs.retry` (`⟳`, `~` in ASCII).
+  `Glyphs.retry` (`⟳`, `~` in ASCII). An episode that gave up prints no row (the
+  failure notice carries `gave_up_phrase`); `summary_text` is for recovered,
+  stopped and ended episodes.
 - **Live line.** `ConversationStore.retry: Signal[RetryNotice | None]` is the
   running episode. `RetryNotice(cause, provider, status_code, attempt,
-  max_retries, quick_retries, seconds_left, next_try_at)`;
+  max_retries, quick_retries, seconds_left, next_try_at, host="", network="",
+  delay_s=0.0, gives_up_at=0.0)` (`gives_up_at` is the wall-clock time the
+  retries stop, `0.0` for no limit);
   `begin_retry(attempt, max_retries, delay_s, *, cause, provider="",
-  status_code=None)` starts or updates it for a transport retry,
-  `begin_step_retry(delay_s, *, provider="")` counts a provider-step retry, and
+  status_code=None, host="", network="", gives_up_at=0.0)` starts or updates it
+  for a transport retry,
+  `begin_step_retry(delay_s, *, attempt, max_retries, cause, provider="", ...)`
+  counts a provider-step retry inside try `attempt`, and
   `end_retry()` takes it down (the agent turn calls it at the first chunk of a
   reply; `close_turn` calls it too). `tick()` counts `seconds_left` down to `0`
   and keeps the notice while the request is out. `next_try_at` is the
@@ -2668,7 +2704,11 @@ imported only when a retry event or a `system` event first arrives.
   draws the notice from `live_forms`: with animation, a countdown, then a ring
   and `trying now`; with `reduced_motion` or `screen_reader`
   (`ticking=False`), `next try at <time>` and no quick-retry count, so the row
-  changes only with the attempt. `StatusLine` reads `Retrying`; the `Announcer`
+  changes only with the attempt. The line reads `... · next try in 4s · gives up
+  in 8m · Esc stops`: `retry_bound` states the ceiling
+  (`[execution] transport_retry_max_total_s`, default 600, from the episode's
+  first failure, tracked by `runners.retry.RetryWindow`; `0` says `no time
+  limit`) and `components.retry_stop_hint` the key. `StatusLine` reads `Retrying`; the `Announcer`
   says `retry_announcement` once per attempt.
 - **Transcript view.** `LogIndex` classifies a retry line as `retry_episode`
   and folds a run into one item: `LogIndex.episode_ends[item]` is where its last
@@ -8821,14 +8861,14 @@ class ExecutionSettings:
     timeout_s: float = 3600.0  # one-hour provider request deadline by default
     transport_max_retries: int = 10  # transient provider-stream retries
     transport_retry_base_delay_s: float = 1.0
-    transport_retry_max_total_s: float = 0.0
+    transport_retry_max_total_s: float = 600.0  # wall-clock ceiling of one retry episode; 0 = none
     llm_sdk_max_retries: int = 2
     temperature: float = 1.0
     top_p: float | None = None
     max_completion_tokens: int | None = None
     default_headers: dict[str, str] = field(default_factory=dict)
     session_header: str = ""  # dynamic header name; value is conversation_id at transport build
-    irrecoverable_error_max_retries: int = 5  # permanent provider-error retries
+    irrecoverable_error_max_retries: int = 1  # permanent provider-error retries
     effort: str = ""  # top-level reasoning effort: none|minimal|low|medium|high|xhigh|max or custom:<string>; empty sends none
     default_query: dict[str, object] = field(default_factory=dict)
     client_options: dict[str, object] = field(default_factory=dict)

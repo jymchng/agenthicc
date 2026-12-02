@@ -30,6 +30,8 @@ from agenthicc.runners.failure_kinds import (
     FAILURE_ATTRIBUTE,
     FailureCopy,
     FailureKind,
+    FailureProbe,
+    RequestFailure,
     classify_turn_failure,
     exception_chain,
     failure_copy,
@@ -38,6 +40,7 @@ from agenthicc.runners.failure_kinds import (
     is_transient_provider_error,
     plan_error,
     plan_failure_detail,
+    request_failure,
 )
 from agenthicc.runners.failure_trace import (
     append_block,
@@ -66,7 +69,9 @@ from agenthicc.tui.tool_summary import (
 from agenthicc.tui.conversation_store import ConversationEvent, RunningTool
 from agenthicc.tui.retry_episode import (
     RETRY_SETTLED_KIND,
+    RetryCause,
     RetryFolder,
+    cause_of_kind,
     gave_up_phrase,
     retry_cause,
     step_retry_text,
@@ -354,6 +359,21 @@ def _provider_failure_metadata(
     return metadata
 
 
+def _failure_fields(failure: RequestFailure) -> dict[str, object]:
+    """What a retry event records of why its request failed; each field is left out when empty."""
+    fields: dict[str, object] = {}
+    cause = cause_of_kind(failure.kind)
+    if cause is not RetryCause.UNKNOWN:
+        fields["cause"] = cause.value
+    if failure.status_code is not None:
+        fields["status_code"] = failure.status_code
+    if failure.host:
+        fields["host"] = failure.host
+    if failure.network:
+        fields["network"] = failure.network
+    return fields
+
+
 def _network_retry_reason(exc: BaseException) -> str:
     """Return a short user-facing category for a transient provider error."""
     status = _http_status_code(exc)
@@ -634,6 +654,7 @@ if TYPE_CHECKING:
     from agenthicc.mentions.cache import MentionCache
     from agenthicc.mentions.parser import Mention
     from agenthicc.plugins.registry import ToolRegistry
+    from agenthicc.runners.retry import RetryWindow
     from agenthicc.project_instructions import ProjectInstructions
     from agenthicc.runners.prompt_contract import PromptContract
     from agenthicc.runners.reload import SurfaceHolder
@@ -906,7 +927,7 @@ class _TurnRecoveryEventSink:
         conv_store: object | None,
         on_step_committed: Callable[[str], None],
         on_step_started: Callable[[str], None] | None = None,
-        on_step_retry: Callable[[float, int, int, str], None] | None = None,
+        on_step_retry: Callable[[float, int, int, str], Mapping[str, object]] | None = None,
     ) -> None:
         self._journal = journal
         self._conv_store = conv_store
@@ -932,9 +953,11 @@ class _TurnRecoveryEventSink:
                 self._on_step_started(step_id)
         elif name == "AgentStepRetryScheduled":
             # The live retry line counts this retry; the event is the record, and
-            # the transcript folds it into the episode's one row (PRD-277).
+            # the transcript folds it into the episode's one row (PRD-277). The
+            # record carries why the request failed, as the line states it (UXR-06).
+            why: Mapping[str, object] = {}
             if self._on_step_retry is not None:
-                self._on_step_retry(
+                why = self._on_step_retry(
                     float(_optional_attribute(signal, "delay_s", 0.0) or 0.0),
                     int(_optional_attribute(signal, "retry_number", 0) or 0),
                     int(_optional_attribute(signal, "max_retries", 0) or 0),
@@ -948,7 +971,8 @@ class _TurnRecoveryEventSink:
                         "text": step_retry_text(
                             int(_optional_attribute(signal, "retry_number", 0) or 0),
                             int(_optional_attribute(signal, "max_retries", 0) or 0),
-                        )
+                        ),
+                        **why,
                     },
                 )
         elif name == "AgentStepInterrupted":
@@ -1021,6 +1045,13 @@ class AgentTurnRunner:
     #: Folds the turn's own retry events, so the final failure states the
     #: attempts and requests of the episode it ended (PRD-277); set per turn.
     _retry_tally: RetryFolder | None = None
+    #: The clock of the retry episode in progress: open from its first failure, closed when
+    #: the provider answers (UXR-06). Set by ``_stream_with_retry``.
+    _retry_window: RetryWindow | None = None
+    #: Remembers why the provider's last request failed, for the retry line (UXR-06).
+    _failure_probe: FailureProbe | None = None
+    #: Transport retries scheduled so far by the call in progress: the next try is the one after.
+    _transport_retries: int = 0
 
     def __init__(self, ctx: AgentTurnContext) -> None:
         self._ctx = ctx
@@ -1304,11 +1335,37 @@ class AgentTurnRunner:
                 else None
             ),
             host=failure_host(exc),
+            key_source=(
+                self._key_source(provider, str(metadata.get("profile", "")))
+                if kind is FailureKind.REJECTED_CREDENTIALS
+                else ""
+            ),
             log_path=diagnostics_log_path(session_id) if session_id else None,
             detail=plan_failure_detail(exc, provider)
             if kind is FailureKind.PLAN_UNSUPPORTED
             else "",
         )
+
+    def _key_source(self, provider: str, profile: str) -> str:
+        """Where the rejected key comes from: its environment variable, or ``configured key``.
+
+        The same answer as the pre-flight check and ``/model`` give (``credential_state``), so
+        the failure names the key the person has to fix; never its value. ``""`` when the
+        provider takes no key or the turn has no configuration to read.
+        """
+        config = self._ctx.agent_config
+        if config is None:
+            return ""
+        from agenthicc.runners.preflight import CredentialKind, credential_state
+
+        state = credential_state(
+            config, provider, "" if profile == "default" else profile, os.environ
+        )
+        if state.kind is CredentialKind.API_KEY and state.source == "configuration":
+            return "configured key"
+        if state.kind in (CredentialKind.API_KEY, CredentialKind.MISSING):
+            return state.source
+        return ""
 
     async def _record_traceback(self, exc: BaseException, at: float) -> None:
         """Write an unexpected failure's traceback to the log its message points at.
@@ -2031,7 +2088,7 @@ class AgentTurnRunner:
         fork_recorder = PrefixRecorder(ctx.runner._transport)
         fork_source = ForkSource()
         # The transport is wrapped from the inside out: the fork recorder (it records what
-        # was really sent), the UXR-03 answer tap (the answer shows while the provider
+        # was really sent), the UXR-06 failure probe (why a request failed), the UXR-03 answer tap (the answer shows while the provider
         # streams it; ``[ui] stream_text = false`` simply gives the runner no tap), then
         # the live-effort wrapper (a session turn reads its reasoning effort per provider
         # request, so a ``/effort`` typed mid-turn applies from the next request). Workers
@@ -2039,12 +2096,19 @@ class AgentTurnRunner:
         from agenthicc.tui.preferences import ui_settings
 
         ui_prefs = ui_settings(ctx.app_state)
-        turn_transport: object = fork_recorder
+        # The failure probe (UXR-06) sees a request's exception as it leaves the transport, which
+        # lauren-ai's provider-step retry loop does not report.
+        self._failure_probe = FailureProbe(
+            fork_recorder,
+            provider=self._retry_provider(),
+            base_url=self._configured_base_url(),
+        )
+        turn_transport: object = self._failure_probe
         if ctx.conv_store is not None and (ui_prefs is None or ui_prefs.stream_text):
             from agenthicc.runners.answer_tap import AnswerTap
 
             turn_transport = AnswerTap(
-                fork_recorder,
+                self._failure_probe,
                 ctx.conv_store,
                 self._intent_id,
                 paragraphs_only=ui_prefs is not None and ui_prefs.screen_reader,
@@ -3350,7 +3414,12 @@ class AgentTurnRunner:
                 ),
                 "transport_max_retries": _ec.transport_max_retries,
                 "transport_retry_base_delay_s": _ec.transport_retry_base_delay_s,
-                "transport_retry_max_total_s": _ec.transport_retry_max_total_s,
+                # The provider-step loop counts its own time from each step, so it is given
+                # what is left of the episode's window: the ceiling the line states holds for
+                # the whole episode (UXR-06).
+                "transport_retry_max_total_s": self._step_retry_budget_s(
+                    _ec.transport_retry_max_total_s
+                ),
             }
             if provider_options["request_options"] is not None:
                 from agenthicc.config import RequestOptionSettings
@@ -3438,6 +3507,9 @@ class AgentTurnRunner:
                     # A chunk means the provider answered: a retry episode's
                     # live line comes down and its row is settled (PRD-277).
                     ctx.conv_store.end_retry()
+                if self._retry_window is not None:
+                    # The provider answered: a later failure is a new episode (UXR-06).
+                    self._retry_window.close()
                 if retry_tally.open:
                     # The turn's own count settles with it, so a later failure
                     # of this turn states its own episode and not this one too.
@@ -3801,7 +3873,7 @@ class AgentTurnRunner:
         ledger prevents already-completed tool side effects from running twice.
         Reads retry bounds from ``ctx.exec_cfg``.
         """
-        from agenthicc.runners.retry import RetryConfig, run_with_transport_retry
+        from agenthicc.runners.retry import RetryConfig, RetryWindow, run_with_transport_retry
 
         ctx = self._ctx
         exec_cfg = _execution(ctx.exec_cfg)
@@ -3846,9 +3918,12 @@ class AgentTurnRunner:
         else:
             checkpoint_provider = None
 
+        self._retry_window = RetryWindow()
+        self._transport_retries = 0
         await run_with_transport_retry(
             stream_once,
             config=config,
+            window=self._retry_window,
             memory=ctx.session_memory,
             deadline_monotonic=ctx.retry_deadline_monotonic,
             on_retry=self._emit_retry,
@@ -3868,6 +3943,35 @@ class AgentTurnRunner:
         label = _safe_provider_identifier(self._provider_label()) or "unknown"
         return self._configured_provider() if label == "unknown" else label
 
+    def _configured_base_url(self) -> str:
+        """The endpoint the turn's requests go to, where the SDK attaches none to a failure."""
+        configured = _provider_attribute(self._transport_config(), "base_url")
+        if not configured:
+            configured = _provider_attribute(self._ctx.exec_cfg, "base_url")
+        return configured if isinstance(configured, str) else ""
+
+    def _retry_ceiling_s(self) -> float:
+        """``[execution] transport_retry_max_total_s``: the episode's wall-clock ceiling, ``0`` none."""
+        return max(0.0, _execution(self._ctx.exec_cfg).transport_retry_max_total_s)
+
+    def _gives_up_at(self) -> float:
+        """The wall-clock time the retries stop, from the episode's first failure; ``0.0`` is never."""
+        window = self._retry_window
+        if window is None:
+            return 0.0
+        ceiling = self._retry_ceiling_s()
+        return time.time() + max(0.0, ceiling - window.elapsed()) if ceiling > 0 else 0.0
+
+    def _step_retry_budget_s(self, ceiling: float) -> float:
+        """What the provider-step loop may spend: the time left of the episode, never ``0``.
+
+        lauren-ai reads ``0`` as no ceiling, so an episode with no time left is given a
+        millisecond, which allows no retry.
+        """
+        if ceiling <= 0 or self._retry_window is None:
+            return max(0.0, ceiling)
+        return max(0.001, ceiling - self._retry_window.elapsed())
+
     def _begin_live_retry(
         self,
         kind: str,
@@ -3885,6 +3989,7 @@ class AgentTurnRunner:
         if store is None:
             return
         status = payload.get("status_code")
+        host, network = payload.get("host"), payload.get("network")
         store.begin_retry(
             attempt,
             max_retries,
@@ -3894,22 +3999,54 @@ class AgentTurnRunner:
             status_code=status
             if isinstance(status, int) and not isinstance(status, bool) and status >= 400
             else None,
+            host=host if isinstance(host, str) else "",
+            network=network if isinstance(network, str) else "",
+            gives_up_at=self._gives_up_at(),
         )
+
+    def _request_failure_payload(self, exc: BaseException) -> dict[str, object]:
+        """The cause, status, host and reason of *exc* a retry event records (UXR-06).
+
+        Identifiers and fixed phrases only: the host is ``host[:port]`` of the request (or of
+        the configured base URL), never its user information, path or query.
+        """
+        failure = request_failure(exc, self._retry_provider(), self._configured_base_url())
+        return _failure_fields(failure)
 
     def _note_step_retry(
         self, delay: float, retry_number: int, max_retries: int, error_kind: str
-    ) -> None:
+    ) -> dict[str, object]:
         """A provider-step retry was scheduled: count it on the live retry line and log it.
 
-        lauren-ai's signal names the exception type only (*error_kind*), so the line has no
-        raise site.
+        lauren-ai's signal names the exception type only (*error_kind*), so why the request
+        failed comes from the failure probe, which saw the exception. The line numbers the try
+        this retry is inside: the one after the transport retries scheduled so far. Returns the
+        fields the retry's event records.
         """
+        probe = self._failure_probe
+        failure = probe.last if probe is not None else None
+        fields = _failure_fields(failure) if failure is not None else {}
+        if self._retry_window is not None:
+            # A step retry is the episode's first failure when no transport retry preceded it.
+            self._retry_window.open()
         store = self._ctx.conv_store
         if store is not None:
-            store.begin_step_retry(delay, provider=self._retry_provider())
+            cause = cause_of_kind(failure.kind) if failure is not None else RetryCause.UNKNOWN
+            store.begin_step_retry(
+                delay,
+                attempt=self._transport_retries + 1,
+                max_retries=max(0, _execution(self._ctx.exec_cfg).transport_max_retries),
+                cause=cause,
+                provider=self._retry_provider(),
+                status_code=failure.status_code if failure is not None else None,
+                host=failure.host if failure is not None else "",
+                network=failure.network if failure is not None else "",
+                gives_up_at=self._gives_up_at(),
+            )
         self._write_retry_note(
             self._retry_note("provider_step", retry_number, max_retries, delay, error_kind, "")
         )
+        return fields
 
     async def _emit_retry(
         self, attempt: int, max_retries: int, delay: float, exc: BaseException
@@ -3929,7 +4066,9 @@ class AgentTurnRunner:
                 "reason": _network_retry_reason(exc),
                 "detail": _network_retry_detail(exc),
                 "status_code": _http_status_code(exc),
+                **self._request_failure_payload(exc),
             }
+            self._transport_retries = attempt
             self._begin_live_retry("network_retry", payload, attempt, max_retries, delay)
             ctx.conv_store.append_event("network_retry", payload)
         # The scroll appender is the user-facing notification surface; the retry's identifiers
@@ -3972,6 +4111,7 @@ class AgentTurnRunner:
             "detail": _network_retry_detail(exc),
             "status_code": _http_status_code(exc),
             "category": "irrecoverable_provider",
+            **self._request_failure_payload(exc),
         }
         if ctx.conv_store is not None:
             self._begin_live_retry("provider_recovery_retry", payload, attempt, max_retries, delay)
