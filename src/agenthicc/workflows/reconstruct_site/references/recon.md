@@ -1,0 +1,11 @@
+# Recon phase reference
+
+## Purpose and checklist
+
+`recon` discovers the reference site's information architecture and the scope of work. Thoroughly inspect the homepage and every discoverable route, including navigation, footer, menus, dropdowns, modals, forms, search, filters, tabs, cards, tables, pagination, loading/error/empty states, authentication UI, responsive behavior, and interactive elements. Build a route inventory describing each route's purpose, layout, major components, interactions, data requirements, and responsive considerations. Record the site's information architecture, not merely a list of URLs. This is discovery only: do not code. Use the reference URL and scope established by init, and ask the user through `ask_user` if materially important information is missing rather than inventing it.
+
+## Handoff and runtime
+
+Before submitting, use the normal workspace `write_file` tool to write substantive Markdown findings under `<target_directory>/research/reconnaissance/`; at minimum create `route-inventory.md`. Include concrete observations, evidence/source references, uncertainties, and implementation implications. Then call `submit_route_inventory(summary)` with a concise description of findings. The summary must be nonempty. The tool records the short handoff and does not create or validate the artifact. Only its successful transition advances to visual research; prose cannot move the state machine.
+
+The runner supplies reference URL context, stable workflow policy, shared session memory, and browser/workspace tools under the parent's access policy. It runs in Yolo mode, max 35 turns per attempt, and allows five attempts. Attempts after the first prompt specifically for the transition call. Exhaustion without a successful tool call fails the phase. On completion, the runtime records the summary, artifact path, completion and transition. It seeds route inventory/pages from requested routes only if no route inventory has already been populated; if no desired routes were specified it defaults to `/`. This fallback is not evidence that all routes were discovered. Recover missing coverage by inspecting and documenting it, then submit an updated summary; do not assume the runtime checks route completeness.

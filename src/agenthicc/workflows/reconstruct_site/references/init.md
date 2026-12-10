@@ -1,0 +1,11 @@
+# Init phase reference
+
+## Purpose and checklist
+
+`init` establishes the reconstruction contract before inspection or coding. Obtain the reference URL and target application directory, constraints (stack, conventions, exclusions), desired routes, auth requirements, whether the source is static or dynamic, and whether API behavior is to be reproduced or mocked. Confirm allowed domains, route inclusion/exclusion patterns, treatment of live or personalized content, unavailable-state behavior, and explicitly accepted fidelity exceptions. Never put credentials into these fields. Check that the reference is accessible with the permitted browser tools. If required information is absent, ambiguous, or materially affects the result, ask a focused question through `ask_user` and wait; do not guess. Do not start implementation.
+
+## Handoff and runtime
+
+Before transition, use workspace `write_file` to create substantive findings at `<target_directory>/research/initial_state/initial-state.md`. Include the collected values and relevant uncertainty/constraints; this is an agent-owned artifact, not created or validated by the submission tool. Call `submit_initial_state(reference_url, target_directory, constraints, desired_routes, auth_required, reference_is_static, reproduce_api_or_mock, allowed_domains, route_inclusion, route_exclusion, dynamic_content_policy, unavailable_behavior, fidelity_exceptions)`. The tool rejects empty URL/directory and malformed/non-HTTP(S) URLs, strips values, and stores the workflow inputs; successful call alone advances to recon.
+
+The phase runs Yolo with up to 10 turns per attempt and at most five attempts. A non-transitioning attempt is followed by a direct reminder to call the tool. Exhaustion marks the workflow failed (`init phase never called submit_initial_state()`); an unsuccessful tool response should be corrected and retried. The runtime sanitizes the URL for context by removing query and fragment and records scope, summary, artifact path, completion, and transition. It does not prove browser access or validate that the Markdown exists. Filesystem, browser, Git, mentions, and command working directories remain subject to the parent `WorkflowConfig.workspace_scope` and `workspace_access`; do not create a second scope or bypass policy.

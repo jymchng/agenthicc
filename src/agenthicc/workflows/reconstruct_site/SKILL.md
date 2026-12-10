@@ -192,6 +192,10 @@ limitation.
   artifact set, fix the cause, and revalidate within the bounded re-entry
   budget.
 
+## Phase-by-phase guides
+
+This workflow has 41 canonical phases; `page` may run once per discovered route. Read the focused guide for the active phase. The production-only phases each have their own implementation and verification references. See [`references/README.md`](references/README.md) for the phase map and links to every guide. These references document the phase-specific checklists, transition tools, evidence expectations, profile scope, and recovery behavior. Runtime tools and `evidence_plan.py` remain authoritative.
+
 ## Key points
 
 - Select `reconstruct_site` for broad, production-oriented reconstruction.
