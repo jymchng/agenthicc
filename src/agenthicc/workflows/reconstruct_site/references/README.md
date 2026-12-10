@@ -1,12 +1,6 @@
 # Reconstruct-site phase references
 
-These references are detailed operating guides for the canonical phases in
-`evidence_plan.py`. Read the guide for the currently active phase; `page` may
-run repeatedly, once for each discovered route. The standard graph sizes are
-20 phases (`static`), 21 (`application`), and 41 (`production`); `data_layer`
-is application/production only, and the infrastructure/verification phases
-are production-only. A custom profile is a validated ordered subset, not a
-new graph. Legacy checkpoints can retain an earlier version of the plan.
+These references describe **41 canonical phase definitions**, filtered by profile: `static` runs 19 phases, `application` runs 20, and `production` runs 40. The `page` phase is dynamic and may run repeatedly—once for each discovered route—so the actual number of phase executions can be higher. `data_layer` is application/production only, and the infrastructure/verification phases are production-only. A custom profile is a validated ordered subset, not a new graph. Legacy checkpoints can retain an earlier version of the plan.
 
 Each phase reference distinguishes the phase prompt's task/evidence contract
 from what its transition tool actually validates. In particular, a non-empty
@@ -61,10 +55,10 @@ because its criteria and rejection loop are distinct from implementation.
 
 31. [`final_validation`](final_validation.md) — collect overall checks and complete or block the run.
 
-> The numbers above are reference headings for navigation, not phase-order
-> numbers: the canonical graph has **41 phases** because each of the ten
-> production pairs contains two phases. See `evidence_plan.py` for the precise
-> sequence and profile filtering.
+The numbered list below is a navigation map, not execution order. The
+canonical graph contains 41 phase definitions including ten production-only
+implementation/verification pairs; those pairs contribute 20 separate phases.
+See `evidence_plan.py` for precise ordering and profile filtering.
 
 ## Shared contracts and source pointers
 

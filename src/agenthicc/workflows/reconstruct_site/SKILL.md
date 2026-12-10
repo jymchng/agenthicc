@@ -194,7 +194,7 @@ limitation.
 
 ## Phase-by-phase guides
 
-This workflow has 41 canonical phases; `page` may run once per discovered route. Read the focused guide for the active phase. The production-only phases each have their own implementation and verification references. See [`references/README.md`](references/README.md) for the phase map and links to every guide. These references document the phase-specific checklists, transition tools, evidence expectations, profile scope, and recovery behavior. Runtime tools and `evidence_plan.py` remain authoritative.
+This workflow has 41 canonical phase definitions; the profile-filtered graphs contain 19 phases for `static`, 20 for `application`, and 40 for `production` (the dynamic `page` phase can run once per discovered route). Read the focused guide for the active phase. The production-only phases each have their own implementation and verification references. See [`references/README.md`](references/README.md) for the phase map and links to every guide. These references document the phase-specific checklists, transition tools, evidence expectations, profile scope, and recovery behavior. Runtime tools and `evidence_plan.py` remain authoritative.
 
 ## Key points
 
