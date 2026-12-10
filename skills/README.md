@@ -112,6 +112,8 @@ skills/
 │   └── SKILL.md
 ├── kernel-events-and-reducers/
 │   └── SKILL.md
+├── reconstruct-site/
+│   └── SKILL.md
 ├── running-the-tui/
 │   └── SKILL.md
 ├── security-modes-and-approvals/
@@ -163,6 +165,7 @@ agenthicc skills add <source> --all
 
 | Skill | Tags | Summary |
 |---|---|---|
+| [`reconstruct-site`](reconstruct-site/SKILL.md) | `website`, `reconstruction`, `research`, `fidelity`, `responsive` | Reconstruct a reference site with evidence-led research, a gated implementation, and visual, interaction, accessibility, and performance validation |
 | [`running-the-tui`](running-the-tui/SKILL.md) | `tui`, `terminal`, `rich`, `slash-commands`, `approvals` | Operate the interactive Rich Live terminal workspace: layout, modes, overlays, slash commands, input handling, approvals, and background sessions |
 | [`headless-mode`](headless-mode/SKILL.md) | `headless`, `json-lines`, `cli`, `automation`, `ci` | Run agenthicc non-interactively: the JSON-lines stdin/stdout contract for pipelines and CI. Alias: `headless-api` |
 | [`security-modes-and-approvals`](security-modes-and-approvals/SKILL.md) | `security`, `modes`, `approvals`, `capabilities`, `permissions`, `safe`, `plan`, `yolo` | Control what the agent may do: the Safe, Plan, and Yolo modes, the capability taxonomy, and the hard-block then soft-approval gate pair |
@@ -173,6 +176,7 @@ agenthicc skills add <source> --all
 | [`extending-with-hooks`](extending-with-hooks/SKILL.md) | `hooks`, `lifecycle`, `audit`, `tool-policy`, `plugins` | Implement and register `LifecycleHook` subclasses that observe, rewrite, abort, or recover tool calls |
 | [`using-memory`](using-memory/SKILL.md) | `memory`, `sqlite`, `layers`, `artifacts`, `router` | Use the three-tier memory model: session, project SQLite, and global SQLite, plus artifacts and `MemoryRouter` |
 | [`testing-agenthicc`](testing-agenthicc/SKILL.md) | `testing`, `pytest`, `cassettes`, `fixtures`, `replay` | Test agenthicc with its fixtures and cassette replay: `SessionCassette`, `MockApprovalService`, `run_headless_replay` |
+| [`reconstruct-site`](reconstruct-site/SKILL.md) | `website`, `reconstruction`, `research`, `fidelity`, `responsive` | Reconstruct a reference site with evidence-led research, a gated implementation, and visual, interaction, accessibility, and performance validation |
 
 ## Writing a new skill
 
